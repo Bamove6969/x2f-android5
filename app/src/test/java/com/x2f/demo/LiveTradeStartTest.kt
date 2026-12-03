@@ -32,10 +32,14 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,6 +47,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigInteger
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
 
 class LiveTradeStartTest {
 
@@ -101,18 +107,25 @@ class LiveTradeStartTest {
         currency: String = "CAD",
     ) = """{"code":"$CODE","role":"$role","poster":"$poster","state":"setup","counterparty":{"displayName":"bob","completedTrades":1,"online":false,"lastSeenAt":null,"typicalMinutes":4.5,"positivePct":100,"badges":[],"featuredBadges":1,"stage":"starter","tradedOverXmr":null,"imported":[],"disputes":{"won":0,"lost":0}},"methodId":"interac","amountAtomic":"$amount","fiatCents":"2500000","lockedRate":{"currency":"$currency","centsPerXmr":"$rate"},"maxFiatCents":"$max","receivedAtomic":"0","funding":{"sellerFundsAtomic":"$amount","escrowAddress":"$FUNDING_ADDRESS","uri":"monero:$FUNDING_ADDRESS"},"takenAt":"2026-12-01T00:00:00.000Z","serverNow":"2026-12-01T00:00:05.000Z"}"""
 
-    /** One test's server: the take and trade-view answers, every request kept. */
+    /**
+     * One test's server: the take and trade-view answers, every request kept. With [takeGate], the take's
+     * answer is held open until the gate completes (the request is recorded first).
+     */
     private inner class Server(
         var take: Pair<HttpStatusCode, String> = HttpStatusCode.OK to takeAnswer(),
         var view: Pair<HttpStatusCode, String> = HttpStatusCode.OK to tradeView(),
+        val takeGate: CompletableDeferred<Unit>? = null,
     ) {
-        val requests = mutableListOf<HttpRequestData>()
+        val requests: MutableList<HttpRequestData> = Collections.synchronizedList(mutableListOf())
         val api = X2fApiEndpoints(
             trader = X2fSite(baseUrlProvider = { "https://x2f.example" }),
             engine = MockEngine { req ->
                 requests += req
                 val (status, body) = when {
-                    req.method == HttpMethod.Post && req.url.encodedPath == "/v1/offers/$OFFER/take" -> take
+                    req.method == HttpMethod.Post && req.url.encodedPath == "/v1/offers/$OFFER/take" -> {
+                        takeGate?.await()
+                        take
+                    }
                     req.method == HttpMethod.Get && req.url.encodedPath == "/v1/trades/$CODE" -> view
                     else -> HttpStatusCode.NotFound to """{"error":"not-found"}"""
                 }
@@ -120,13 +133,15 @@ class LiveTradeStartTest {
             },
             cookies = X2fCookieJar(),
         )
-        val takes get() = requests.count { it.url.encodedPath.endsWith("/take") }
+        val takes get() = synchronized(requests) { requests.count { it.url.encodedPath.endsWith("/take") } }
     }
 
     private class Starter : TradeEscrowStarter {
         val started = mutableListOf<Pair<String, ConfirmedTradeRecord>>()
         var fail: String? = null
+        var failWith: Exception? = null
         override suspend fun start(code: String, confirmed: ConfirmedTradeRecord) {
+            failWith?.let { throw it }
             fail?.let { error(it) }
             started += code to confirmed
         }
@@ -399,10 +414,26 @@ class LiveTradeStartTest {
         val server = Server()
         val starter = Starter().apply { fail = "no-identity" }
         val f = flow(server, starter)
-        assertEquals("no-identity", (f.taken(quote()) as LiveTradeStartState.EscrowFailed).errorCode)
+        assertEquals(LiveTradeStartViewModel.ESCROW_FAILED, (f.taken(quote()) as LiveTradeStartState.EscrowFailed).errorCode)
         starter.fail = null
         assertTrue(f.retried() is LiveTradeStartState.Started)
         assertEquals(1, server.takes)
+    }
+
+    @Test
+    fun anEscrowStartFailureNeverShowsTheRuntimesMessage() = runBlocking {
+        val secret = "wallet $ADDRESS spend key 0123456789abcdef"
+        val thrown = listOf(IllegalStateException(secret), RuntimeException(), IllegalArgumentException(""), Exception("escrow-runtime-missing"))
+        for (e in thrown) {
+            val server = Server()
+            val f = flow(server, Starter().apply { failWith = e })
+            val end = f.taken(quote())
+            assertTrue(end.toString(), end is LiveTradeStartState.EscrowFailed)
+            // Whatever the runtime threw, the screen gets the one fixed code and nothing of its message.
+            assertEquals(LiveTradeStartViewModel.ESCROW_FAILED, (end as LiveTradeStartState.EscrowFailed).errorCode)
+            assertFalse(end.toString().contains(ADDRESS))
+            assertFalse(end.toString().contains("spend key"))
+        }
     }
 
     @Test
@@ -453,6 +484,54 @@ class LiveTradeStartTest {
         assertEquals(0, server.requests.size)
     }
 
+    @Test
+    fun aLienOrOwedFeeLongerThanTheAnswerParserTakesIsNeverSent() = runBlocking {
+        val max = BigInteger("9".repeat(30))
+        val over = BigInteger.TEN.pow(30) // 31 digits: the server would take it, the answer parser would not
+        // 30 digits is the most the answer can carry back, so it is sent and the matching answer locks.
+        assertTrue(lockTaken(quote(lien = max, fee = max), dto(lien = max.toString(), buyerFee = max.toString())) is TakeLock.Locked)
+        assertTrue(lockTaken(quote(adSide = "buy", lien = max, fee = max), dto(sellerLien = max.toString(), sellerFee = max.toString())) is TakeLock.Locked)
+        val server = Server(take = HttpStatusCode.OK to takeAnswer(extra = ""","lienRecoveryAtomic":"$max","buyerFeeOwedAtomic":"$max""""))
+        assertTrue(flow(server).taken(quote(lien = max, fee = max)) is LiveTradeStartState.Started)
+        assertEquals(1, server.takes)
+        // 31 digits, on either figure and either side, is refused before anything is sent.
+        val idle = Server()
+        val f = flow(idle)
+        for (q in listOf(quote(lien = over), quote(fee = over), quote(adSide = "buy", lien = over), quote(adSide = "buy", fee = over))) {
+            assertTrue(f.vm.take(q))
+            assertEquals(LiveTradeStartState.Invalid("bad-figure"), f.vm.state.value)
+        }
+        assertEquals(0, idle.requests.size)
+    }
+
+    /**
+     * Eight taps at once on Dispatchers.Default while the take's answer is held open: the state's
+     * compareAndSet lets exactly one through, and exactly one POST /take is sent. Repeated to give the
+     * race a chance (with a plain set in take() this fails within a few rounds).
+     */
+    @Test
+    fun concurrentTapsSendExactlyOneTake() = runBlocking {
+        repeat(100) { round ->
+            val gate = CompletableDeferred<Unit>()
+            val server = Server(takeGate = gate)
+            val f = flow(server)
+            val go = CountDownLatch(1)
+            val accepted = withContext(Dispatchers.Default) {
+                val taps = List(8) { async { go.await(); f.vm.take(quote()) } }
+                go.countDown()
+                taps.awaitAll()
+            }
+            // All taps are in and the take is still held open.
+            assertEquals("round $round: $accepted", 1, accepted.count { it })
+            assertEquals("round $round", LiveTradeStartState.Taking, f.vm.state.value)
+            gate.complete(Unit)
+            val end = withTimeout(5_000) { f.vm.state.first { it::class !in busyStates } }
+            assertTrue("round $round: $end", end is LiveTradeStartState.Started)
+            assertEquals("round $round", 1, server.takes)
+            assertEquals("round $round", 1, f.starter.started.size)
+        }
+    }
+
     // -----------------------------------------------------------------------------------------
     // The confirmed record in LocalEscrowStore
     // -----------------------------------------------------------------------------------------
@@ -497,6 +576,8 @@ class LiveTradeStartTest {
     fun theLiveQuoteIsBehindFlagSecure() {
         assertTrue(liveSecureRoute(DemoRoute.OFFER_QUOTE, liveMode = true) in SENSITIVE_ROUTES)
         assertEquals(DemoRoute.OFFER_QUOTE, liveSecureRoute(DemoRoute.OFFER_QUOTE, liveMode = false))
+        assertTrue(liveSecureRoute(DemoRoute.FLEX_OFFER_QUOTE, liveMode = true) in SENSITIVE_ROUTES)
+        assertEquals(DemoRoute.FLEX_OFFER_QUOTE, liveSecureRoute(DemoRoute.FLEX_OFFER_QUOTE, liveMode = false))
     }
 
     private fun dto(
