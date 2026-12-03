@@ -5,6 +5,7 @@ import com.x2f.demo.core.crypto.AttestationSelf
 import com.x2f.demo.core.crypto.AttestationVerdict
 import com.x2f.demo.core.crypto.ChatIdentity
 import com.x2f.demo.core.crypto.ChatParticipants
+import com.x2f.demo.core.crypto.ChatPrivateLanes
 import com.x2f.demo.core.crypto.ChatProtocolException
 import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.crypto.ChatRole
@@ -50,7 +51,20 @@ import java.util.concurrent.ConcurrentHashMap
  *     pinned in the vault before the key is used; another one later (or none) is the `security`
  *     failure. The key itself is kept in memory only.
  *
- *  5. Purge: a 410 `chat-purged` from any chat call erases this device's copy of the chat (identity
+ *  5. Private moderator lanes (web engine.ts `laneOf`, docs/security/private-mod-chat-2026-11-27.md):
+ *     while a dispute is open, once a lane is pinned, or when the codec met a v3 envelope with no lane
+ *     key ([wantLane]), `GET /v1/chats/:chat/lane`. The record must be signed by the ATTESTED moderator
+ *     identity for this chat's channel and name this trader's lane, and this identity's copy of the lane
+ *     key PK must hash to its pkh, which is pinned in the vault before PK is used. A record that does
+ *     not check out, of another pkh, or gone once pinned is the `security` failure. PK follows TK's
+ *     rules: in memory only, never written anywhere.
+ *  6. Fallback grant (web engine.ts `fallbackGrant`, design T1 by proxy and T2): while the API says a
+ *     dispute is open, when the counterparty's grant of TK to the moderator (signed by its ATTESTED
+ *     identity) has gone unaccepted by the attested moderator for [GRANT_FALLBACK_MS], or a dispute
+ *     notice signed by the attested moderator is on the view, and this side has granted nothing, this
+ *     device grants TK to the moderator too. A verified system notice sets [LiveChatStatus.systemCalled].
+ *
+ *  7. Purge: a 410 `chat-purged` from any chat call erases this device's copy of the chat (identity
  *     seed, record, and through [LiveTradeChatCodec] the chat state and receipts) and the problem is
  *     [LiveChatProblem.PURGED] (web engine.ts `purging` / `erase`).
  *
@@ -115,6 +129,8 @@ class LiveChatRecordStore(private val vault: LiveChatVault) {
         val registered: Boolean = false,
         val tkh: String? = null,
         val attestation: JsonObject? = null,
+        /** The fingerprint of this trader's private lane key, pinned as [tkh] is (web ChatRecord `pkh`). */
+        val pkh: String? = null,
         val sig: String? = null,
     )
 
@@ -167,12 +183,22 @@ class ApiLiveChatSessionSource(
     private val lock = Mutex()
     private val live = ConcurrentHashMap<String, LiveChatSession>()
 
+    /** Chats whose codec met a v3 envelope before this device held the lane key: the next refresh reads the lane. */
+    private val laneWanted = ConcurrentHashMap.newKeySet<String>()
+
+    /** Review F6 (web engine.ts `grantSeen`): when this device first saw each counterparty grant (by its signature). */
+    private val grantSeen = ConcurrentHashMap<String, Long>()
+
     private class NoSession(val problem: String) : Exception(problem, null, false, false)
 
     private fun keyOf(chat: String): String = normalizeTradeCode(chat) ?: chat
 
     /** The session [refresh] set up for [chat], or null. Never makes a request. */
     override suspend fun session(chat: String): LiveChatSession? = if (configured) live[keyOf(chat)] else null
+
+    override fun wantLane(chat: String) {
+        laneWanted += keyOf(chat)
+    }
 
     /**
      * Re-reads the chat view and, once, sets the session up (identity, attestation, key). Returns
@@ -189,8 +215,17 @@ class ApiLiveChatSessionSource(
                     held?.let { drop(chat) }
                     establish(chat, view)
                 }
-                live[keyOf(chat)] = LiveChatSession(s.role, s.channel, s.identity, s.participants, s.tk, view.disputeOpen)
-                LiveChatStatus(modMayPost = view.disputeOpen)
+                // The lane key: the one held, else read while a dispute is open, once pinned, or when asked for.
+                var pk = s.pk
+                if (pk == null) {
+                    val wanted = laneWanted.remove(keyOf(chat))
+                    val rec = records.load(chat) ?: throw ChatProtocolException("bad-signature", "the chat record is gone")
+                    if (view.disputeOpen || rec.pkh != null || wanted) pk = laneOf(chat, s, rec)
+                }
+                val session = LiveChatSession(s.role, s.channel, s.identity, s.participants, s.tk, view.disputeOpen, pk)
+                live[keyOf(chat)] = session
+                val systemCalled = if (view.disputeOpen) fallbackGrant(chat, session, view) else false
+                LiveChatStatus(modMayPost = view.disputeOpen, systemCalled = systemCalled)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NoSession) {
@@ -289,7 +324,7 @@ class ApiLiveChatSessionSource(
         }
 
         val tk = chatKey(chat, channel, role, identity, participants, rec)
-        return LiveChatSession(role, channel, identity, participants, tk, view.disputeOpen)
+        return LiveChatSession(role, channel, identity, participants, tk, view.disputeOpen, pk = null)
     }
 
     /**
@@ -391,10 +426,98 @@ class ApiLiveChatSessionSource(
         return tk
     }
 
+    /**
+     * web engine.ts `laneOf`: this trader's lane key PK from the API's lane record, or null while there is
+     * none and none was pinned. Throws [ChatProtocolException] (→ `security`) for a record that does not
+     * check out against the ATTESTED moderator, this channel and this trader's lane, of another pkh than
+     * the pinned one, or gone once pinned. The pkh is pinned in the vault before PK is used.
+     */
+    private suspend fun laneOf(chat: String, s: LiveChatSession, rec: LiveChatRecordStore.Record): ByteArray? {
+        val raw = try {
+            api.lane(chat).record
+        } catch (e: X2fApiException) {
+            if (e.status == 404 && e.error.code == "no-lane") null else throw e
+        }
+        if (raw == null) {
+            if (rec.pkh != null) throw ChatProtocolException("bad-signature", "the pinned lane record is gone")
+            return null
+        }
+        val got = ChatPrivateLanes.laneKeyOf(raw, s.channel, s.role, s.identity, s.participants)
+        if (rec.pkh != null && rec.pkh != got.pkh) {
+            got.pk.fill(0)
+            throw ChatProtocolException("bad-signature", "the lane key is not the one this device pinned")
+        }
+        if (rec.pkh == null) {
+            try {
+                records.save(chat, rec.copy(pkh = got.pkh))
+            } catch (e: Exception) {
+                got.pk.fill(0)
+                throw e
+            }
+        }
+        return got.pk
+    }
+
+    /**
+     * web engine.ts `fallbackGrant` (build task 6, T1 by proxy; build task 7, T2), run only while the
+     * API's own view says a dispute is open. Grants TK to the ATTESTED moderator when this side has filed
+     * no grant, no grant of THIS chat's key carries a matching acceptance signed by the attested
+     * moderator, and either the counterparty's grant (signed by its attested identity) has waited
+     * [GRANT_FALLBACK_MS] since the earlier of its signed `disputeAt` and when this device first saw it,
+     * or a dispute notice signed by the attested moderator is on the view. Best effort: a refusal is left
+     * for the next read; a purge (410) is rethrown. Returns whether a verified notice says the system
+     * opened the dispute.
+     */
+    private suspend fun fallbackGrant(chat: String, s: LiveChatSession, view: ChatViewDto): Boolean {
+        val ours = ChatProtocolV2.chatKeyHash(s.tk)
+        var theirs: ChatPrivateLanes.Grant? = null
+        var accepted = false
+        var mineFiled = false
+        for (g in view.grants) {
+            val v = try {
+                ChatPrivateLanes.verifyChatGrant(g.grant, s.channel, s.participants)
+            } catch (_: ChatProtocolException) {
+                continue
+            }
+            if (v.by == s.role) mineFiled = true else theirs = v
+            val a = runCatching { ChatPrivateLanes.verifyGrantAccepted(g.accepted, s.channel, s.participants) }.getOrNull()
+            if (a != null && a.grantSig == v.sig && a.grantBy == v.by && v.tkh == ours && a.tkh == ours) accepted = true
+        }
+        val notice = view.notice?.let { runCatching { ChatPrivateLanes.verifyDisputeNotice(it, s.channel, s.participants) }.getOrNull() }
+        val systemCalled = notice?.openedBy == "system"
+        if (mineFiled || accepted) return systemCalled
+        val nowMs = now()
+        var byProxy = false
+        theirs?.let { t ->
+            val seen = grantSeen.getOrPut(t.sig) { nowMs }
+            val signedAt = ChatPrivateLanes.isoMs(t.disputeAt) ?: nowMs
+            byProxy = nowMs - minOf(signedAt, seen) >= GRANT_FALLBACK_MS
+        }
+        if (!byProxy && notice == null) return systemCalled
+        // `new Date(now).toISOString()`: always with milliseconds.
+        val disputeAt = ISO_MS.format(java.time.Instant.ofEpochMilli(nowMs))
+        val grant = ChatPrivateLanes.makeChatGrant(s.channel, s.role, s.tk, disputeAt, s.identity, s.participants)
+        try {
+            api.postGrant(chat, grant)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: X2fApiException) {
+            if (LiveChatProblem.isPurged(e)) throw e
+        } catch (_: Exception) {
+            // No answer: the next read grants again.
+        }
+        return systemCalled
+    }
+
     override fun toString(): String = "ApiLiveChatSessionSource(configured=$configured)"
 
     companion object {
         private val MOD_KEY = Regex("^[0-9a-f]{64}$")
+
+        /** web engine.ts GRANT_FALLBACK_MS: how long a counterparty waits for the moderator to accept the disputer's grant. */
+        const val GRANT_FALLBACK_MS = 2 * 60_000L
+
+        private val ISO_MS = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(java.time.ZoneOffset.UTC)
     }
 }
 
@@ -431,9 +554,15 @@ class LiveTradeChatCodec(
 
     override suspend fun seal(chat: String, text: String): JsonObject = codec.seal(chat, text)
 
+    override suspend fun sealLine(chat: String, text: String, expectPrivate: Boolean?): JsonObject = codec.sealLine(chat, text, expectPrivate)
+
     override suspend fun open(chat: String, envelope: ChatEnvelopeDto): String? = codec.open(chat, envelope)
 
-    override suspend fun resynced(chat: String, highestOwnSeq: Long?) = codec.resynced(chat, highestOwnSeq)
+    override suspend fun openLine(chat: String, envelope: ChatEnvelopeDto): LiveChatOpen? = codec.openLine(chat, envelope)
+
+    override suspend fun privateMode(chat: String): Boolean = codec.privateMode(chat)
+
+    override suspend fun resynced(chat: String, highestOwnSeq: Long?, highestOwnLaneSeq: Long?) = codec.resynced(chat, highestOwnSeq, highestOwnLaneSeq)
 
     override fun toString(): String = "LiveTradeChatCodec($sessions)"
 

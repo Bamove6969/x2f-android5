@@ -3,6 +3,7 @@ package com.x2f.demo
 import com.x2f.demo.ui.screens.tradeRoomUiOf
 import com.x2f.demo.core.crypto.ChatIdentity
 import com.x2f.demo.core.crypto.ChatParticipants
+import com.x2f.demo.core.crypto.ChatPrivateLanes
 import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.crypto.ChatPublicKeys
 import com.x2f.demo.core.crypto.ChatRole
@@ -21,6 +22,7 @@ import com.x2f.demo.core.state.LiveChatVault
 import com.x2f.demo.core.state.LiveTradeConfig
 import com.x2f.demo.core.state.LiveTradeGraph
 import com.x2f.demo.core.state.LiveTradeViewModel
+import com.x2f.demo.core.state.ProtocolLiveChatCodec
 import com.x2f.demo.core.state.UnavailableLiveChatCodec
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -47,6 +49,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -107,7 +110,7 @@ class LiveChatFlowTest {
 
     // ----- fake API ------------------------------------------------------------------------------
 
-    private class Env(val id: Long, val senderRole: String, val envelope: JsonElement)
+    private class Env(val id: Long, val senderRole: String, val envelope: JsonElement, val to: String? = null)
 
     private val requests = Collections.synchronizedList(mutableListOf<Triple<HttpMethod, String, String?>>())
 
@@ -135,15 +138,22 @@ class LiveChatFlowTest {
      */
     @Volatile private var purge: String? = null
 
+    /** `GET /v1/chats/:chat/lane`: the buyer's lane record (moderation files it on the first grant), or none (404 `no-lane`). */
+    @Volatile private var laneRecord: JsonObject? = null
+
+    /** The view's `grants` (`{grant, accepted}` each) and `notice`, as the API serves them (unverified). */
+    @Volatile private var viewGrants: List<JsonObject> = emptyList()
+    @Volatile private var viewNotice: JsonElement? = null
+
     /** The chat view (`GET /v1/chats/:chat`, read on every chat refresh) gets no answer: a transient network failure. */
     @Volatile private var chatViewDown = false
     private val envelopes = Collections.synchronizedList(mutableListOf<Env>())
     private var nextId = 100L
     private val pageSize = 2
 
-    private fun store(senderRole: String, envelope: JsonElement): Long = synchronized(envelopes) {
+    private fun store(senderRole: String, envelope: JsonElement, to: String? = null): Long = synchronized(envelopes) {
         val id = nextId++
-        envelopes += Env(id, senderRole, envelope)
+        envelopes += Env(id, senderRole, envelope, to)
         id
     }
 
@@ -202,6 +212,7 @@ class LiveChatFlowTest {
                             mapOf(
                                 "chat" to JsonPrimitive(chat), "role" to JsonPrimitive("buyer"), "offerId" to JsonPrimitive("o1"),
                                 "disputeOpen" to JsonPrimitive(disputeOpen), "mySignPublic" to (mine?.let { JsonPrimitive(it) } ?: JsonNull),
+                                "grants" to JsonArray(viewGrants), "notice" to (viewNotice ?: JsonNull),
                                 "createdAt" to JsonPrimitive(issuedAt),
                             ),
                         ),
@@ -261,9 +272,16 @@ class LiveChatFlowTest {
                         }
                     }
                 }
+                path == "/v1/chats/$chat/lane" && get -> laneRecord?.let { ok(JsonObject(mapOf("record" to it))) } ?: err(HttpStatusCode.NotFound, "no-lane")
+                path == "/v1/chats/$chat/grant" -> {
+                    // chat/routes.ts: the caller's grant, checked against the attested buyer identity.
+                    val g = runCatching { ChatPrivateLanes.verifyChatGrant(Json.parseToJsonElement(body!!), channel, participants()) }.getOrNull()
+                    if (g == null || g.by != ChatRole.BUYER) err(HttpStatusCode.BadRequest, "bad-grant") else respond("""{"ok":true}""", HttpStatusCode.Created, json)
+                }
                 path == "/v1/chats/$chat/envelopes" && get -> {
                     val after = req.url.parameters["after"]?.toLong() ?: 0L
-                    val rest = synchronized(envelopes) { envelopes.filter { it.id > after } }
+                    // The API serves the shared chat and the caller's own lane only.
+                    val rest = synchronized(envelopes) { envelopes.filter { it.id > after && (it.to == null || it.to == "buyer") } }
                     val page = rest.take(pageSize)
                     ok(
                         JsonObject(
@@ -272,7 +290,7 @@ class LiveChatFlowTest {
                                     page.map {
                                         JsonObject(
                                             mapOf(
-                                                "id" to JsonPrimitive(it.id.toString()), "senderRole" to JsonPrimitive(it.senderRole), "to" to JsonNull,
+                                                "id" to JsonPrimitive(it.id.toString()), "senderRole" to JsonPrimitive(it.senderRole), "to" to (it.to?.let { t -> JsonPrimitive(t) } ?: JsonNull),
                                                 "envelope" to it.envelope, "at" to JsonPrimitive(issuedAt),
                                             ),
                                         )
@@ -283,12 +301,26 @@ class LiveChatFlowTest {
                         ),
                     )
                 }
+                path == "/v1/chats/$chat/envelopes" && ProtocolLiveChatCodec.isV3(Json.parseToJsonElement(body!!)) -> {
+                    // chat/routes.ts (private lanes): v3 from = to = the caller's role, the lane exists, a dispute is
+                    // open, the moderator wrote in the lane first (D2), seq above the caller's last in the lane.
+                    val e = Json.parseToJsonElement(body).jsonObject
+                    val laneTop = synchronized(envelopes) { envelopes.filter { it.senderRole == "buyer" && it.to == "buyer" }.maxOfOrNull { it.envelope.jsonObject.getValue("seq").jsonPrimitive.content.toLong() } }
+                    val modWrote = synchronized(envelopes) { envelopes.any { it.senderRole == "mod" && it.to == "buyer" } }
+                    val seq = e.getValue("seq").jsonPrimitive.content.toLong()
+                    when {
+                        e["from"]?.jsonPrimitive?.content != "buyer" || e["to"]?.jsonPrimitive?.content != "buyer" -> err(HttpStatusCode.BadRequest, "bad-envelope")
+                        laneRecord == null || !disputeOpen || !modWrote -> err(HttpStatusCode.Conflict, "no-lane")
+                        laneTop != null && seq <= laneTop -> err(HttpStatusCode.Conflict, "stale-seq")
+                        else -> respond("""{"id":"${store("buyer", e, to = "buyer")}"}""", HttpStatusCode.Created, json)
+                    }
+                }
                 path == "/v1/chats/$chat/envelopes" -> {
                     val e = Json.parseToJsonElement(body!!)
                     // chat/routes.ts: a keyed chat takes v2 only, from the session's role, seq above its last.
                     val h = ChatProtocolV2.checkChatEnvelopeV2(e, channel)
                     val top = synchronized(envelopes) {
-                        envelopes.filter { it.senderRole == "buyer" }.maxOfOrNull { ChatProtocolV2.checkChatEnvelopeV2(it.envelope, channel).seq }
+                        envelopes.filter { it.senderRole == "buyer" && it.to == null }.maxOfOrNull { ChatProtocolV2.checkChatEnvelopeV2(it.envelope, channel).seq }
                     }
                     if (h.from != ChatRole.BUYER) err(HttpStatusCode.BadRequest, "bad-envelope")
                     else if (top != null && h.seq <= top) err(HttpStatusCode.Conflict, "stale-seq")
@@ -366,13 +398,13 @@ class LiveChatFlowTest {
 
     private fun posted(path: String) = synchronized(requests) { requests.filter { it.first == HttpMethod.Post && it.second == path }.map { it.third!! } }
 
-    private fun ownSeqs() = synchronized(envelopes) { envelopes.filter { it.senderRole == "buyer" }.map { ChatProtocolV2.checkChatEnvelopeV2(it.envelope, channel).seq } }
+    private fun ownSeqs() = synchronized(envelopes) { envelopes.filter { it.senderRole == "buyer" && it.to == null }.map { ChatProtocolV2.checkChatEnvelopeV2(it.envelope, channel).seq } }
 
     /** The peer (the vectors' seller) opens a line with the chat key, as the web would. */
     private fun peerOpens(e: JsonElement, key: ByteArray = tk): String =
         ChatProtocolV2.openChatMessage(e, ChatState.new(channel), participants(), key, modMayPost = false).first.text
 
-    private fun lastOwn(): JsonElement = synchronized(envelopes) { envelopes.last { it.senderRole == "buyer" }.envelope }
+    private fun lastOwn(): JsonElement = synchronized(envelopes) { envelopes.last { it.senderRole == "buyer" && it.to == null }.envelope }
 
     private fun send(vm: LiveTradeViewModel, text: String) = runBlocking { vm.sendChat(text) }
 
@@ -998,6 +1030,305 @@ class LiveChatFlowTest {
         vm.refresh()
         await(vm, "not found") { vm.state.value.chatProblem == "not-found" }
         assertEquals(3, chatEntries().size)
+    }
+
+    // ----- private moderator lanes (web engine.ts laneOf / readAll v3 / send) ---------------------
+
+    private val lanesV = Json.parseToJsonElement(resource("chat-lanes-vectors.json")).jsonObject
+    private val pkBuyer = lanesV.getValue("chat").jsonObject.getValue("pk").jsonObject.getValue("buyer").jsonPrimitive.content.unhex()
+    private val pkSeller = lanesV.getValue("chat").jsonObject.getValue("pk").jsonObject.getValue("seller").jsonPrimitive.content.unhex()
+    private val goldenBuyer = ChatIdentity.fromSeed(goldenBuyerSeed.unhex())
+
+    /** The attested participants when this device is the vectors' buyer. */
+    private val golden get() = ChatParticipants(goldenBuyer.publicKeys, seller.publicKeys, mod.publicKeys)
+
+    private fun laneVector(name: String): JsonObject = Json.parseToJsonElement(
+        lanesV.getValue("laneRecord").jsonObject.getValue("cases").jsonArray.map { it.jsonObject }
+            .first { it.getValue("name").jsonPrimitive.content == name }.getValue("recordJson").jsonPrimitive.content,
+    ).jsonObject
+
+    /** What the moderation process files for the buyer: the web's own lane record (fixed ephemeral key). */
+    private fun goldenLane(): JsonObject = laneVector("fixed-buyer")
+
+    private fun modLane(seq: Long, type: String, payload: JsonObject): JsonElement =
+        ChatPrivateLanes.sealPrivate(channel, ChatRole.MOD, ChatRole.BUYER, seq, type, payload, pkBuyer, mod)
+
+    private fun modMode(seq: Long, on: Boolean) = modLane(seq, ChatPrivateLanes.CHAT_MODE_TYPE, JsonObject(mapOf("on" to JsonPrimitive(on))))
+    private fun modSays(seq: Long, text: String) = modLane(seq, "chat.msg", JsonObject(mapOf("text" to JsonPrimitive(text))))
+
+    private fun sendDraft(vm: LiveTradeViewModel, text: String, private: Boolean) = runBlocking { vm.sendChat(text, expectPrivate = private) }
+
+    private fun lastLaneOwn(): JsonElement? = synchronized(envelopes) { envelopes.lastOrNull { it.senderRole == "buyer" && it.to == "buyer" }?.envelope }
+
+    /** The moderator (staff-web) reads the buyer's lane with the lane key; the seller never holds it. */
+    private fun modReadsLane(e: JsonElement): String =
+        ChatPrivateLanes.openPrivate(e, pkBuyer, channel, ChatRole.BUYER, golden, com.x2f.demo.core.crypto.ChatReplayGuard(channel)).payload.jsonObject.getValue("text").jsonPrimitive.content
+
+    /** A disputed chat whose moderator turned private mode on and wrote one private line, with a shared line after. */
+    private fun privateRoom(): LiveTradeViewModel {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        disputeOpen = true
+        laneRecord = goldenLane()
+        synchronized(envelopes) {
+            store("mod", modMode(0, true), to = "buyer")
+            store("mod", modSays(1, "Just you and me."), to = "buyer")
+            store("seller", sealVector("seller-unicode"))
+        }
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "private lines") { vm.state.value.chatPrivateMode && vm.state.value.messages.size == 3 }
+        return vm
+    }
+
+    @Test
+    fun privateLane_theModeratorsLinesShowPrivately_andTheTradersRepliesGoToTheModeratorAlone() {
+        val vm = privateRoom()
+        val (mode, line, shared) = vm.state.value.messages
+        assertEquals(true, mode.mode)
+        assertTrue(mode.privateLane)
+        assertEquals("Just you and me.", line.text)
+        assertTrue(line.privateLane)
+        assertFalse(shared.privateLane)
+        // The room: the mode switch is a system line, the line carries the private marker, the composer is private.
+        val ui = tradeRoomUiOf(vm.state.value)
+        assertTrue(ui.messages[0].system)
+        assertEquals("The moderator started a private conversation with you. Only you and the moderator see these messages.", ui.messages[0].body)
+        assertTrue(ui.messages[1].privateLane && !ui.messages[1].system)
+        assertFalse(ui.messages[2].privateLane)
+        assertTrue(ui.chatPrivateMode)
+        // The lane key's fingerprint is pinned; the key itself is never on disk.
+        val pkh = lanesV.getValue("chat").jsonObject.getValue("pkh").jsonObject.getValue("buyer").jsonPrimitive.content
+        assertTrue(chatVault.map.getValue("x2f.chat.record.v1.$chat").contains(pkh))
+        assertFalse(chatVault.map.values.any { it.contains(pkBuyer.joinToString("") { b -> "%02x".format(b.toInt() and 0xff) }) || it.contains("Just you and me.") })
+        // A reply written in the private composer: v3 in the buyer's lane, which only the moderator reads.
+        assertEquals(LiveActionResult.Done, sendDraft(vm, "Here is the statement.", private = true))
+        val sent = lastLaneOwn()!!
+        assertEquals("Here is the statement.", modReadsLane(sent))
+        assertEquals("buyer", sent.jsonObject.getValue("to").jsonPrimitive.content)
+        // The seller's key (TK) never opens it, and nothing went to the shared chat.
+        assertTrue(runCatching { peerOpens(sent) }.isFailure)
+        assertTrue(ownSeqs().isEmpty())
+        await(vm, "own private line") { vm.state.value.messages.any { it.mine && it.privateLane && it.text == "Here is the statement." } }
+    }
+
+    @Test
+    fun privateLane_aModeChangeWhileTyping_sendsNothing_andHandsTheDraftBack() {
+        val vm = privateRoom()
+        val posts = count(HttpMethod.Post, "/v1/chats/$chat/envelopes")
+        // The moderator ends private mode while the buyer types a private draft (not read yet).
+        synchronized(envelopes) { store("mod", modMode(2, false), to = "buyer") }
+        assertTrue(vm.state.value.chatPrivateMode)
+        assertEquals(LiveActionResult.Refused("mode-changed"), sendDraft(vm, "secret for the moderator", private = true))
+        assertEquals(posts, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
+        assertEquals("secret for the moderator", vm.state.value.returnedDraft?.text)
+        assertFalse(vm.state.value.chatPrivateMode)
+        assertEquals("Not sent: the moderator's private conversation changed while you were typing. Check who will see it, then send again.", tradeRoomUiOf(vm.state.value).errorText)
+        await(vm, "off line") { vm.state.value.messages.any { it.mode == false } }
+        // The next send is a fresh choice in the lane now shown: the shared chat.
+        assertEquals(LiveActionResult.Done, sendDraft(vm, "to both of you", private = false))
+        assertEquals("to both of you", peerOpens(lastOwn()))
+        // And a shared draft while the moderator turned private mode back on: not sent to the moderator alone either.
+        synchronized(envelopes) { store("mod", modMode(3, true), to = "buyer") }
+        val laneBefore = lastLaneOwn()
+        assertEquals(LiveActionResult.Refused("mode-changed"), sendDraft(vm, "meant for both", private = false))
+        assertEquals(laneBefore, lastLaneOwn())
+        assertEquals(1, ownSeqs().size)
+    }
+
+    @Test
+    fun privateLane_aLaneRecordThatDoesNotCheckOut_isASecurityFailure_andNothingIsRead() {
+        val forged = listOf("signed-by-seller", "signed-by-stranger", "other-traders-record", "wrap-of-other-key", "other-chat", "wrap-for-other-trader")
+        for (name in forged) {
+            graphs.forEach { it.close() }
+            registered = null
+            requests.clear()
+            chatVault.map.clear()
+            keyRecord = keyRecordVector("fixed-buyer-reads")
+            disputeOpen = true
+            laneRecord = laneVector(name)
+            synchronized(envelopes) { envelopes.clear() }
+            synchronized(envelopes) { store("mod", modSays(0, "forged lane"), to = "buyer") }
+            val vm = room(graph(seed = goldenBuyerSeed))
+            loaded(vm)
+            await(vm, "security $name") { vm.state.value.chatProblem == LiveChatProblem.SECURITY }
+            assertEquals(name, 0, count(HttpMethod.Get, "/v1/chats/$chat/envelopes"))
+            assertFalse(name, chatVault.map.getValue("x2f.chat.record.v1.$chat").contains("\"pkh\""))
+            assertEquals(name, LiveActionResult.Refused(LiveChatProblem.SECURITY), sendDraft(vm, "x", private = true))
+        }
+    }
+
+    @Test
+    fun privateLane_thePinnedLaneKey_refusesAnotherOne_orNoneAtAll_afterARestart() {
+        privateRoom()
+        graphs.forEach { it.close() }
+        // A record the moderator really signed, but of another lane key: the pin refuses it.
+        laneRecord = ChatPrivateLanes.makePrivateLaneRecordPinned(channel, ChatRole.BUYER, pkSeller, mod, golden, ByteArray(32) { 4 })
+        val swapped = room(graph(seed = goldenBuyerSeed))
+        loaded(swapped)
+        await(swapped, "swapped") { swapped.state.value.chatProblem == LiveChatProblem.SECURITY }
+        graphs.forEach { it.close() }
+        // Gone once pinned, even with the dispute closed: the same.
+        laneRecord = null
+        disputeOpen = false
+        val gone = room(graph(seed = goldenBuyerSeed))
+        loaded(gone)
+        await(gone, "gone") { gone.state.value.chatProblem == LiveChatProblem.SECURITY }
+        graphs.forEach { it.close() }
+        // The real one back: the chat reads again, the lane lines too (pinned, read outside the dispute), private mode off.
+        laneRecord = goldenLane()
+        val back = room(graph(seed = goldenBuyerSeed))
+        loaded(back)
+        await(back, "back") { back.state.value.chatProblem == null && back.state.value.messages.any { it.privateLane && it.text == "Just you and me." } }
+        assertFalse(back.state.value.chatPrivateMode)
+    }
+
+    @Test
+    fun privateLane_aLaneLineBeforeTheLaneRecord_holdsTheCursor_andShowsOnceTheRecordIsThere() {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        disputeOpen = true
+        synchronized(envelopes) {
+            store("mod", modSays(0, "early private line"), to = "buyer")
+            store("seller", sealVector("seller-unicode"))
+        }
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "shared line") { vm.state.value.messages.any { it.senderRole == "seller" && it.text != null } }
+        assertTrue(vm.state.value.messages.none { it.senderRole == "mod" })
+        laneRecord = goldenLane()
+        vm.refresh()
+        await(vm, "private line") { vm.state.value.messages.any { it.privateLane && it.text == "early private line" } }
+        // In the server's order: the private line first.
+        assertEquals("mod", vm.state.value.messages.first().senderRole)
+    }
+
+    @Test
+    fun privateLane_outsideADispute_aLaneLineAsksForTheLaneOnce_andTheModeratorsLinesWait() {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        laneRecord = goldenLane()
+        // A line the buyer itself sent in its lane earlier (on another install of the same identity).
+        val own = ChatPrivateLanes.sealLaneMessage(ChatRole.BUYER, goldenBuyer, channel, ChatState.new(channel), "my earlier private line", pkBuyer).first
+        synchronized(envelopes) {
+            store("buyer", own, to = "buyer")
+            store("mod", modSays(0, "not while closed"), to = "buyer")
+        }
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "own private line") { vm.state.value.messages.any { it.privateLane && it.text == "my earlier private line" } }
+        assertEquals(1, count(HttpMethod.Get, "/v1/chats/$chat/lane"))
+        assertTrue(vm.state.value.messages.none { it.senderRole == "mod" })
+        assertFalse(vm.state.value.chatPrivateMode)
+        // A dispute opens: the moderator's line, held so far, shows.
+        disputeOpen = true
+        vm.refresh()
+        await(vm, "mod line") { vm.state.value.messages.any { it.senderRole == "mod" && it.text == "not while closed" } }
+        // The resync knows the buyer's own lane seq: its next private line goes past it.
+        synchronized(envelopes) { store("mod", modMode(1, true), to = "buyer") }
+        assertEquals(LiveActionResult.Done, sendDraft(vm, "next", private = true))
+        assertEquals(1L, lastLaneOwn()!!.jsonObject.getValue("seq").jsonPrimitive.content.toLong())
+    }
+
+    // ----- fallback grant and dispute notice (web engine.ts fallbackGrant) -------------------------
+
+    private val isoFmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(java.time.ZoneOffset.UTC)
+    private fun iso(ms: Long) = isoFmt.format(java.time.Instant.ofEpochMilli(ms))
+
+    private fun sellerGrant(disputeAtMs: Long): JsonObject = ChatPrivateLanes.makeChatGrant(channel, ChatRole.SELLER, tk, iso(disputeAtMs), seller, golden)
+
+    private fun notice(openedBy: String, signer: ChatIdentity = mod) =
+        ChatPrivateLanes.makeDisputeNotice(channel, 1, iso(now - 30_000), openedBy, signer)
+
+    private fun grantRoom(grants: List<JsonObject>, notice: JsonElement? = null): LiveTradeViewModel {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        disputeOpen = true
+        viewGrants = grants
+        viewNotice = notice
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null && count(HttpMethod.Get, "/v1/chats/$chat/envelopes") >= 1 }
+        return vm
+    }
+
+    private fun postedGrants() = posted("/v1/chats/$chat/grant").map { Json.parseToJsonElement(it) }
+
+    @Test
+    fun fallbackGrant_theCounterpartysGrantUnacceptedFor2Minutes_grantsTheChatKeyToTheAttestedModerator() {
+        grantRoom(listOf(JsonObject(mapOf("grant" to sellerGrant(now - 3 * 60_000), "accepted" to JsonNull))))
+        val g = postedGrants().single()
+        val v = ChatPrivateLanes.verifyChatGrant(g, channel, golden)
+        assertEquals(ChatRole.BUYER, v.by)
+        assertEquals(iso(now), v.disputeAt)
+        // Only the attested moderator opens it, to this chat's key.
+        assertArrayEquals(tk, ChatProtocolV2.unwrapChatKey(mod, g.jsonObject["wrap"], ChatProtocolV2.chatKeyHash(tk)))
+    }
+
+    @Test
+    fun fallbackGrant_notWhileTheGrantIsYoung_acceptedByTheModerator_alreadyFiled_orOutsideADispute() {
+        // Young (and first seen now): no grant yet.
+        grantRoom(listOf(JsonObject(mapOf("grant" to sellerGrant(now - 10_000), "accepted" to JsonNull))))
+        assertTrue(postedGrants().isEmpty())
+        graphs.forEach { it.close() }
+        // Accepted by the attested moderator, for this very grant and key.
+        val old = sellerGrant(now - 3 * 60_000)
+        grantRoom(listOf(JsonObject(mapOf("grant" to old, "accepted" to ChatPrivateLanes.makeGrantAccepted(old, mod)))))
+        assertTrue(postedGrants().isEmpty())
+        graphs.forEach { it.close() }
+        // An "acceptance" signed by anyone else does not count: the device grants.
+        grantRoom(listOf(JsonObject(mapOf("grant" to old, "accepted" to ChatPrivateLanes.makeGrantAccepted(old, seller)))))
+        assertEquals(1, postedGrants().size)
+        graphs.forEach { it.close() }
+        requests.clear()
+        // The moderator's acceptance of ANOTHER grant (another signature) does not cover this one: the device grants.
+        grantRoom(listOf(JsonObject(mapOf("grant" to old, "accepted" to ChatPrivateLanes.makeGrantAccepted(sellerGrant(now - 4 * 60_000), mod)))))
+        assertEquals(1, postedGrants().size)
+        graphs.forEach { it.close() }
+        requests.clear()
+        // An accepted grant of ANOTHER chat key (not this chat's TK): not an acceptance of this key, so the device grants.
+        val otherKey = ChatPrivateLanes.makeChatGrant(channel, ChatRole.SELLER, ByteArray(32) { 7 }, iso(now - 3 * 60_000), seller, golden)
+        grantRoom(listOf(JsonObject(mapOf("grant" to otherKey, "accepted" to ChatPrivateLanes.makeGrantAccepted(otherKey, mod)))))
+        assertEquals(1, postedGrants().size)
+        graphs.forEach { it.close() }
+        requests.clear()
+        // This side's own grant already on file: nothing more.
+        val mine = ChatPrivateLanes.makeChatGrant(channel, ChatRole.BUYER, tk, iso(now - 5 * 60_000), goldenBuyer, golden)
+        grantRoom(listOf(JsonObject(mapOf("grant" to old, "accepted" to JsonNull)), JsonObject(mapOf("grant" to mine, "accepted" to JsonNull))))
+        assertTrue(postedGrants().isEmpty())
+        graphs.forEach { it.close() }
+        // A grant the counterparty did not sign (here: the buyer's key claiming seller): ignored.
+        val forged = JsonObject(old + ("sig" to JsonPrimitive(ChatSodium.ed25519Sign(goldenBuyer.signSecret, ByteArray(1)).hex())))
+        grantRoom(listOf(JsonObject(mapOf("grant" to forged, "accepted" to JsonNull))))
+        assertTrue(postedGrants().isEmpty())
+        graphs.forEach { it.close() }
+        // No dispute open (the API's own view): nothing, even with an old grant and a notice.
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        disputeOpen = false
+        viewGrants = listOf(JsonObject(mapOf("grant" to old, "accepted" to JsonNull)))
+        viewNotice = notice("system")
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null }
+        assertTrue(postedGrants().isEmpty())
+        assertFalse(vm.state.value.chatSystemCalled)
+    }
+
+    @Test
+    fun disputeNotice_signedByTheAttestedModerator_grantsAtOnce_andASystemOneSaysSo() {
+        val vm = grantRoom(emptyList(), notice("system"))
+        assertEquals(1, postedGrants().size)
+        await(vm, "system called") { vm.state.value.chatSystemCalled }
+        assertEquals("A moderator has been called by the system.", tradeRoomUiOf(vm.state.value).chatSystemLine)
+        graphs.forEach { it.close() }
+        requests.clear()
+        // A trader's notice: the grant, without the system line.
+        val byBuyer = grantRoom(emptyList(), notice("seller"))
+        assertEquals(1, postedGrants().size)
+        assertFalse(byBuyer.state.value.chatSystemCalled)
+        graphs.forEach { it.close() }
+        requests.clear()
+        // A notice the moderator did not sign: nothing at all.
+        val forged = grantRoom(emptyList(), notice("system", signer = seller))
+        assertTrue(postedGrants().isEmpty())
+        assertFalse(forged.state.value.chatSystemCalled)
+        assertNull(tradeRoomUiOf(forged.state.value).chatSystemLine)
     }
 
     private companion object {

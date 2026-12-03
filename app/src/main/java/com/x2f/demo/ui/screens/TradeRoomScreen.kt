@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -554,7 +555,7 @@ fun TradeRoomScreen(
         ui = ui,
         onMarkPaid = viewModel::onMarkPaid,
         onRelease = { confirmFinish -> viewModel.onRelease(confirmFinish) },
-        onSendChat = viewModel::onSendChat,
+        onSendChat = { text, expectPrivate -> viewModel.onSendChat(text, expectPrivate) },
         onRefresh = viewModel::refresh,
         onConfirmPayout = viewModel::onConfirmPayout,
         onOpenDispute = onOpenDispute,
@@ -568,7 +569,7 @@ fun TradeRoomLiveContent(
     ui: TradeRoomUi,
     onMarkPaid: () -> Unit,
     onRelease: (confirmFinish: Boolean) -> Unit,
-    onSendChat: (String) -> Unit,
+    onSendChat: (String, Boolean?) -> Unit,
     onRefresh: () -> Unit,
     /** Gets the [TradeRoomUi.payoutPromptToken] of the prompt the user tapped. */
     onConfirmPayout: (promptToken: String) -> Unit,
@@ -802,10 +803,21 @@ fun TradeRoomLiveContent(
 }
 
 @Composable
-private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String) -> Unit) {
+private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String, Boolean?) -> Unit) {
     val x2f = LocalX2fColors.current
     var draft by remember { mutableStateOf("") }
+    // The lane this draft was started in (web ChatPanel `draftLane`, A1): a mode change while typing never
+    // moves the draft to the other lane; Send passes this, and the ViewModel refuses it if the mode changed.
+    var draftLane by remember { mutableStateOf<Boolean?>(null) }
     val findings = remember(draft) { detectSensitiveText(draft) }
+    val returned = ui.returnedDraft
+    LaunchedEffect(returned?.token) {
+        // `mode-changed`: nothing was sent; the draft comes back, and the next Send is a fresh choice.
+        if (returned != null && draft.isBlank()) {
+            draft = returned.text
+            draftLane = null
+        }
+    }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = x2f.surface,
@@ -833,19 +845,45 @@ private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String) -> Unit) {
                     LiveNotice(text = notice.text, tint = if (notice.danger) x2f.danger else x2f.caution)
                 }
             }
+            ui.chatSystemLine?.let { line ->
+                // Design build task 7 (T2): this device granted the chat key to the moderator on the system's dispute.
+                Text(text = line, fontSize = 12.sp, color = x2f.inkMuted)
+            }
             if (ui.messages.isEmpty() && ui.chatNotice == null) {
                 Text(text = "No messages yet.", fontSize = 13.sp, color = x2f.inkMuted)
             }
             ui.messages.forEach { msg ->
+                if (msg.system) {
+                    // The moderator's signed private mode switch: a system line in the private colour, not a bubble.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(x2f.privateBg)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(imageVector = Icons.Filled.Lock, contentDescription = null, tint = x2f.privateInk, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(text = msg.body, fontSize = 12.sp, lineHeight = 16.sp, color = x2f.privateInk)
+                    }
+                    return@forEach
+                }
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = if (msg.mine) Alignment.End else Alignment.Start,
                 ) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (msg.mine) x2f.monero.copy(alpha = 0.16f) else x2f.surfaceRaised,
+                        color = when {
+                            msg.privateLane -> x2f.privateBg
+                            msg.mine -> x2f.monero.copy(alpha = 0.16f)
+                            else -> x2f.surfaceRaised
+                        },
+                        border = if (msg.privateLane) BorderStroke(1.dp, x2f.privateInk.copy(alpha = 0.45f)) else null,
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            if (msg.privateLane) PrivateMarker()
                             Text(text = msg.header, fontSize = 11.sp, color = x2f.inkMuted)
                             Spacer(Modifier.height(2.dp))
                             Text(text = msg.body, fontSize = 13.sp, color = if (msg.unreadable) x2f.caution else x2f.ink)
@@ -859,17 +897,23 @@ private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String) -> Unit) {
                     tint = x2f.caution,
                 )
             }
+            if (ui.chatPrivateMode) PrivateMarker()
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { draft = it },
-                    placeholder = { Text("Message…", fontSize = 13.sp, color = x2f.inkMuted) },
+                    onValueChange = {
+                        draft = it
+                        if (it.isBlank()) draftLane = null else if (draftLane == null) draftLane = ui.chatPrivateMode
+                    },
+                    placeholder = { Text(if (ui.chatPrivateMode) PRIVATE_PLACEHOLDER else "Message…", fontSize = 13.sp, color = x2f.inkMuted) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = if (findings.isNotEmpty()) x2f.caution else x2f.monero,
-                        unfocusedBorderColor = x2f.line.copy(alpha = 0.3f),
+                        focusedBorderColor = if (findings.isNotEmpty()) x2f.caution else if (ui.chatPrivateMode) x2f.privateInk else x2f.monero,
+                        unfocusedBorderColor = if (ui.chatPrivateMode) x2f.privateInk.copy(alpha = 0.6f) else x2f.line.copy(alpha = 0.3f),
+                        focusedContainerColor = if (ui.chatPrivateMode) x2f.privateBg else x2f.surface,
+                        unfocusedContainerColor = if (ui.chatPrivateMode) x2f.privateBg else x2f.surface,
                         focusedTextColor = x2f.ink,
                         unfocusedTextColor = x2f.ink,
                     ),
@@ -879,8 +923,9 @@ private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String) -> Unit) {
                     onClick = {
                         val text = draft.trim()
                         if (text.isNotEmpty()) {
-                            onSendChat(text)
+                            onSendChat(text, draftLane ?: ui.chatPrivateMode)
                             draft = ""
+                            draftLane = null
                         }
                     },
                     enabled = ui.canSendChat,
@@ -891,6 +936,17 @@ private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String) -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** web ChatPanel `PrivateMarker`: a lock and "Private · only you and the moderator see this", in the private colour. */
+@Composable
+private fun PrivateMarker() {
+    val x2f = LocalX2fColors.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(imageVector = Icons.Filled.Lock, contentDescription = null, tint = x2f.privateInk, modifier = Modifier.size(12.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(text = PRIVATE_MARKER, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = x2f.privateInk)
     }
 }
 
@@ -1021,7 +1077,10 @@ internal fun previewLiveTradeState(): LiveTradeUiState = LiveTradeUiState(
     messages = listOf(
         LiveChatMessage("1", "seller", mine = false, at = "12:01", text = "Escrow funded.", privateLane = false),
         LiveChatMessage("2", "buyer", mine = true, at = "12:03", text = null, privateLane = false),
+        LiveChatMessage("3", "mod", mine = false, at = "12:05", text = "", privateLane = true, mode = true),
+        LiveChatMessage("4", "mod", mine = false, at = "12:06", text = "Please send the bank statement here.", privateLane = true),
     ),
+    chatPrivateMode = true,
     stream = X2fStreamState.Connected,
     ruling = RulingCheck.Verified(RulingSummary(winner = "seller", round = 1, paysThisDevice = false)),
     releaseGate = ReleaseGate.Blocked("no-settlement"),
@@ -1037,7 +1096,7 @@ private fun TradeRoomLivePreview() {
             ui = tradeRoomUiOf(previewLiveTradeState()),
             onMarkPaid = {},
             onRelease = {},
-            onSendChat = {},
+            onSendChat = { _, _ -> },
             onRefresh = {},
             onConfirmPayout = { _ -> },
             onOpenDispute = {},
