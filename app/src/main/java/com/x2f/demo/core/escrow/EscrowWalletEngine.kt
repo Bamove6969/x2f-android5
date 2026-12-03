@@ -81,6 +81,17 @@ interface EscrowWalletEngine {
         firstRecordedWinner: String?,
         unsignedTxHex: String,
     ): SignTxResult
+
+    /**
+     * A fresh wallet for one trade's escrow party (engine.ts `EscrowEngine.create`), driven by [EscrowParty].
+     * The default refuses (`unsupported`), so an engine that has no multisig session can never start a party.
+     */
+    suspend fun createMultisigSession(): MultisigSession =
+        throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, "$mode has no multisig session")
+
+    /** engine.ts `EscrowEngine.resume`: the session a party saved. Refuses like [createMultisigSession]. */
+    suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession =
+        throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, "$mode has no multisig session")
 }
 
 /**

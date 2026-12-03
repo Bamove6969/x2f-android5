@@ -12,6 +12,7 @@ import com.x2f.demo.core.security.evaluateCosign
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.PublicKey
+import java.security.SecureRandom
 
 // Stage-1 staging/test wallet. Lives in the `debug` source set only, so release builds
 // cannot compile, reference, or ship it (see `StagingEngineProvider` in `app/src/release/`).
@@ -34,9 +35,16 @@ private const val COSIGN_TXHASH_DOMAIN = "x2f:staging:cosign-txhash:v1"
  */
 class StagingEscrowWalletEngine(
     private val rulingVerifier: Ed25519RulingVerifier = JcaEd25519RulingVerifier(),
+    /** The fake multisig wallet's seed per new session (test seam: the golden vectors' fixed seeds). */
+    private val multisigSeed: () -> ByteArray = { ByteArray(StagingMultisigSession.SEED_BYTES).also { SecureRandom().nextBytes(it) } },
 ) : EscrowWalletEngine {
 
     override val mode: WalletEngineMode = WalletEngineMode.STAGING_TEST
+
+    /** The fake, deterministic multisig session ([StagingMultisigSession]): staging only, never Monero. */
+    override suspend fun createMultisigSession(): MultisigSession = StagingMultisigSession(multisigSeed())
+
+    override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = StagingMultisigSession.resume(saved)
 
     override suspend fun prepareMultisig(tradeCode: String): MultisigPrepareResult {
         require(tradeCode.isNotBlank()) { "tradeCode must not be blank" }

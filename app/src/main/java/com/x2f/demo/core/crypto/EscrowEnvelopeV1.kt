@@ -24,7 +24,7 @@ import java.util.Base64
  *  - packages/protocol/src/join.ts      joinMessage (the relay's signed join challenge)
  *
  * The trade's signals channel (trade.terms, trade.paid, acks: core/escrow/EscrowSignals.kt) and its
- * escrow channel (the Monero multisig rounds of packages/escrow party.ts, not ported) both carry v1
+ * escrow channel (the multisig setup rounds of packages/escrow party.ts: core/escrow/EscrowParty.kt) both carry v1
  * envelopes over the relay (core/network/RelayTransport.kt). Roles, identities, participants and the
  * replay guard are the chat codec's ([ChatRole], [ChatIdentity], [ChatParticipants], [ChatReplayGuard]):
  * they are @x2f/protocol's own types, which the chat and the escrow share.

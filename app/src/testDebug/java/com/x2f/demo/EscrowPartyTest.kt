@@ -1,0 +1,308 @@
+package com.x2f.demo
+
+import com.x2f.demo.core.crypto.ChatIdentity
+import com.x2f.demo.core.crypto.ChatParticipants
+import com.x2f.demo.core.crypto.ChatProtocolV2
+import com.x2f.demo.core.crypto.ChatRole
+import com.x2f.demo.core.crypto.EscrowEnvelopeV1
+import com.x2f.demo.core.escrow.DerivedEscrowAddress
+import com.x2f.demo.core.escrow.EscrowEngineException
+import com.x2f.demo.core.escrow.EscrowParty
+import com.x2f.demo.core.escrow.EscrowPartyChannel
+import com.x2f.demo.core.escrow.EscrowTransport
+import com.x2f.demo.core.escrow.EscrowWalletEngine
+import com.x2f.demo.core.escrow.KexResult
+import com.x2f.demo.core.escrow.MultisigSession
+import com.x2f.demo.core.escrow.NativeMoneroWalletEngine
+import com.x2f.demo.core.escrow.PartyError
+import com.x2f.demo.core.escrow.PartyListener
+import com.x2f.demo.core.escrow.PartyState
+import com.x2f.demo.core.escrow.PartyStore
+import com.x2f.demo.core.escrow.SavedMultisigSession
+import com.x2f.demo.core.escrow.StagingEscrowWalletEngine
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.security.MessageDigest
+
+/**
+ * [EscrowParty] beyond the web's traces (EscrowPartyGoldenVectorsTest): three Android parties reach the
+ * same address; state is saved before every frame leaves and before a received message is acted on; a
+ * failed save stops the party with nothing sent; engines without a multisig session (the JNI engine) stop
+ * it before anything is sent; non-converging setup; a slow daemon is retried, not fatal; the relay driver.
+ */
+class EscrowPartyTest {
+    private val ids = listOf("buyer", "seller", "mod").associateWith { ChatIdentity.fromSeed(sha("party-test/$it")) }
+    private val participants = ChatParticipants(ids.getValue("buyer").publicKeys, ids.getValue("seller").publicKeys, ids.getValue("mod").publicKeys)
+    private val channel = ChatProtocolV2.channelFor("ABCD-EFGH-JKMN-PQRS", "escrow")
+
+    private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
+
+    private class Log {
+        val events = mutableListOf<Pair<String, String>>()
+        var stored: String? = null
+        var failSaves = false
+    }
+
+    private inner class Node(val role: ChatRole, engine: EscrowWalletEngine = StagingEscrowWalletEngine(multisigSeed = { sha("wallet/${role.wire}") })) {
+        val log = Log()
+        val outbox = ArrayDeque<JsonObject>()
+        var ready: DerivedEscrowAddress? = null
+        var refused: String? = null
+        var closed = false
+        val ignored = mutableListOf<String>()
+        val store = object : PartyStore {
+            override suspend fun load() = log.stored
+            override suspend fun save(wire: String) {
+                if (log.failSaves) error("disk full")
+                log.stored = wire
+                log.events += "save" to wire
+            }
+        }
+        val party = EscrowParty(
+            role, channel, ids.getValue(role.wire), participants, engine, store,
+            { e -> outbox += e; log.events += "send" to EscrowEnvelopeV1.frameText(e) },
+            { closed = true },
+            object : PartyListener {
+                override fun onIgnored(reason: String) { ignored += reason }
+                override fun onReady(address: DerivedEscrowAddress) { ready = address }
+                override fun onReadyRefused(code: String) { refused = code }
+            },
+        )
+    }
+
+    /** Delivers every frame in flight to both other roles until none is left. */
+    private suspend fun pump(nodes: List<Node>) {
+        while (true) {
+            val from = nodes.firstOrNull { it.outbox.isNotEmpty() } ?: return
+            val f = from.outbox.removeFirst()
+            for (n in nodes) if (n !== from) n.party.onFrame(EscrowEnvelopeV1.parseFrame(EscrowEnvelopeV1.frameText(f)))
+        }
+    }
+
+    private fun stateOf(n: Node) = PartyState.fromWire(n.log.stored!!, channel)
+
+    @Test
+    fun threeAndroidPartiesAgreeOnTheAddressTheirOwnWalletsDerived() = runBlocking {
+        val nodes = ChatRole.entries.map { Node(it) }
+        nodes.forEach { it.party.start() }
+        pump(nodes)
+        val addrs = nodes.map { assertNotNull(it.ready); it.ready!!.address }
+        assertEquals(1, addrs.toSet().size)
+        nodes.forEach {
+            assertEquals(it.ready!!.address, stateOf(it).address)
+            assertEquals(it.role, it.ready!!.role)
+            assertEquals(channel, it.ready!!.channel)
+            assertTrue(it.ignored.isEmpty())
+        }
+        assertTrue(addrs[0].startsWith("4") && addrs[0].length == 95)
+    }
+
+    @Test
+    fun everyFrameLeavesOnlyAfterItsSeqAndContentWereSaved() = runBlocking {
+        val nodes = ChatRole.entries.map { Node(it) }
+        nodes.forEach { it.party.start() }
+        pump(nodes)
+        for (n in nodes) {
+            var lastSaved: PartyState? = null
+            var sends = 0
+            for ((kind, text) in n.log.events) {
+                if (kind == "save") {
+                    lastSaved = PartyState.fromWire(text, channel)
+                    continue
+                }
+                sends++
+                val seq = EscrowEnvelopeV1.parseFrame(text).let { (it as JsonObject).getValue("seq").jsonPrimitive.long }
+                val saved = lastSaved!!
+                assertEquals("${n.role}: the frame's seq is the one saved just before", saved.seq, seq)
+                // Its content is in the saved state (sent) before it leaves: open it as a recipient.
+                val to = ChatRole.entries.first { it != n.role }
+                val opened = EscrowEnvelopeV1.open(EscrowEnvelopeV1.parseFrame(text), ids.getValue(to.wire), to, participants, channel, com.x2f.demo.core.crypto.ChatReplayGuard(channel))
+                val key = ((opened.payload as com.x2f.demo.core.crypto.PayloadValue.Obj)["key"] as com.x2f.demo.core.crypto.PayloadValue.Str).value
+                assertNotNull("${n.role}: $key saved before it was sent", saved.sent[key])
+            }
+            assertTrue(sends >= 5)
+        }
+    }
+
+    @Test
+    fun aReceivedMessageIsSavedBeforeThePartyActsOnIt() = runBlocking {
+        val nodes = ChatRole.entries.map { Node(it) }
+        nodes.forEach { it.party.start() }
+        val buyer = nodes[0]
+        // The seller's prepare reaches the buyer: saved (received + guard), nothing sent (the mod's is missing).
+        val sellerPrepare = nodes[1].outbox.removeFirst()
+        buyer.log.events.clear()
+        buyer.party.onFrame(EscrowEnvelopeV1.parseFrame(EscrowEnvelopeV1.frameText(sellerPrepare)))
+        assertEquals(listOf("save"), buyer.log.events.map { it.first })
+        val s = stateOf(buyer)
+        assertNotNull(s.received["msig.prepare:0"]?.get(ChatRole.SELLER))
+        assertEquals(1L, s.guardSeen[ChatRole.SELLER])
+        // The mod's prepare: saved first, then the wallet steps (make), saved with the wallet, then sent.
+        buyer.log.events.clear()
+        buyer.party.onFrame(EscrowEnvelopeV1.parseFrame(EscrowEnvelopeV1.frameText(nodes[2].outbox.removeFirst())))
+        assertEquals(listOf("save", "save", "save", "send"), buyer.log.events.map { it.first })
+        val afterReceive = PartyState.fromWire(buyer.log.events[0].second, channel)
+        assertNull("not acted on yet when the receipt was saved", afterReceive.sent["msig.make:1"])
+        val afterMake = PartyState.fromWire(buyer.log.events[1].second, channel)
+        assertNotNull(afterMake.sent["msig.make:1"])
+        assertEquals("msig.make:1", afterMake.step)
+    }
+
+    @Test
+    fun aFailedSaveStopsThePartyAndNothingIsSent() = runBlocking {
+        val nodes = ChatRole.entries.map { Node(it) }
+        nodes.forEach { it.party.start() }
+        val buyer = nodes[0]
+        buyer.party.onFrame(EscrowEnvelopeV1.parseFrame(EscrowEnvelopeV1.frameText(nodes[1].outbox.removeFirst())))
+        buyer.outbox.clear()
+        val before = buyer.log.stored
+        buyer.log.failSaves = true
+        buyer.party.onFrame(EscrowEnvelopeV1.parseFrame(EscrowEnvelopeV1.frameText(nodes[2].outbox.removeFirst())))
+        assertTrue(buyer.outbox.isEmpty())
+        assertTrue(buyer.closed)
+        assertEquals("error", buyer.refused)
+        assertNotNull(buyer.party.failure)
+        assertEquals(before, buyer.log.stored)
+        // Dead: a tick sends nothing.
+        buyer.log.failSaves = false
+        buyer.party.tick()
+        assertTrue(buyer.outbox.isEmpty())
+    }
+
+    @Test
+    fun theJniEngineStopsThePartyBeforeAnythingIsSentOrSaved() = runBlocking {
+        val n = Node(ChatRole.BUYER, NativeMoneroWalletEngine())
+        n.party.start()
+        assertTrue(n.outbox.isEmpty())
+        assertNull(n.log.stored)
+        assertEquals(EscrowEngineException.UNSUPPORTED, n.refused)
+        assertTrue(n.closed)
+    }
+
+    @Test
+    fun anEngineWithoutASessionRefusesByDefault() = runBlocking {
+        val bare = object : EscrowWalletEngine by StagingEscrowWalletEngine() {
+            override suspend fun createMultisigSession(): MultisigSession = super<EscrowWalletEngine>.createMultisigSession()
+        }
+        val code = try {
+            bare.createMultisigSession(); "ok"
+        } catch (e: EscrowEngineException) {
+            e.code
+        }
+        assertEquals(EscrowEngineException.UNSUPPORTED, code)
+    }
+
+    @Test
+    fun setupThatNeverConvergesStopsAfterTheLastKexRound() = runBlocking {
+        // Wallets that always ask for another kex round: every party stops (bad-state) past round 12.
+        val real = listOf(Node(ChatRole.BUYER, NeverReady("b")), Node(ChatRole.SELLER, NeverReady("s")), Node(ChatRole.MOD, NeverReady("m")))
+        real.forEach { it.party.start() }
+        pump(real)
+        real.forEach {
+            assertEquals(PartyError.BAD_STATE, it.refused)
+            assertTrue(it.closed)
+            assertEquals("msig.kex:12", stateOf(it).step)
+        }
+    }
+
+    private class NeverReady(val label: String) : EscrowWalletEngine by StagingEscrowWalletEngine() {
+        override suspend fun createMultisigSession(): MultisigSession {
+            val inner = StagingEscrowWalletEngine(multisigSeed = { MessageDigest.getInstance("SHA-256").digest(label.toByteArray()) }).createMultisigSession()
+            return object : MultisigSession by inner {
+                override suspend fun exchange(peers: List<String>) = KexResult("again", ready = false)
+            }
+        }
+    }
+
+    @Test
+    fun aSlowDaemonIsRetriedOnTheNextTickNeverFatal() = runBlocking {
+        val nodes = ChatRole.entries.map { role ->
+            val slowOnce = role == ChatRole.BUYER
+            Node(role, if (slowOnce) SlowOnce("buyer") else StagingEscrowWalletEngine(multisigSeed = { sha("wallet/${role.wire}") }))
+        }
+        nodes.forEach { it.party.start() }
+        pump(nodes)
+        val buyer = nodes[0]
+        assertTrue(buyer.ignored.contains("daemon-unavailable"))
+        assertNull(buyer.party.failure)
+        buyer.party.tick()
+        pump(nodes)
+        nodes.forEach { assertNotNull("${it.role} ready", it.ready) }
+    }
+
+    private class SlowOnce(val label: String) : EscrowWalletEngine by StagingEscrowWalletEngine() {
+        var slow = 1
+        override suspend fun createMultisigSession(): MultisigSession {
+            val inner = StagingEscrowWalletEngine(multisigSeed = { MessageDigest.getInstance("SHA-256").digest("wallet/$label".toByteArray()) }).createMultisigSession()
+            return object : MultisigSession by inner {
+                override suspend fun exchange(peers: List<String>): KexResult {
+                    if (slow > 0) {
+                        slow--
+                        throw EscrowEngineException(EscrowEngineException.DAEMON_UNAVAILABLE)
+                    }
+                    return inner.exchange(peers)
+                }
+            }
+        }
+    }
+
+    /** An in-memory relay: every frame to the two other roles; ending it fails the parties' next read. */
+    private class MemTransport(val role: ChatRole, val relay: MutableMap<ChatRole, MemTransport>) : EscrowTransport {
+        val inbox = Channel<JsonElement>(Channel.UNLIMITED)
+        var closed = false
+        override fun send(envelope: JsonObject) {
+            val text = EscrowEnvelopeV1.frameText(envelope)
+            for ((r, t) in relay) if (r != role) t.inbox.trySend(EscrowEnvelopeV1.parseFrame(text))
+        }
+        override suspend fun next(): JsonElement = inbox.receive()
+        override fun onReconnect(cb: () -> Unit) {}
+        override fun close() {
+            closed = true
+            inbox.close(IllegalStateException("closed"))
+        }
+    }
+
+    @Test
+    fun theRelayDriverRunsThePartiesToReadyAndAnEndedTransportStopsOne() = runBlocking {
+        val relay = mutableMapOf<ChatRole, MemTransport>()
+        ChatRole.entries.forEach { relay[it] = MemTransport(it, relay) }
+        val readies = mutableMapOf<ChatRole, String>()
+        val channels = ChatRole.entries.map { role ->
+            EscrowPartyChannel.forParty(relay.getValue(role), 50) { send, close ->
+                EscrowParty(
+                    role, channel, ids.getValue(role.wire), participants,
+                    StagingEscrowWalletEngine(multisigSeed = { sha("wallet/${role.wire}") }),
+                    object : PartyStore {
+                        var s: String? = null
+                        override suspend fun load() = s
+                        override suspend fun save(wire: String) { s = wire }
+                    },
+                    send, close,
+                    object : PartyListener {
+                        override fun onReady(address: DerivedEscrowAddress) { synchronized(readies) { readies[role] = address.address } }
+                    },
+                    resendMs = 50, resendMaxMs = 200,
+                )
+            }
+        }
+        channels.forEach { it.start(this) }
+        withTimeout(10_000) { while (synchronized(readies) { readies.size } < 3) delay(10) }
+        assertEquals(1, readies.values.toSet().size)
+        // The relay ends the buyer's connection for good: its party stops and closes the transport.
+        relay.getValue(ChatRole.BUYER).inbox.close(IllegalStateException("4404"))
+        withTimeout(5_000) { while (channels[0].party.failure == null) delay(10) }
+        assertTrue(relay.getValue(ChatRole.BUYER).closed)
+        channels.forEach { it.stop() }
+    }
+}
