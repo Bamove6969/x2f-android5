@@ -186,6 +186,19 @@ class TradeRoomLiveModelTest {
         assertFalse(tradeRoomUiOf(state(role = "seller") { it.copy(promptPayoutConfirmation = true) }).payoutPrompt)
     }
 
+    @Test fun payout_prompt_shows_glance_and_enables_confirm_only_when_idle() {
+        val ui = tradeRoomUiOf(state { it.copy(promptPayoutConfirmation = true, payoutToConfirmGlance = "8BBBBB…BBBBBBBB", payoutPromptToken = "t1") })
+        assertEquals("8BBBBB…BBBBBBBB", ui.payoutGlance)
+        assertEquals("t1", ui.payoutPromptToken)
+        assertTrue(ui.confirmPayoutEnabled)
+        assertFalse(tradeRoomUiOf(state { it.copy(promptPayoutConfirmation = true, payoutToConfirmGlance = "8BBBBB…BBBBBBBB", payoutPromptToken = "t1", busy = LiveTradeAction.CONFIRM_PAYOUT) }).confirmPayoutEnabled)
+        assertFalse(tradeRoomUiOf(state { it.copy(promptPayoutConfirmation = true, payoutToConfirmGlance = "8BBBBB…BBBBBBBB") }).confirmPayoutEnabled)
+        // Nothing to confirm without the address the prompt shows.
+        assertFalse(tradeRoomUiOf(state { it.copy(promptPayoutConfirmation = true) }).confirmPayoutEnabled)
+        // No prompt: no glance even if one was left over.
+        assertNull(tradeRoomUiOf(state(tradeState = "disputed") { it.copy(promptPayoutConfirmation = true, payoutToConfirmGlance = "x", ruling = sellerRuling(1, paysThisDevice = false), payoutPromptToken = "t1") }).payoutGlance)
+    }
+
     @Test fun no_payout_prompt_under_verified_seller_ruling_not_paying_buyer() {
         for (round in 1..2) {
             val ui = tradeRoomUiOf(state(tradeState = "disputed") { it.copy(promptPayoutConfirmation = true, ruling = sellerRuling(round, paysThisDevice = false)) })

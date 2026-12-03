@@ -16,7 +16,8 @@ import java.math.BigDecimal
  *
  * Nothing here decides anything about money: the release gate, the ruling check and the payout
  * prompt are the ViewModel's. This only maps them to labels. [LiveTradeUiState] holds no addresses
- * or payout amounts (they stay inside the device's escrow store), so neither does this.
+ * or payout amounts (they stay inside the device's escrow store), so neither does this, except the
+ * payout prompt's glance (first 6 and last 8 characters, as the web's PayoutConfirm.tsx shows it).
  */
 
 /** One step of the room's progress row. */
@@ -81,6 +82,12 @@ data class TradeRoomUi(
     val release: TradeRoomReleaseUi,
     /** Ask the buyer to confirm and pin the payout address before anything pays it. */
     val payoutPrompt: Boolean,
+    /** The address the prompt asks about, as "4AdUnd…k3Fzq9Xs"; null when [payoutPrompt] is false. */
+    val payoutGlance: String?,
+    /** The token of the prompt shown, sent back on the tap; null when [payoutPrompt] is false. */
+    val payoutPromptToken: String?,
+    /** The confirm button accepts a tap: nothing is running and the session is fine. */
+    val confirmPayoutEnabled: Boolean,
     /** The hold-to-sign button accepts a hold: [release] is Ready, nothing is running, the session is fine. */
     val releaseEnabled: Boolean,
     val showMarkPaid: Boolean,
@@ -129,6 +136,9 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         ruling = ruling,
         release = release,
         payoutPrompt = payoutPromptOf(s),
+        payoutGlance = if (payoutPromptOf(s)) s.payoutToConfirmGlance else null,
+        payoutPromptToken = if (payoutPromptOf(s)) s.payoutPromptToken else null,
+        confirmPayoutEnabled = payoutPromptOf(s) && s.payoutToConfirmGlance != null && s.payoutPromptToken != null && s.busy == null && !sessionBlocked,
         releaseEnabled = release is TradeRoomReleaseUi.Ready && s.busy == null && !sessionBlocked,
         showMarkPaid = showMarkPaid,
         markPaidEnabled = showMarkPaid && s.canMarkPaid && s.busy == null,
@@ -276,11 +286,14 @@ private fun busyLabelOf(a: LiveTradeAction): String = when (a) {
     LiveTradeAction.MARK_PAID -> "Marking paid…"
     LiveTradeAction.SEND_CHAT -> "Sending…"
     LiveTradeAction.RELEASE -> "Signing on this device…"
+    LiveTradeAction.CONFIRM_PAYOUT -> "Pinning your payout address on this device…"
 }
 
 private fun errorTextOf(code: String): String = when (code) {
     "network" -> "Could not reach X2F. Tap Refresh to retry."
     "busy" -> "Another action is still running."
+    "payout-not-saved" -> "Not saved on this device. Try again."
+    "payout-changed" -> "The payout address changed since it was shown. Check it again."
     else -> code
 }
 

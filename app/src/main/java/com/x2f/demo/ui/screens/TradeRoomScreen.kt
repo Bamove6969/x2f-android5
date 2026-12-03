@@ -535,13 +535,12 @@ private fun KeyRow(
  *
  * Shown under [com.x2f.demo.model.DemoRoute.TRADE_ROOM], which is in SENSITIVE_ROUTES (FLAG_SECURE).
  *
- * @param onConfirmPayout opens the flow that confirms and pins the buyer's payout address on this
- *   device (KeystoreVault); the ViewModel has no action for it, it only raises the prompt.
+ * The payout prompt's "Yes, it's my wallet" goes to [LiveTradeViewModel.onConfirmPayout], which pins
+ * the prompted address on this device (PayoutPinStore, KeystoreVault).
  */
 @Composable
 fun TradeRoomScreen(
     viewModel: LiveTradeViewModel,
-    onConfirmPayout: () -> Unit,
     onOpenDispute: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -553,7 +552,7 @@ fun TradeRoomScreen(
         onRelease = { confirmFinish -> viewModel.onRelease(confirmFinish) },
         onSendChat = viewModel::onSendChat,
         onRefresh = viewModel::refresh,
-        onConfirmPayout = onConfirmPayout,
+        onConfirmPayout = viewModel::onConfirmPayout,
         onOpenDispute = onOpenDispute,
         modifier = modifier,
     )
@@ -567,7 +566,8 @@ fun TradeRoomLiveContent(
     onRelease: (confirmFinish: Boolean) -> Unit,
     onSendChat: (String) -> Unit,
     onRefresh: () -> Unit,
-    onConfirmPayout: () -> Unit,
+    /** Gets the [TradeRoomUi.payoutPromptToken] of the prompt the user tapped. */
+    onConfirmPayout: (promptToken: String) -> Unit,
     onOpenDispute: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -689,7 +689,10 @@ fun TradeRoomLiveContent(
             is TradeRoomRulingUi.Unverified -> LiveStatusCard(title = "RULING · NOT VERIFIED", headline = "Ruling refused on this device", detail = r.detail, tint = x2f.danger)
         }
 
-        if (ui.payoutPrompt) {
+        // Never a confirm card without the address it asks about.
+        val payoutGlance = ui.payoutGlance
+        val payoutToken = ui.payoutPromptToken
+        if (ui.payoutPrompt && payoutGlance != null && payoutToken != null) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = x2f.caution.copy(alpha = 0.13f),
@@ -697,19 +700,31 @@ fun TradeRoomLiveContent(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(text = "Confirm your payout address", color = x2f.caution, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    // Copy from web PayoutConfirm.tsx (COPY-UNSIGNED there too).
                     Text(
-                        text = "Nothing pays out to you until your payout address is confirmed and pinned on this device.",
+                        text = "Is this your wallet $payoutGlance?",
+                        color = x2f.caution,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Text(
+                        text = "Check the start and the end in your own wallet app. This device pays this trade only to a wallet you confirm here.",
                         color = x2f.ink,
                         fontSize = 13.sp,
                     )
+                    Text(
+                        text = "Not yours? Don't send any money. Cancel the trade, or open a dispute if you already paid.",
+                        color = x2f.inkMuted,
+                        fontSize = 13.sp,
+                    )
                     OutlinedButton(
-                        onClick = onConfirmPayout,
-                        enabled = !ui.sessionBlocked,
+                        onClick = { onConfirmPayout(payoutToken) },
+                        enabled = ui.confirmPayoutEnabled,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, x2f.caution.copy(alpha = 0.6f)),
                     ) {
-                        Text("Confirm payout address", color = x2f.caution, fontWeight = FontWeight.SemiBold)
+                        Text("Yes, it's my wallet", color = x2f.caution, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -1006,7 +1021,7 @@ private fun TradeRoomLivePreview() {
             onRelease = {},
             onSendChat = {},
             onRefresh = {},
-            onConfirmPayout = {},
+            onConfirmPayout = { _ -> },
             onOpenDispute = {},
         )
     }
