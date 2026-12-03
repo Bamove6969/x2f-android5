@@ -39,6 +39,10 @@ internal fun kexSignerKey(multisigInfo: String): ByteArray? {
     return body.copyOfRange(KEX_SIGNER_KEY_START, KEX_SIGNER_KEY_END)
 }
 
+/** Why [NativeMoneroWalletEngine.createMultisigSession] refuses: the bridge has no multisig session. */
+const val NATIVE_SESSION_MISSING =
+    "MoneroNativeBridge has no exchange_multisig_keys, multisig info or wallet save/open (JNI contract v1)"
+
 /** [SignTxResult.Refused] reason when `libx2f_monero.so` is not loaded. */
 const val REFUSED_NATIVE_UNAVAILABLE = "native-wallet-unavailable"
 
@@ -232,6 +236,22 @@ class NativeMoneroWalletEngine(
             mapSigned(bridge.signMultisigTxHex(tradeCode, escrowAddress, checked))
         }
     }
+
+    /**
+     * NOT IMPLEMENTED (fails closed). The escrow party ([EscrowParty]) needs a wallet2 session that can
+     * prepare, make, run exchange_multisig_keys rounds, read the finished wallet's shape and address, and be
+     * saved and reopened. [MoneroNativeBridge] exposes only prepare_multisig and a make_multisig that
+     * returns the address directly: there is no exchange_multisig_keys, no multisig-info read and no
+     * session save/restore. So this refuses before any wallet call, and a party on this engine stops before
+     * it sends anything. Needs (JNI contract v2): nativeExchangeMultisigKeys, nativeMultisigInfo
+     * (ready, threshold, total), nativeWalletSave / nativeWalletOpen.
+     */
+    override suspend fun createMultisigSession(): MultisigSession =
+        throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, NATIVE_SESSION_MISSING)
+
+    /** NOT IMPLEMENTED: see [createMultisigSession]. */
+    override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession =
+        throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, NATIVE_SESSION_MISSING)
 
     private fun mapSigned(result: NativeCallResult): SignTxResult = when (result) {
         is NativeCallResult.Err -> SignTxResult.Refused("$REFUSED_NATIVE_ERROR_PREFIX${result.code}")

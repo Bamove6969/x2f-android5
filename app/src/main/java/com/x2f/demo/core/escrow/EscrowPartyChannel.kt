@@ -1,0 +1,114 @@
+package com.x2f.demo.core.escrow
+
+import com.x2f.demo.core.crypto.AttestationContext
+import com.x2f.demo.core.crypto.ChatIdentity
+import com.x2f.demo.core.crypto.ChatProtocolV2
+import com.x2f.demo.core.crypto.ChatRole
+import com.x2f.demo.core.crypto.VerifiedAttestation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * runParty's loop around an [EscrowParty] over the relay ([EscrowTransport], e.g. RelayTransport on
+ * channelFor(code, 'escrow')): start (or resume), each relay frame in turn, the resend timer every
+ * resendMs, and a resend on every reconnect. One step at a time (a mutex: the web's promise chain).
+ * The party closes the transport itself when it fails; a transport that ends for good fails the party.
+ */
+class EscrowPartyChannel private constructor(private val transport: EscrowTransport, private val resendMs: Long) {
+    private val mutex = Mutex()
+    private var jobs: List<Job> = emptyList()
+
+    lateinit var party: EscrowParty
+        private set
+
+    @Volatile
+    private var stopped = false
+
+    private suspend fun step(fn: suspend EscrowParty.() -> Unit) {
+        mutex.withLock { if (!stopped) party.fn() }
+    }
+
+    fun start(scope: CoroutineScope) {
+        check(jobs.isEmpty()) { "party: already started" }
+        transport.onReconnect { scope.launch { step { reconnected() } } }
+        jobs = listOf(
+            scope.launch {
+                step { start() }
+                while (isActive && !stopped && party.failure == null) {
+                    val raw = try {
+                        transport.next()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        step { transportEnded(e) }
+                        jobs.forEach { if (it !== coroutineContext[Job]) it.cancel() }
+                        return@launch
+                    }
+                    step { onFrame(raw) }
+                }
+            },
+            scope.launch {
+                while (isActive && !stopped && party.failure == null) {
+                    delay(resendMs)
+                    step { tick() }
+                }
+            },
+        )
+    }
+
+    fun stop() {
+        stopped = true
+        jobs.forEach { it.cancel() }
+        party.stop()
+    }
+
+    companion object {
+        /** A channel around a party built by [build] (given the transport's send and close). */
+        internal fun forParty(transport: EscrowTransport, resendMs: Long, build: (send: (JsonObject) -> Unit, close: () -> Unit) -> EscrowParty): EscrowPartyChannel =
+            EscrowPartyChannel(transport, resendMs).also { it.party = build(transport::send, transport::close) }
+
+        /**
+         * The party for a trade whose attestation this device verified: role, participants and channel come
+         * only from [attestation] (the escrow channel must be channelFor(code, 'escrow')), state from
+         * [vault] (KeystoreVault, [PartyStateStore]). Throws IllegalArgumentException for a chat attestation,
+         * a moderator role, an identity that is not this role's attested one, or a wrong channel.
+         */
+        fun forAttestation(
+            attestation: VerifiedAttestation,
+            me: ChatIdentity,
+            engine: EscrowWalletEngine,
+            vault: SignalsVault,
+            transport: EscrowTransport,
+            listener: PartyListener = object : PartyListener {},
+            resendMs: Long = 3000,
+            resendMaxMs: Long = 60_000,
+        ): EscrowPartyChannel {
+            require(attestation.context == AttestationContext.TRADE && attestation.terms != null) { "party: not a trade attestation" }
+            require(attestation.role == ChatRole.BUYER || attestation.role == ChatRole.SELLER) { "party: a trader's party" }
+            val channel = ChatProtocolV2.channelFor(attestation.trade, "escrow")
+            require(attestation.channels["escrow"] == channel) { "party: the attested escrow channel is not channelFor(code, 'escrow')" }
+            val c = EscrowPartyChannel(transport, resendMs)
+            c.party = EscrowParty(
+                role = attestation.role,
+                channel = channel,
+                me = me,
+                participants = attestation.participants,
+                engine = engine,
+                store = PartyStateStore(vault, channel),
+                sendFrame = transport::send,
+                closeTransport = transport::close,
+                listener = listener,
+                resendMs = resendMs,
+                resendMaxMs = resendMaxMs,
+            )
+            return c
+        }
+    }
+}

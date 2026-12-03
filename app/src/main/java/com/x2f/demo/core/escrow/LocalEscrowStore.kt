@@ -31,8 +31,8 @@ import kotlinx.serialization.json.Json
  * NOT here yet, so nothing on Android can sign a settlement: the trade identity, the party state, the
  * attestation and both sides' signed trade.terms (deal, addresses, lien/fee figures). The trade-start
  * flow (core/state/LiveTradeStartViewModel.kt) writes only the [ConfirmedTradeRecord] below; the escrow
- * record itself is written ([put]) only once a party has derived an escrow address, which Android cannot
- * do yet. Every read of a missing record is null, which the room treats as "this device holds no escrow"
+ * record itself is written ([put]) only once a party has derived an escrow address (EscrowParty, written
+ * through EscrowAddressCheck.commit after the check against the attested terms; not wired yet). Every read of a missing record is null, which the room treats as "this device holds no escrow"
  * (fail closed).
  *
  * The confirmed trade ([putConfirmed] / [readConfirmed]) is web runtime.ts `ConfirmedTrade` (stored by
