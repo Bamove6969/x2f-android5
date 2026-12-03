@@ -115,6 +115,12 @@ class LiveChatFlowTest {
     @Volatile private var mySignPublicOverride: String? = null
     @Volatile private var disputeOpen = false
 
+    /** The view answers `mySignPublic: null` even once an identity is registered. */
+    @Volatile private var hideMySignPublic = false
+
+    /** `self`: the identity POST lands but its answer is a 409 `identity-exists`; `other`: another device's lands first. */
+    @Volatile private var identityRace: String? = null
+
     /** `ok` | `pending` | `refused` | `wrong-key` | `golden` */
     @Volatile private var attestMode = "ok"
     @Volatile private var keyRecord: JsonObject? = null
@@ -173,7 +179,7 @@ class LiveChatFlowTest {
                 path == "/v1/trades/$TRADE/ruling-statement" -> respond("", HttpStatusCode.NoContent)
                 path == "/v1/trades/$TRADE/chat" -> respond("""{"chat":"$chat","role":"buyer"}""", HttpStatusCode.OK, json)
                 path == "/v1/chats/$chat" -> {
-                    val mine = mySignPublicOverride ?: registered?.get("signPublic")?.jsonPrimitive?.content
+                    val mine = if (hideMySignPublic) null else mySignPublicOverride ?: registered?.get("signPublic")?.jsonPrimitive?.content
                     ok(
                         JsonObject(
                             mapOf(
@@ -194,6 +200,11 @@ class LiveChatFlowTest {
                     )
                     when {
                         !proofOk -> err(HttpStatusCode.BadRequest, "bad-proof")
+                        identityRace != null -> {
+                            registered = if (identityRace == "self") b else keys(mod.publicKeys)
+                            identityRace = null
+                            err(HttpStatusCode.Conflict, "identity-exists")
+                        }
                         registered != null -> err(HttpStatusCode.Conflict, "identity-exists")
                         else -> {
                             registered = b
@@ -276,7 +287,11 @@ class LiveChatFlowTest {
 
     private class MemVault : LiveChatVault, LocalEscrowVault {
         val map = java.util.concurrent.ConcurrentHashMap<String, String>()
-        override fun read(key: String): String? = map[key]
+
+        /** Entries present but undecryptable (a regenerated Keystore key): read gives null, contains true. */
+        val lost: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+        override fun read(key: String): String? = if (key in lost) null else map[key]
+        override fun contains(key: String): Boolean = map.containsKey(key)
         override fun write(key: String, value: String) {
             map[key] = value
         }
@@ -319,10 +334,13 @@ class LiveChatFlowTest {
         }
     }
 
+    /** The room loaded: the trade, the chat id and either the first envelope page or the chat's problem (then nothing is read). */
     private fun loaded(vm: LiveTradeViewModel) = await(vm, "trade and chat") {
         val s = vm.state.value
-        !s.loading && s.trade != null && s.chatId != null && count(HttpMethod.Get, "/v1/chats/$chat/envelopes") >= 1
+        !s.loading && s.trade != null && s.chatId != null && (s.chatProblem != null || count(HttpMethod.Get, "/v1/chats/$chat/envelopes") >= 1)
     }
+
+    private fun noEnvelopeRead() = assertEquals(0, count(HttpMethod.Get, "/v1/chats/$chat/envelopes"))
 
     private fun count(m: HttpMethod, path: String) = synchronized(requests) { requests.count { it.first == m && it.second.substringBefore('?') == path } }
 
@@ -352,9 +370,10 @@ class LiveChatFlowTest {
         synchronized(envelopes) { store("seller", sealVector("seller-unicode")) }
         val vm = room()
         loaded(vm)
-        await(vm, "problem") { vm.state.value.chatProblem == LiveChatProblem.REFUSED && vm.state.value.messages.isNotEmpty() }
-        assertNull(vm.state.value.messages.single().text)
-        assertEquals(LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
+        await(vm, "problem") { vm.state.value.chatProblem == LiveChatProblem.REFUSED }
+        assertEquals(LiveActionResult.Refused(LiveChatProblem.REFUSED), send(vm, "hello"))
+        assertTrue(vm.state.value.messages.isEmpty())
+        noEnvelopeRead()
         noChatTraffic()
     }
 
@@ -371,7 +390,7 @@ class LiveChatFlowTest {
             val vm = room(graph(modKey = key))
             loaded(vm)
             await(vm, "problem $mode") { vm.state.value.chatProblem == LiveChatProblem.SECURITY }
-            assertEquals(mode, LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
+            assertEquals(mode, LiveActionResult.Refused(LiveChatProblem.SECURITY), send(vm, "hello"))
             noChatTraffic()
             // Nothing unverified was kept: no attestation in the vault.
             assertFalse(mode, chatVault.map.values.any { it.contains("\"attestation\"") })
@@ -387,6 +406,7 @@ class LiveChatFlowTest {
         assertEquals(UnavailableLiveChatCodec.REASON, vm.state.value.chatProblem)
         assertEquals(LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
         assertEquals(0, count(HttpMethod.Get, "/v1/chats/$chat"))
+        noEnvelopeRead()
         assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/identity"))
         assertTrue(chatVault.map.isEmpty())
         noChatTraffic()
@@ -435,7 +455,7 @@ class LiveChatFlowTest {
         await(vm, "other device") { vm.state.value.chatProblem == LiveChatProblem.OTHER_DEVICE }
         assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/identity"))
         assertFalse(chatVault.map.containsKey("x2f.chat.identity.v1.$chat"))
-        assertEquals(LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
+        assertEquals(LiveActionResult.Refused(LiveChatProblem.OTHER_DEVICE), send(vm, "hello"))
         noChatTraffic()
     }
 
@@ -487,9 +507,10 @@ class LiveChatFlowTest {
         synchronized(envelopes) { store("seller", sealVector("seller-unicode")) }
         val vm = room(graph(seed = goldenBuyerSeed))
         loaded(vm)
-        await(vm, "security") { vm.state.value.chatProblem == LiveChatProblem.SECURITY && vm.state.value.messages.isNotEmpty() }
-        assertNull(vm.state.value.messages.single().text)
-        assertEquals(LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
+        await(vm, "security") { vm.state.value.chatProblem == LiveChatProblem.SECURITY }
+        assertEquals(LiveActionResult.Refused(LiveChatProblem.SECURITY), send(vm, "hello"))
+        assertTrue(vm.state.value.messages.isEmpty())
+        noEnvelopeRead()
         assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
     }
 
@@ -570,7 +591,7 @@ class LiveChatFlowTest {
         val vm = room(graph())
         loaded(vm)
         await(vm, "security") { vm.state.value.chatProblem == LiveChatProblem.SECURITY }
-        assertEquals(LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
+        assertEquals(LiveActionResult.Refused(LiveChatProblem.SECURITY), send(vm, "hello"))
         assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
     }
 
@@ -599,6 +620,185 @@ class LiveChatFlowTest {
         val again = room(graph())
         loaded(again)
         await(again, "mod line after") { again.state.value.messages.any { it.senderRole == "mod" && it.text == "A moderator has joined." } }
+    }
+
+    // ----- vault entries that exist but cannot be read (review B1) --------------------------------
+
+    private val seedKey get() = "x2f.chat.identity.v1.$chat"
+    private val recordKey get() = "x2f.chat.record.v1.$chat"
+
+    /** A first room registers, keys and pins; then its process ends. */
+    private fun firstRun() {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null }
+        assertTrue(chatVault.map.getValue(recordKey).contains("\"tkh\""))
+        graphs.forEach { it.close() }
+    }
+
+    private fun assertSecurityAndUntouched(what: String) {
+        val record = chatVault.map[recordKey]
+        val seed = chatVault.map[seedKey]
+        val vm = room(graph())
+        loaded(vm)
+        await(vm, what) { vm.state.value.chatProblem == LiveChatProblem.SECURITY }
+        assertEquals(what, LiveActionResult.Refused(LiveChatProblem.SECURITY), send(vm, "hello"))
+        assertEquals(what, 1, posted("/v1/chats/$chat/identity").size)
+        assertEquals(what, 1, count(HttpMethod.Get, "/v1/chats/$chat/key"))
+        assertEquals(what, 0, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
+        assertEquals(what, record, chatVault.map[recordKey])
+        assertEquals(what, seed, chatVault.map[seedKey])
+    }
+
+    @Test
+    fun aSeedThatCannotBeDecrypted_withARegisteredRecord_isSecurity_neverANewIdentity() {
+        firstRun()
+        chatVault.lost += seedKey
+        // As the API would answer had it lost the key too: nothing tells the device it is registered.
+        hideMySignPublic = true
+        assertSecurityAndUntouched("seed lost")
+    }
+
+    @Test
+    fun seedAndRecordBothUndecryptable_isSecurity_notAnotherDevice() {
+        firstRun()
+        chatVault.lost += seedKey
+        chatVault.lost += recordKey
+        assertSecurityAndUntouched("both lost")
+    }
+
+    @Test
+    fun aSeedWithoutItsRecord_isSecurity() {
+        firstRun()
+        chatVault.map.remove(recordKey)
+        hideMySignPublic = true
+        val seed = chatVault.map[seedKey]
+        val vm = room(graph())
+        loaded(vm)
+        await(vm, "security") { vm.state.value.chatProblem == LiveChatProblem.SECURITY }
+        assertEquals(1, posted("/v1/chats/$chat/identity").size)
+        assertEquals(seed, chatVault.map[seedKey])
+        assertFalse(chatVault.map.containsKey(recordKey))
+    }
+
+    /*
+     * Each guard alone (the layers above also cover each other): an entry that exists but cannot be read
+     * is never taken for a missing one, whatever the other entry is.
+     */
+
+    @Test
+    fun aLostSeed_withNoRecord_isSecurity_neverStartedOver() {
+        firstRun()
+        chatVault.lost += seedKey
+        chatVault.map.remove(recordKey)
+        hideMySignPublic = true
+        val seed = chatVault.map[seedKey]
+        val vm = room(graph())
+        loaded(vm)
+        await(vm, "security") { vm.state.value.chatProblem == LiveChatProblem.SECURITY }
+        assertEquals(1, posted("/v1/chats/$chat/identity").size)
+        assertEquals(seed, chatVault.map[seedKey])
+        assertFalse(chatVault.map.containsKey(recordKey))
+    }
+
+    @Test
+    fun aLostRecord_withNoSeed_isSecurity_neverStartedOver() {
+        firstRun()
+        chatVault.lost += recordKey
+        chatVault.map.remove(seedKey)
+        hideMySignPublic = true
+        val record = chatVault.map[recordKey]
+        val vm = room(graph())
+        loaded(vm)
+        await(vm, "security") { vm.state.value.chatProblem == LiveChatProblem.SECURITY }
+        assertEquals(1, posted("/v1/chats/$chat/identity").size)
+        assertEquals(record, chatVault.map[recordKey])
+        assertFalse(chatVault.map.containsKey(seedKey))
+    }
+
+    @Test
+    fun aRegisteredRecordWhoseSeedIsGone_isSecurity_neverANewIdentity() {
+        firstRun()
+        chatVault.map.remove(seedKey)
+        hideMySignPublic = true
+        val record = chatVault.map[recordKey]
+        val vm = room(graph())
+        loaded(vm)
+        await(vm, "security") { vm.state.value.chatProblem == LiveChatProblem.SECURITY }
+        assertEquals(1, posted("/v1/chats/$chat/identity").size)
+        assertEquals(record, chatVault.map[recordKey])
+        assertFalse(chatVault.map.containsKey(seedKey))
+    }
+
+    @Test
+    fun aMalformedSeed_isSecurity_notANetworkProblem() {
+        firstRun()
+        chatVault.map[seedKey] = "not hex"
+        assertSecurityAndUntouched("malformed seed")
+    }
+
+    @Test
+    fun anUnregisteredRecordWithoutASeed_startsOver() {
+        // A first run that saved its record and died before its seed: nothing was registered anywhere.
+        chatVault.map[recordKey] = """{"role":"buyer","identityCreatedAtMs":1}"""
+        val vm = room()
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null }
+        assertEquals(1, posted("/v1/chats/$chat/identity").size)
+        assertTrue(chatVault.map.containsKey(seedKey))
+        assertFalse(chatVault.map.getValue(recordKey).contains("\"identityCreatedAtMs\":1,"))
+    }
+
+    // ----- no session, no read (review B2) ---------------------------------------------------------
+
+    @Test
+    fun linesPostedWhileTheSessionIsPending_areReadOnceItIsUp() {
+        attestMode = "pending"
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        synchronized(envelopes) { store("seller", sealVector("seller-unicode")) }
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "pending") { vm.state.value.chatProblem == LiveChatProblem.PENDING }
+        assertTrue(vm.state.value.messages.isEmpty())
+        noEnvelopeRead()
+        attestMode = "ok"
+        vm.refresh()
+        await(vm, "readable") { vm.state.value.messages.singleOrNull()?.text?.isNotEmpty() == true && vm.state.value.chatProblem == null }
+    }
+
+    // ----- who holds the role --------------------------------------------------------------------
+
+    @Test
+    fun anotherDeviceTakesTheRoleLater_theSessionIsDropped_andNothingIsSent() {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null }
+        mySignPublicOverride = mod.signPublic
+        vm.refresh()
+        await(vm, "other device") { vm.state.value.chatProblem == LiveChatProblem.OTHER_DEVICE }
+        assertEquals(LiveActionResult.Refused(LiveChatProblem.OTHER_DEVICE), send(vm, "hello"))
+        assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
+    }
+
+    @Test
+    fun identityExists409_ourOwnLanded_goesOn_anotherDevicesLanded_isOtherDevice() {
+        identityRace = "self"
+        val vm = room()
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null }
+        assertEquals(LiveActionResult.Done, send(vm, "mine landed"))
+        graphs.forEach { it.close() }
+
+        chatVault.map.clear()
+        registered = null
+        identityRace = "other"
+        val other = room(graph())
+        loaded(other)
+        await(other, "other device") { other.state.value.chatProblem == LiveChatProblem.OTHER_DEVICE }
+        assertEquals(LiveActionResult.Refused(LiveChatProblem.OTHER_DEVICE), send(other, "hello"))
+        assertEquals(1, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
     }
 
     private companion object {

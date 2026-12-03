@@ -30,6 +30,7 @@ class ProtocolLiveChatCodecTest {
     private class MemVault : LiveChatVault {
         val map = HashMap<String, String>()
         override fun read(key: String): String? = map[key]
+        override fun contains(key: String): Boolean = map.containsKey(key)
         override fun write(key: String, value: String) {
             map[key] = value
         }

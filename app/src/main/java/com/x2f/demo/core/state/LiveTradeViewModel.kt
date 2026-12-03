@@ -484,8 +484,11 @@ class LiveTradeViewModel(
         _state.update { it.copy(chatId = id) }
     }
 
-    /** How a read went: it reached the chat's end, and the highest verified seq seen from this device's role. */
-    private class ChatRead(val complete: Boolean, val highestOwnSeq: Long?)
+    /**
+     * How a read went: it reached the chat's end, the highest verified seq seen from this device's role,
+     * and why nothing was read ([LiveChatStatus.problem]), or null.
+     */
+    private class ChatRead(val complete: Boolean, val highestOwnSeq: Long?, val problem: String? = null)
 
     /**
      * Reads envelopes past the cursor ([cold]: from the chat's first envelope) and opens each through the
@@ -497,6 +500,9 @@ class LiveTradeViewModel(
     private suspend fun readChatLocked(chat: String, cold: Boolean): ChatRead {
         val status = chatCodec.refresh(chat)
         _state.update { it.copy(chatProblem = status.problem) }
+        // As the web (engine.ts syncLocked): no session, no read. Envelopes read now could not be opened,
+        // and moving the cursor past them would leave them unreadable once the session comes up.
+        status.problem?.let { return ChatRead(false, null, it) }
         val myRole = _state.value.trade?.role
         val channel = runCatching { ChatProtocolV2.chatChannel(chat) }.getOrNull()
         var after = if (cold) null else lastEnvelopeId
@@ -562,6 +568,7 @@ class LiveTradeViewModel(
      */
     private suspend fun resyncLocked(chat: String): String? {
         val read = readChatLocked(chat, cold = true)
+        read.problem?.let { return it }
         if (!read.complete) return "chat-too-long"
         chatCodec.resynced(chat, read.highestOwnSeq)
         resyncedChat = chat

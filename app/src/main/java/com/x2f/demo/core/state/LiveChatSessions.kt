@@ -96,16 +96,22 @@ class LiveChatRecordStore(private val vault: LiveChatVault) {
 
     private fun key(chat: String): String = "x2f.chat.record.v1." + (normalizeTradeCode(chat) ?: throw IllegalArgumentException("not a chat code"))
 
-    /** Null when there is none; throws [ChatProtocolException] `bad-signature` for an unreadable one (fail closed: a pin may be lost). */
+    /**
+     * Null only when no entry exists. One that exists but cannot be decrypted or parsed throws
+     * [ChatProtocolException] `bad-record` (fail closed: its pin and attestation would be lost).
+     */
     fun load(chat: String): Record? {
-        val raw = vault.read(key(chat)) ?: return null
+        val k = key(chat)
+        val raw = vault.read(k) ?: if (vault.contains(k)) throw unreadable() else return null
         return try {
             requireJsonTextDepth(raw, CANONICAL_JSON_MAX_DEPTH)
             json.decodeFromString(Record.serializer(), raw).also { check(ChatRole.of(it.role) != null && it.role != ChatRole.MOD.wire) }
         } catch (_: Exception) {
-            throw ChatProtocolException("bad-signature", "the saved chat record is unreadable")
+            throw unreadable()
         }
     }
+
+    private fun unreadable() = ChatProtocolException(LiveChatIdentityStore.BAD_RECORD, "the saved chat record is unreadable")
 
     fun save(chat: String, record: Record) = vault.write(key(chat), json.encodeToString(Record.serializer(), record))
 
@@ -179,8 +185,12 @@ class ApiLiveChatSessionSource(
     private fun sameHolder(s: LiveChatSession, view: ChatViewDto): Boolean =
         ChatRole.of(view.role) == s.role && (view.mySignPublic == null || view.mySignPublic == s.identity.signPublic)
 
+    /**
+     * Forgets the chat's session. The key is not wiped here: a seal or open under the codec's own lock
+     * may still hold this session, and sealing under a zeroed key would post a line no one can read.
+     */
     private fun drop(chat: String) {
-        live.remove(keyOf(chat))?.tk?.fill(0)
+        live.remove(keyOf(chat))
     }
 
     private suspend fun establish(chat: String, view: ChatViewDto): LiveChatSession {
@@ -238,18 +248,25 @@ class ApiLiveChatSessionSource(
      * API holds another key for the role.
      */
     private suspend fun ensureIdentity(chat: String, role: ChatRole, view: ChatViewDto): Pair<ChatIdentity, LiveChatRecordStore.Record> {
+        // Both throw `bad-record` (→ security) for an entry that exists but cannot be read: a lost seed or
+        // record is never taken for a missing one, so its pin and attestation are never written over.
         var rec = records.load(chat)
         if (rec != null && rec.role != role.wire) throw NoSession(LiveChatProblem.OTHER_DEVICE)
         var identity = identities.get(chat)
-        if (rec == null || identity == null) {
+        if (rec == null && identity != null) {
+            // A seed without its record cannot be told apart from a lost pin: fail closed.
+            throw NoSession(LiveChatProblem.SECURITY)
+        }
+        if (identity == null) {
+            // A registered record whose seed is gone: this device's registered identity is lost; never make another.
+            if (rec != null && rec.registered) throw NoSession(LiveChatProblem.SECURITY)
             if (view.mySignPublic != null) throw NoSession(LiveChatProblem.OTHER_DEVICE)
-            // A record without its seed (never finished): a fresh identity, timed now. A seed without a
-            // record cannot be told apart from a lost pin: fail closed.
-            if (rec == null && identity != null) throw NoSession(LiveChatProblem.SECURITY)
+            // Nothing, or a record never registered (its seed not saved yet): a fresh identity, timed now.
             rec = LiveChatRecordStore.Record(role = role.wire, identityCreatedAtMs = now())
             records.save(chat, rec)
             identity = identities.getOrCreate(chat, newSeed)
         }
+        checkNotNull(rec) // made above when it was missing
         if (!rec.registered) {
             if (view.mySignPublic != null && view.mySignPublic != identity.signPublic) throw NoSession(LiveChatProblem.OTHER_DEVICE)
             if (view.mySignPublic == null) {

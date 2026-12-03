@@ -75,8 +75,11 @@ fun interface LiveChatSessionSource {
 
 /** The narrow vault seam (a fake in unit tests); values are encrypted at rest by [KeystoreVault]. */
 interface LiveChatVault {
-    /** The value under [key]; null when missing; throws on a transient failure. */
+    /** The value under [key]; null when missing OR permanently undecryptable; throws on a transient failure. */
     fun read(key: String): String?
+
+    /** Whether an entry exists under [key], decryptable or not (tells a lost entry from a missing one). */
+    fun contains(key: String): Boolean
 
     fun write(key: String, value: String)
 
@@ -87,6 +90,7 @@ fun KeystoreVault.asLiveChatVault(): LiveChatVault {
     val vault = this
     return object : LiveChatVault {
         override fun read(key: String): String? = vault.getSecretOrThrow(key)
+        override fun contains(key: String): Boolean = vault.contains(key)
         // commit(), not apply(): the guard and receipts must be on disk before a line is shown or posted.
         override fun write(key: String, value: String) = vault.putSecret(key, value, sync = true)
         override fun remove(key: String) = vault.remove(key, sync = true)
@@ -101,14 +105,24 @@ fun KeystoreVault.asLiveChatVault(): LiveChatVault {
 class LiveChatIdentityStore(private val vault: LiveChatVault) {
     private fun key(chat: String): String = "x2f.chat.identity.v1." + (normalizeTradeCode(chat) ?: throw IllegalArgumentException("not a chat code"))
 
-    fun get(chat: String): ChatIdentity? = vault.read(key(chat))?.let { seedHex ->
+    /**
+     * The stored identity, or null only when no entry exists. An entry that is present but cannot be
+     * decrypted (a regenerated Keystore key, a bad GCM tag) or is not a 32-byte hex seed throws
+     * [ChatProtocolException] `bad-record`: never treated as absent, so no second identity is made over it.
+     */
+    fun get(chat: String): ChatIdentity? {
+        val k = key(chat)
+        val seedHex = vault.read(k) ?: if (vault.contains(k)) throw badRecord() else return null
+        if (!SEED_HEX.matches(seedHex)) throw badRecord()
         val seed = ByteArray(32) { i -> seedHex.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
         try {
-            ChatIdentity.fromSeed(seed)
+            return ChatIdentity.fromSeed(seed)
         } finally {
             seed.fill(0)
         }
     }
+
+    private fun badRecord() = ChatProtocolException(BAD_RECORD, "the saved chat identity is unreadable")
 
     /** The stored identity, or a new one saved first (as the web's store `create`: the first one stays). */
     fun getOrCreate(chat: String): ChatIdentity = getOrCreate(chat) { ChatSodium.randomBytes(32) }
@@ -126,6 +140,12 @@ class LiveChatIdentityStore(private val vault: LiveChatVault) {
     }
 
     fun erase(chat: String) = vault.remove(key(chat))
+
+    companion object {
+        /** A vault entry that exists but cannot be read: fail closed, never start over. */
+        const val BAD_RECORD = "bad-record"
+        private val SEED_HEX = Regex("^[0-9a-f]{64}$")
+    }
 }
 
 /**
