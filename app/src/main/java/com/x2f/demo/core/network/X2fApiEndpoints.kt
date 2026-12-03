@@ -1512,8 +1512,10 @@ sealed interface SessionProofResult {
     /**
      * A new bound cookie is set until [boundUntil] (null when the answer's body could not be read but
      * the cookie was set). [boundCookie] is the `__Host-x2f_bound=<token>` pair from `Set-Cookie`
-     * (null if the engine hid it): the caller adds it to the `Cookie` header it sends and keeps it
-     * only in KeystoreVault. [toString] never prints it.
+     * (null if the engine hid it), reported for confirmation only: the client's `HttpCookies` already
+     * stored it in the [X2fCookieJar] (encrypted, Max-Age honoured, replacing the previous bound cookie)
+     * and sends it from there, so a caller must NOT add it to a `Cookie` header or store it elsewhere
+     * (that would send it twice). [toString] never prints it.
      */
     data class Renewed(val boundUntil: String?, val boundCookie: String?) : SessionProofResult {
         override fun toString(): String =

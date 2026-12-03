@@ -3,6 +3,7 @@ package com.x2f.demo
 import com.x2f.demo.core.network.SessionProofApi
 import com.x2f.demo.core.network.SessionProofResult
 import com.x2f.demo.core.network.X2fApiEndpoints
+import com.x2f.demo.core.network.X2fCookieJar
 import com.x2f.demo.core.network.X2fSite
 import com.x2f.demo.core.security.DeviceKeyProvider
 import com.x2f.demo.core.security.DeviceSessionProofSigner
@@ -11,10 +12,12 @@ import com.x2f.demo.core.security.withStrongBoxFallback
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
+import io.ktor.http.Cookie
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -238,6 +241,12 @@ class DeviceSessionProofSignerTest {
 
     private val requests = mutableListOf<HttpRequestData>()
 
+    private val jar = X2fCookieJar().apply {
+        runBlocking {
+            addCookie(Url("https://x2f.example/"), Cookie("__Host-x2f_session", "tok", maxAge = 3600, path = "/", secure = true, httpOnly = true))
+        }
+    }
+
     private fun api(vararg answers: Pair<HttpStatusCode, String>, setCookie: String? = null): X2fApiEndpoints {
         var n = 0
         val engine = MockEngine { req ->
@@ -250,8 +259,9 @@ class DeviceSessionProofSignerTest {
             respond(body, status, h)
         }
         return X2fApiEndpoints(
-            trader = X2fSite(baseUrlProvider = { "https://x2f.example/" }, sessionCookieProvider = { "__Host-x2f_session=tok" }),
+            trader = X2fSite(baseUrlProvider = { "https://x2f.example/" }),
             engine = engine,
+            cookies = jar,
         )
     }
 
@@ -280,7 +290,32 @@ class DeviceSessionProofSignerTest {
         // What the server checks: the signature over the message with the Origin it saw.
         val msg = SessionProofCodec.message(requests[1].headers[HttpHeaders.Origin]!!, str(v, "session"), str(v, "challenge"))
         assertTrue(SessionProofCodec.verify(hex(str(key, "spkiDerHex")), msg, body.getValue("signature").jsonPrimitive.content))
+        // The proof routes run with the session cookie only (no bound cookie yet).
+        assertEquals("__Host-x2f_session=tok", requests[0].headers[HttpHeaders.Cookie])
+        assertEquals("__Host-x2f_session=tok", requests[1].headers[HttpHeaders.Cookie])
+        // The jar stored the bound cookie from Set-Cookie: the next request sends it, once, with the session.
+        assertEquals(listOf("__Host-x2f_session", "__Host-x2f_bound"), jar.cookieNames(Url("https://x2f.example/v1/trades")))
         api.close()
+    }
+
+    @Test
+    fun boundCookieFromJarIsSentOnceAndRotates() = runBlocking {
+        val t1 = "A".repeat(43)
+        val t2 = "B".repeat(43)
+        val ch = HttpStatusCode.OK to """{"challenge":"${str(v, "challenge")}","session":"${str(v, "session")}"}"""
+        val ok = HttpStatusCode.OK to """{"boundUntil":"2026-12-03T00:10:00.000Z"}"""
+        val signer = DeviceSessionProofSigner(SoftwareKeys(vectorKeyPair()))
+        val bound = { tok: String -> "__Host-x2f_bound=$tok; Max-Age=600; Path=/; HttpOnly; Secure; SameSite=Strict" }
+        api(ch, ok, setCookie = bound(t1)).sessionProof.renew(signer::sign)
+        val api = api(ch, ok, ok, setCookie = bound(t2))
+        api.sessionProof.renew(signer::sign)
+        // The next request after the second renewal: one Cookie header, each cookie once, the new bound value.
+        runCatching { api.alerts.markSeen("a1") }
+        val sent = requests.last().headers.getAll(HttpHeaders.Cookie).orEmpty()
+        assertEquals(1, sent.size)
+        assertEquals("__Host-x2f_session=tok; __Host-x2f_bound=$t2", sent.single())
+        // During the second renewal the old bound cookie still rode along; the server ignores it there.
+        assertTrue(requests[requests.size - 2].headers[HttpHeaders.Cookie]!!.contains("__Host-x2f_bound=$t1"))
     }
 
     @Test
@@ -317,7 +352,7 @@ class DeviceSessionProofSignerTest {
         val signer = DeviceSessionProofSigner(SoftwareKeys(vectorKeyPair()))
         val token = "C".repeat(43)
         val ch = HttpStatusCode.OK to """{"challenge":"${str(v, "challenge")}","session":"${str(v, "session")}"}"""
-        val withCookie = api(ch, HttpStatusCode.OK to "not json", setCookie = "__Host-x2f_bound=$token; Path=/")
+        val withCookie = api(ch, HttpStatusCode.OK to "not json", setCookie = "__Host-x2f_bound=$token; Path=/; Secure; HttpOnly; Max-Age=600")
         assertEquals(SessionProofResult.Renewed(null, "__Host-x2f_bound=$token"), withCookie.sessionProof.renew(signer::sign))
         assertEquals(SessionProofResult.RetryLater, api(ch, HttpStatusCode.OK to "not json").sessionProof.renew(signer::sign))
     }
