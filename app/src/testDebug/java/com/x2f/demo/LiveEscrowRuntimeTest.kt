@@ -399,6 +399,37 @@ class LiveEscrowRuntimeTest {
     }
 
     @Test
+    fun aBuyerNeverCoSignsAReleaseToAPayoutThatIsNotPinnedWhenItSigns() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        // Confirmed and paid while the funds are not yet spendable (the buyer hands its part over only then).
+        state = "secured"
+        releasable = true
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        b.act(EscrowRunAction.Paid(maxFiat))
+        state = "paid"
+        paidAt = iso
+        // The pin is gone (cleared app data, a wiped keystore entry) before the buyer ever signs.
+        synchronized(buyer.pinVault) { buyer.pinVault.entries.clear() }
+        until("buyer prompted again") { b.status.value.payoutToConfirm == buyerPayout }
+        ledger.fund(BigInteger.valueOf(funds))
+        ledger.mine(12)
+        mining()
+        until("seller fixed the buyer's signed amount") { s.status.value.amountAtomic == BigInteger.valueOf(take) }
+        s.act(EscrowRunAction.Release)
+        settling = "release"
+        state = "settling"
+        delay(1_500)
+        assertTrue(ledger.txs.isEmpty())
+        assertEquals(buyerPayout, b.status.value.payoutToConfirm)
+        // Confirmed again: the same release completes.
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        until("both done", 30_000) { b.status.value.phase == EscrowRunPhase.DONE && s.status.value.phase == EscrowRunPhase.DONE }
+        assertTrue(ledger.txs.single().outputs.any { it.first == buyerPayout })
+    }
+
+    @Test
     fun aDisputeIsSettledOnlyByARulingVerifiedOnTheDeviceAndASellerWinNeverPromptsTheBuyer() = runBlocking {
         val buyer = Device(ChatRole.BUYER)
         val seller = Device(ChatRole.SELLER)
