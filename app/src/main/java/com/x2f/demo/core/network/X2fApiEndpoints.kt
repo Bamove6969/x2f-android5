@@ -426,7 +426,14 @@ data class TradeViewDto(
     val state: String,
     val counterparty: TraderSummaryDto,
     val methodId: String,
-    val paymentInstructions: String? = null,
+    /**
+     * The view's `paymentInstructions` as served (unsigned): null before the escrow is secured, '' when the offer
+     * gave none. Kept raw so a value that is not text is [instructionsMalformed], never a failed parse or "none".
+     * Never shown as such: the escrow run passes the text on only when it hashes to the attested
+     * `instructionsSha256` and the method is the attested one (web runtime.ts `instructionsAttested`).
+     */
+    @kotlinx.serialization.SerialName("paymentInstructions")
+    val paymentInstructionsJson: JsonElement? = null,
     val profile: JsonElement? = null,
     val amountAtomic: String,
     val fiatCents: String,
@@ -475,7 +482,48 @@ data class TradeViewDto(
     val serverNow: String,
     val counterpartyProblem: Boolean = false,
     val cancelWaiting: Boolean = false,
-)
+) {
+    /** Web adapters.ts parseTradeView `paymentInstructions`: the text, or null when absent, null, or malformed. */
+    @kotlinx.serialization.Transient
+    val paymentInstructions: String? = instructionsText(paymentInstructionsJson)
+
+    /**
+     * Web adapters.ts `instructionsMalformed` (review M1): the view carried a `paymentInstructions` that is neither
+     * text nor null (a number, an object, ...) or is longer than any trade can lock. The run counts it as a mismatch.
+     */
+    @kotlinx.serialization.Transient
+    val instructionsMalformed: Boolean = paymentInstructionsJson != null && paymentInstructionsJson !is kotlinx.serialization.json.JsonNull &&
+        instructionsText(paymentInstructionsJson) == null
+
+    /** Web adapters.ts `securedSeen`: the escrow has been secured per the view (`securedAt` set). */
+    val securedSeen: Boolean get() = securedAt != null
+
+    /** Leaves out the payment instructions (the seller's payment details) and the counterparty: never in logs. */
+    override fun toString(): String =
+        "TradeViewDto(code=$code, role=$role, state=$state, methodId=$methodId, instructions=${when {
+            instructionsMalformed -> "malformed"
+            paymentInstructions != null -> "present"
+            else -> "none"
+        }})"
+
+    companion object {
+        /** Web adapters.ts MAX_INSTRUCTIONS_CHARS: the most a trade can lock, in code points (migration 490). */
+        const val MAX_INSTRUCTIONS_CHARS = 1000
+
+        /**
+         * Web adapters.ts `instructionsText`: the value as text, or null when it is not a JSON string or is longer than
+         * [MAX_INSTRUCTIONS_CHARS] code points (re-verify R2: a lying API cannot hand the run megabytes to hash and keep).
+         */
+        fun instructionsText(v: JsonElement?): String? {
+            val p = v as? JsonPrimitive ?: return null
+            if (!p.isString) return null
+            val t = p.content
+            if (t.length <= MAX_INSTRUCTIONS_CHARS) return t
+            if (t.length > 2 * MAX_INSTRUCTIONS_CHARS) return null
+            return if (t.codePointCount(0, t.length) > MAX_INSTRUCTIONS_CHARS) null else t
+        }
+    }
+}
 
 /**
  * `POST /v1/trades/:code/events` body. [type] is one of the client events except `open-dispute`:

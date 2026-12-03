@@ -313,13 +313,18 @@ data class EscrowRunView(
     val intentKind: String?,
     val handedOff: Boolean,
     val rulingWinner: String?,
+    /** Web EscrowStatus `paymentInstructions`: ONLY the text that hashes to the attested one; the only text a screen shows. */
+    val paymentInstructions: String? = null,
+    /** Web EscrowStatus `instructionsMismatch`: the server showed other instructions (or method); warn, never show them. */
+    val instructionsMismatch: Boolean = false,
 ) {
-    override fun toString(): String = "EscrowRunView(phase=$phase, error=$error, refusal=$refusal, ready=${escrowAddress != null})"
+    override fun toString(): String =
+        "EscrowRunView(phase=$phase, error=$error, refusal=$refusal, ready=${escrowAddress != null}, instructionsMismatch=$instructionsMismatch)"
 
     companion object {
         fun of(s: EscrowRunStatus) = EscrowRunView(
             s.phase, s.error, s.retryable, s.refusal, s.escrowAddress, s.receivedAtomic, s.confirmedAtomic, s.amountAtomic, s.fiatCents,
-            s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner,
+            s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner, s.paymentInstructions, s.instructionsMismatch,
         )
     }
 }
@@ -399,6 +404,33 @@ sealed interface LiveActionResult {
     /** The API refused or could not be reached. */
     data class Failed(val code: String) : LiveActionResult
 }
+
+/**
+ * Web payModel.ts `payBlock` over the run, in the web's order: a stopped escrow (`escrow-stopped`); any refusal but
+ * `amount-out-of-range` (`escrow-refused`: a `view-mismatch` can leave the totals agreeing, and then the device would
+ * settle nothing for a payment; `payout-not-confirmed` is one too, worded as such); the payout not pinned; the trade
+ * not secured (`paySecured`); the run not ready; then the totals (`no-amount`, `total-wrong`, `amount-differs`).
+ * Also `escrow-refused` while the run reports a payment-instructions mismatch (which it reports as `view-mismatch`
+ * from its tick; this covers the window before one). Null: "I've paid" may be sent.
+ */
+internal fun runPayBlock(trade: TradeViewDto, st: EscrowRunStatus): String? {
+    if (trade.role != ROLE_BUYER) return "not-buyer"
+    if (st.phase == EscrowRunPhase.ERROR || st.error != null) return "escrow-stopped"
+    if (st.refusal != null && st.refusal != "amount-out-of-range") return "escrow-refused"
+    if (st.instructionsMismatch) return "escrow-refused"
+    if (st.payoutToConfirm != null) return "payout-not-confirmed"
+    if (!paySecured(trade.state)) return "not-secured"
+    if (st.phase != EscrowRunPhase.READY || st.escrowAddress == null) return "escrow-not-ready"
+    val mine = st.fiatCents ?: return "no-amount"
+    if (mine.toString() == trade.fiatCents) return null
+    return if (st.amountAtomic != null && st.amountAtomic.toString() == trade.amountAtomic) "total-wrong" else "amount-differs"
+}
+
+/**
+ * Web payModel.ts `paySecured` (owner Q12): the seller's payment details and "I've paid" only once the escrow is
+ * secured, as the server says, and still in `paid` (the details the buyer paid to stay on screen).
+ */
+fun paySecured(state: String?): Boolean = state == "secured" || state == "paid"
 
 private const val ROLE_BUYER = "buyer"
 private const val ROLE_SELLER = "seller"
@@ -1145,16 +1177,7 @@ class LiveTradeViewModel(
         refreshEscrowView()
     }
 
-    /** Web payBlock over the run: the payout pinned, the trade secured, and this device's own total equal to the API's. */
-    private fun runMarkPaidBlock(trade: TradeViewDto, st: EscrowRunStatus): String? {
-        if (trade.role != ROLE_BUYER) return "not-buyer"
-        if (st.escrowAddress == null || st.phase == EscrowRunPhase.ERROR) return "escrow-not-ready"
-        if (st.payoutToConfirm != null) return "payout-not-confirmed"
-        if (trade.state != "secured" && trade.state != "paid") return "not-secured"
-        val mine = st.fiatCents ?: return "no-amount"
-        if (mine.toString() != trade.fiatCents) return "amount-differs"
-        return null
-    }
+    private fun runMarkPaidBlock(trade: TradeViewDto, st: EscrowRunStatus): String? = runPayBlock(trade, st)
 
     /**
      * Release over the run: only the seller taps it (web act `release`); the buyer's party co-signs a release on its

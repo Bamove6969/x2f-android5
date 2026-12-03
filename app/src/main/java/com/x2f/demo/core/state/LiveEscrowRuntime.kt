@@ -104,9 +104,13 @@ import java.util.Base64
  * it at its own "I've paid" tap; the seller only from the buyer's signed trade.paid; a release is bound to the
  * amount of the first release handed over. A stored intent goes back to the party first after a restart.
  *
+ * The payment instructions (web `instructionsAttested`, Task 34 review I1): the view's method must be the attested
+ * one and its text must hash to the attested `instructionsSha256`; a malformed value, or none once the escrow is
+ * secured ([EscrowRunRecord.securedSeen], kept across restarts), is a mismatch. On a mismatch the status carries no
+ * text, nothing is settled that tick (`view-mismatch`), and the buyer's "I've paid" is refused.
+ *
  * Not ported (see the hand-off notes): the after-close keep rules and settled-without-device proofs, the
- * after-refund pay form, the payment-instructions hash check, the growth rebind (gap 2), buyer-cancel and
- * mutual-cancel taps, chat preparation.
+ * after-refund pay form, the growth rebind (gap 2), buyer-cancel and mutual-cancel taps, chat preparation.
  */
 
 /** The API calls the escrow runtime makes. */
@@ -144,6 +148,15 @@ fun interface EscrowTransportFactory {
 enum class EscrowRunPhase { IDLE, REGISTERING, VERIFYING, SETTING_UP, READY, SIGNING, DONE, ERROR }
 
 /**
+ * The view's payment instructions as last checked against the attestation (web runtime.ts `this.instructions`).
+ * [text] is set ONLY when [ok]: a screen shows payment details from here, never from the trade view. [toString]
+ * never shows the text.
+ */
+data class InstructionsCheck(val text: String?, val ok: Boolean) {
+    override fun toString(): String = "InstructionsCheck(ok=$ok)"
+}
+
+/**
  * What the trade room shows of the run (web EscrowStatus). [escrowAddress] is ONLY the address this device's
  * own party derived, both peers confirmed and [EscrowAddressCheck] committed; [payoutToConfirm] the buyer's
  * payout while the prompt shows. [toString] shows neither.
@@ -171,7 +184,15 @@ data class EscrowRunStatus(
     val handedOff: Boolean = false,
     /** The verified ruling's winner, or null. */
     val rulingWinner: String? = null,
+    /** Null while the view carries no instructions (before the escrow is secured, or before any check ran). */
+    val instructions: InstructionsCheck? = null,
 ) {
+    /** Web EscrowStatus `paymentInstructions`: the text only when it is the attested one. */
+    val paymentInstructions: String? get() = instructions?.takeIf { it.ok }?.text
+
+    /** Web EscrowStatus `instructionsMismatch`: warn, never show the text. */
+    val instructionsMismatch: Boolean get() = instructions != null && !instructions.ok
+
     override fun toString(): String = "EscrowRunStatus(phase=$phase, error=$error, refusal=$refusal, role=$role, ready=${escrowAddress != null}, intent=$intentKind)"
 }
 
@@ -350,6 +371,16 @@ class TradeEscrowRun internal constructor(
     @Volatile private var rulingAskedAt: Long? = null
     @Volatile private var lastFunds: Funds? = null
     @Volatile private var refusal: String? = null
+
+    /** Web `this.instructions`: the last check of the view's payment instructions; null while the view has none. */
+    @Volatile private var instructions: InstructionsCheck? = null
+
+    /**
+     * Web `instructionsHashOk`: the hash check of a text, kept per text for this run (the attested terms do not
+     * change once verified). Keyed by the exact text; at most [HASH_CACHE_MAX] entries, least recently used evicted
+     * (insertion order, a hit moves to the end).
+     */
+    private val instructionsHashOk = LinkedHashMap<String, Boolean>()
 
     private val inflight = HashSet<String>()
     private val refused = HashSet<String>()
@@ -533,6 +564,7 @@ class TradeEscrowRun internal constructor(
             is AttestationVerdict.Verified -> verdict.attestation
         }
         attested = verified
+        synchronized(instructionsHashOk) { instructionsHashOk.clear() }
         if (current().attestation == null || first == null) {
             mutate { it.copy(attestation = attestation, sig = sig, payWindowMin = shown) }
             persist()
@@ -687,6 +719,11 @@ class TradeEscrowRun internal constructor(
             return refresh()
         }
         lastFunds = f
+        // Re-verify R1: once any view showed the escrow secured, the text stays due on this device (saved at once).
+        if (!current().securedSeen && securedPer(v)) {
+            mutate { it.copy(securedSeen = true) }
+            persist()
+        }
         if (derived == null) return refresh() // nothing is settled before this party checked the address itself
         val closed = v.state in CLOSED
         if (closed) {
@@ -703,6 +740,13 @@ class TradeEscrowRun internal constructor(
             return refresh()
         }
         if (!viewMatches(v)) {
+            refusal = "view-mismatch"
+            return refresh()
+        }
+        // Task 34 review I1: the method and the payment instructions the view shows must be the attested ones;
+        // otherwise the text is never shown, the mismatch is, and nothing is settled this tick (a buyer may be about
+        // to pay someone else).
+        if (!instructionsAttested(v)) {
             refusal = "view-mismatch"
             return refresh()
         }
@@ -1013,6 +1057,47 @@ class TradeEscrowRun internal constructor(
         return "amount-out-of-range"
     }
 
+    /**
+     * Web `instructionsAttested`: the view's method is the attested one and its payment instructions, if it carries
+     * any, hash to the attested `instructionsSha256`. Records the result for the status (the text is passed on only
+     * when it holds). False before the attestation. Review M1: a value that is not text is malformed, and once the
+     * escrow is secured the view must carry the text: null or missing then is a mismatch too (fails closed).
+     */
+    internal fun instructionsAttested(v: TradeViewDto): Boolean {
+        val terms = attested?.terms
+        val methodOk = terms != null && v.methodId.isNotEmpty() && v.methodId == terms.deal.methodId
+        val text = v.paymentInstructions
+        if (v.instructionsMalformed || (text == null && (current().securedSeen || securedPer(v)))) {
+            instructions = InstructionsCheck(null, false)
+            return false
+        }
+        if (text == null) {
+            instructions = null
+            return methodOk
+        }
+        val hashOk = synchronized(instructionsHashOk) {
+            val known = instructionsHashOk.remove(text)
+            if (known != null) {
+                // Most recently used last, so a run of other texts evicts the oldest first.
+                instructionsHashOk[text] = known
+                known
+            } else if (terms == null) {
+                false
+            } else {
+                val ok = ModAttestation.instructionsMatch(text, terms)
+                instructionsHashOk[text] = ok
+                while (instructionsHashOk.size > HASH_CACHE_MAX) instructionsHashOk.remove(instructionsHashOk.keys.first())
+                ok
+            }
+        }
+        val ok = methodOk && hashOk
+        instructions = InstructionsCheck(if (ok) text else null, ok)
+        return ok
+    }
+
+    /** The texts [instructionsHashOk] holds now, least recently used first (tests). */
+    internal fun cachedInstructionTexts(): List<String> = synchronized(instructionsHashOk) { instructionsHashOk.keys.toList() }
+
     private fun viewMatches(v: TradeViewDto): Boolean =
         v.role == confirmed.role && v.poster == deal.poster && v.lockedRate.currency == deal.currency &&
             v.lockedRate.centsPerXmr.toBigIntegerOrNull() == centsPerXmr && v.maxFiatCents.toBigIntegerOrNull() == BigInteger(deal.maxFiatCents)
@@ -1071,6 +1156,7 @@ class TradeEscrowRun internal constructor(
                 intentKind = i?.takeIf { x -> !x.auto }?.kind,
                 handedOff = handed,
                 rulingWinner = ruling?.winner ?: r.rulingWinner,
+                instructions = instructions,
             )
         }
         if (i?.done == true && derived != null) set(EscrowRunPhase.DONE)
@@ -1124,7 +1210,24 @@ class TradeEscrowRun internal constructor(
                 if (payoutUnconfirmed() || !pinned) throw EscrowRunRefused("payout-not-confirmed")
                 val v = view ?: throw EscrowRunRefused("not-loaded")
                 if (v.state != "secured" && v.state != "paid") throw EscrowRunRefused("not-secured")
+                // Re-verify R1: saved at once, so it holds across a restart even when this tap is refused below.
+                if (!current().securedSeen) {
+                    mutate { it.copy(securedSeen = true) }
+                    try {
+                        persist()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Kept in memory; the next tick's save stores it (web: "saved with the tap, or at the next tick's save").
+                    }
+                }
                 if (!viewMatches(v)) throw EscrowRunRefused("view-mismatch")
+                // Nor on payment instructions (or a method) that are not the attested ones (Task 34 review I1): the
+                // buyer may have paid someone else, so the tap is not taken on this device.
+                if (!instructionsAttested(v)) {
+                    refresh()
+                    throw EscrowRunRefused("instructions-mismatch")
+                }
                 val s = signals ?: throw EscrowRunRefused("escrow-not-running")
                 val r = current()
                 val va = v.amountAtomic.toBigIntegerOrNull()
@@ -1164,6 +1267,18 @@ class TradeEscrowRun internal constructor(
     companion object {
         private const val KIND_RULING = "ruling"
         private val CLOSED = setOf("released", "refunded", "cancelled")
+
+        /**
+         * Web INSTRUCTIONS_DUE: states in which the escrow has been secured, so the view must carry the payment
+         * instructions (review M1). Closed states are judged by the after-close rules, never by this check.
+         */
+        private val INSTRUCTIONS_DUE = setOf("secured", "paid", "settling")
+
+        /** Web HASH_CACHE_MAX: the attested text and the last other. */
+        internal const val HASH_CACHE_MAX = 2
+
+        /** Web securedPer: `securedAt` set, or a state past securing that needs the text. */
+        internal fun securedPer(v: TradeViewDto): Boolean = v.securedSeen || v.state in INSTRUCTIONS_DUE
         private val GROW_STATES = setOf("funding", "securing", "secured")
         private val SELLER_WAIT_STATES = setOf("paid", "settling")
         private val BUYER_RELEASE_STATES = setOf("secured", "paid", "settling")

@@ -939,6 +939,30 @@ class LiveTradeViewModelTest {
     }
 
     @Test
+    fun iVePaidIsLockedWhileTheRunFindsTheInstructionsAreNotTheAttestedOnes() {
+        val run = FakeRun(
+            EscrowRunStatus(
+                phase = EscrowRunPhase.READY, role = "buyer", escrowAddress = ESCROW,
+                instructions = com.x2f.demo.core.state.InstructionsCheck(null, ok = false), refusal = "view-mismatch",
+            ),
+        )
+        val vm = vmWithRuns(FakeRuns(run))
+        loaded(vm)
+        awaitState(vm, "the run's status") { it.escrowRun != null }
+        run.status.value = run.status.value.copy(fiatCents = java.math.BigInteger(vm.state.value.trade!!.fiatCents))
+        awaitState(vm, "locked") { it.markPaidBlock == "escrow-refused" }
+        assertTrue(vm.state.value.escrowRun!!.instructionsMismatch)
+        assertNull(vm.state.value.escrowRun!!.paymentInstructions)
+        assertEquals(LiveActionResult.Refused("escrow-refused"), runBlocking { vm.markPaid() })
+        assertTrue(run.acts.isEmpty())
+        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
+        // The attested ones: the lock lifts and the text reaches the room.
+        run.status.value = run.status.value.copy(instructions = com.x2f.demo.core.state.InstructionsCheck("Pay by SEPA", ok = true), refusal = null)
+        awaitState(vm, "unlocked") { it.markPaidBlock == null }
+        assertEquals("Pay by SEPA", vm.state.value.escrowRun!!.paymentInstructions)
+    }
+
+    @Test
     fun aFailedRunPromptsForNothing() {
         val run = FakeRun(EscrowRunStatus(phase = EscrowRunPhase.READY, role = "buyer", escrowAddress = ESCROW, payoutToConfirm = BUYER_PAYOUT))
         val vm = vmWithRuns(FakeRuns(run))

@@ -712,6 +712,31 @@ fun TradeRoomLiveContent(
             }
         }
 
+        // Payment details only from this device's own check against the attestation, never from the trade view.
+        ui.instructionsWarning?.let { LiveNotice(text = it, tint = x2f.danger) }
+        if (ui.instructionsWarning == null) {
+            ui.paymentInstructions?.takeIf { it.isNotEmpty() }?.let { text ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = x2f.surface,
+                    border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = PAYMENT_INSTRUCTIONS_LABEL.uppercase(),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.8.sp,
+                            color = x2f.escrow,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(text = text, fontSize = 14.sp, color = x2f.ink)
+                    }
+                }
+            }
+        }
+
         when (val r = ui.ruling) {
             TradeRoomRulingUi.Hidden -> Unit
             TradeRoomRulingUi.Unverifiable -> LiveNotice(

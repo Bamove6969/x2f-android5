@@ -88,6 +88,11 @@ data class EscrowRunRecord(
      */
     val sellerRulingPaysBuyerNothing: Boolean = false,
     val intent: IntentRecord? = null,
+    /**
+     * Web EscrowRecord `securedSeen` (re-verify R1): some view showed this escrow secured (`securedAt` set, or a
+     * state past securing). From then on every view must carry the payment instructions, whatever a later one says.
+     */
+    val securedSeen: Boolean = false,
 ) {
     override fun toString(): String = "EscrowRunRecord(code=$code, role=$role, registered=$registered, attested=${attestation != null}, intent=${intent?.kind})"
 
