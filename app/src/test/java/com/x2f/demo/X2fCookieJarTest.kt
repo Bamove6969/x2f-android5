@@ -10,6 +10,7 @@ import com.x2f.demo.core.network.X2fApiException
 import com.x2f.demo.core.network.X2fCookieJar
 import com.x2f.demo.core.network.X2fCookiePersistence
 import com.x2f.demo.core.network.X2fJson
+import com.x2f.demo.core.network.StoredCookie
 import com.x2f.demo.core.network.X2fSite
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -237,6 +238,90 @@ class X2fCookieJarTest {
             assertFalse(t, t.contains("SECRET-"))
         }
         assertTrue(jar.toString().contains("__Host-x2f_session"))
+    }
+
+    @Test
+    fun storedCookieToStringRedactsTheValue() {
+        val c = StoredCookie(
+            name = "__Host-x2f_session", value = "SECRET-STORED-VALUE", domain = "x2f.example",
+            hostOnly = true, path = "/", secure = true, httpOnly = true, expiresAt = now + 60_000,
+        )
+        assertFalse(c.toString().contains("SECRET-"))
+        assertTrue(c.toString().contains("__Host-x2f_session"))
+        assertTrue(c.toString().contains("<redacted>"))
+    }
+
+    // ----- follow-ups: legacy key, server change, vault failure -----------------------------------
+
+    @Test
+    fun legacySessionCookieEntryIsDeletedOnInit() {
+        val disk = X2fCookiePersistence.InMemory()
+        disk.write("session_cookie", "__Host-x2f_session=OLD")
+        disk.write("server_url", "https://x2f.example")
+        X2fCookieJar(disk) { now }
+        assertNull(disk.read("session_cookie"))
+        assertEquals("https://x2f.example", disk.read("server_url"))
+    }
+
+    @Test
+    fun hostChangeClearsTheOldHostsCookies() = runBlocking {
+        val old = Url("https://old.example/v1/trades")
+        val other = Url("https://other.example/v1/trades")
+        jar.addCookie(old, Cookie("__Host-x2f_session", "s", maxAge = 60, path = "/", secure = true))
+        jar.addCookie(other, Cookie("__Host-x2f_session", "o", maxAge = 60, path = "/", secure = true))
+        assertEquals(2, persistence.keys.size)
+
+        // Same host, different port/path/trailing slash: cookies stay.
+        jar.onBaseUrlChanged("https://old.example", "https://old.example:8443/")
+        assertEquals("__Host-x2f_session=s", jar.cookieHeader(old))
+
+        jar.onBaseUrlChanged("https://old.example", "https://new.example")
+        assertNull(jar.cookieHeader(old))
+        assertNull(X2fCookieJar(persistence) { now }.cookieHeader(old))
+        assertEquals(setOf(X2fCookieJar.keyOf("other.example")), persistence.keys)
+        assertEquals("__Host-x2f_session=o", jar.cookieHeader(other))
+    }
+
+    @Test
+    fun hostChangeToASubdomainKeepsTheSharedParentDomain() = runBlocking {
+        val parent = Url("https://x2f.example/v1/trades")
+        jar.addCookie(parent, Cookie("__Host-x2f_session", "p", maxAge = 60, path = "/", secure = true))
+        jar.addCookie(Url("https://api.x2f.example/"), Cookie("__Host-x2f_session", "a", maxAge = 60, path = "/", secure = true))
+        jar.onBaseUrlChanged("https://api.x2f.example", "https://x2f.example")
+        assertNull(jar.cookieHeader(Url("https://api.x2f.example/")))
+        assertEquals("__Host-x2f_session=p", jar.cookieHeader(parent))
+    }
+
+    @Test
+    fun failedVaultWriteKeepsTheCookieInMemoryAndDoesNotCrash() = runBlocking {
+        val disk = FailingPersistence()
+        disk.backing.write(X2fCookieJar.keyOf("x2f.example"), "stale")
+        val failing = X2fCookieJar(disk) { now }
+        disk.failWrites = true
+        failing.addCookie(trader, Cookie("__Host-x2f_session", "fresh", maxAge = 60, path = "/", secure = true))
+        assertEquals("__Host-x2f_session=fresh", failing.cookieHeader(trader))
+        // Nothing (stale or plaintext) is left behind for the failed write.
+        assertTrue(disk.backing.keys.isEmpty())
+
+        disk.failRemoves = true
+        failing.addCookie(trader, Cookie("__Host-x2f_dev", "d", maxAge = 60, path = "/", secure = true))
+        failing.clearHost(trader)
+        failing.onBaseUrlChanged("https://x2f.example", "https://new.example")
+        X2fCookieJar(disk) { now } // legacy cleanup failing does not throw either
+        assertNull(failing.cookieHeader(trader))
+    }
+
+    /** Encrypted storage that can be made to fail, as a Keystore error would. */
+    private class FailingPersistence : X2fCookiePersistence {
+        val backing = X2fCookiePersistence.InMemory()
+        var failWrites = false
+        var failRemoves = false
+        override fun read(key: String): String? = backing.read(key)
+        override fun write(key: String, value: String?) {
+            if (value != null && failWrites) throw IllegalStateException("keystore unavailable")
+            if (value == null && failRemoves) throw IllegalStateException("keystore unavailable")
+            backing.write(key, value)
+        }
     }
 
     @Test

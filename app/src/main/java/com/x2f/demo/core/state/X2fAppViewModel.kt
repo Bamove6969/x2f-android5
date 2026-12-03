@@ -70,7 +70,10 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     fun updateServerUrl(url: String) {
+        val previous = _uiState.value.serverUrl
         _uiState.update { it.copy(serverUrl = url) }
+        // A different host must not keep (or be sent) the old server's session and device cookies.
+        cookies.onBaseUrlChanged(previous, url)
         vault.putSecret(KeystoreVault.KEY_SERVER_URL, url.trim())
     }
 
