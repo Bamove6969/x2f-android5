@@ -1,0 +1,88 @@
+package com.x2f.demo.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.x2f.demo.core.network.TradeListItemDto
+import com.x2f.demo.ui.components.X2fCard
+import com.x2f.demo.ui.theme.LocalX2fColors
+
+/** What the live trades list shows: loading, the API's rows, or the error code of the failed load. */
+sealed interface LiveTradesListState {
+    data object Loading : LiveTradesListState
+    data class Loaded(val trades: List<TradeListItemDto>) : LiveTradesListState
+    data class Failed(val code: String) : LiveTradesListState
+}
+
+/**
+ * The caller's trades from `GET /v1/trades` (live API mode): only what the API says (code, role, state,
+ * counterparty name, amounts as given). Tapping a row opens its live room (LiveTradeViewModel).
+ */
+@Composable
+fun LiveTradesScreen(
+    state: LiveTradesListState,
+    onOpenTrade: (String) -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val x2f = LocalX2fColors.current
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text("My trades", color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+            Text("Live API", color = x2f.inkMuted, fontSize = 13.sp)
+        }
+        when (state) {
+            LiveTradesListState.Loading -> item { Text("Loading trades…", color = x2f.inkMuted) }
+            is LiveTradesListState.Failed -> item {
+                Column {
+                    Text("Could not load trades (${state.code}).", color = x2f.caution)
+                    TextButton(onClick = onRetry) { Text("Retry", color = x2f.escrow) }
+                }
+            }
+            is LiveTradesListState.Loaded -> {
+                if (state.trades.isEmpty()) item { Text("No trades yet.", color = x2f.inkMuted) }
+                items(state.trades, key = { it.code }) { t ->
+                    X2fCard(onClick = { onOpenTrade(t.code) }) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(t.code, color = x2f.inkMuted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            Text("${t.role} · ${t.state}", color = x2f.escrow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(t.counterparty.displayName, color = x2f.ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        Text(
+                            "${t.amountAtomic} atomic · ${t.fiatCents} ${t.currency} cents",
+                            color = x2f.inkMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                item { TextButton(onClick = onRetry) { Text("Refresh", color = x2f.escrow) } }
+            }
+        }
+    }
+}

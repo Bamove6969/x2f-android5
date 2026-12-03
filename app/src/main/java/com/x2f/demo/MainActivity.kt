@@ -154,6 +154,14 @@ import com.x2f.demo.ui.screens.WarnPaidScreen
 import com.x2f.demo.ui.screens.WarnReleaseScreen
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
+import com.x2f.demo.core.network.X2fApiException
+import com.x2f.demo.core.state.LiveTradeViewModel
+import com.x2f.demo.core.state.isLiveTradeCode
+import com.x2f.demo.ui.screens.LiveTradesListState
+import com.x2f.demo.ui.screens.LiveTradesScreen
+import kotlinx.coroutines.CancellationException
 import com.x2f.demo.core.security.SecureScreenEffect
 import com.x2f.demo.ui.components.AdaptiveTwoPane
 import com.x2f.demo.ui.components.foldLayoutOf
@@ -212,6 +220,20 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     var selectedModCase by remember { mutableStateOf(DemoFixtures.modCases.first()) }
     val myOffers = remember { mutableStateListOf(*DemoFixtures.myOffers.toTypedArray()) }
     val trades = remember { mutableStateListOf(*DemoFixtures.tradeHistory.toTypedArray()) }
+    // Live API mode: the selected real trade (null: none) and the caller's trades from the API.
+    var liveTradeCode by remember { mutableStateOf<String?>(null) }
+    var liveTradesReload by remember { mutableIntStateOf(0) }
+    val liveTradesList by produceState<LiveTradesListState>(LiveTradesListState.Loading, appState.liveMode, liveTradesReload) {
+        value = LiveTradesListState.Loading
+        if (!appState.liveMode) return@produceState
+        value = try {
+            LiveTradesListState.Loaded(appViewModel.liveTrade.listTrades())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            LiveTradesListState.Failed((e as? X2fApiException)?.error?.code ?: "network")
+        }
+    }
 
     fun navigate(route: DemoRoute) {
         if (backStack.lastOrNull() != route) {
@@ -492,7 +514,16 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                         showDetail = currentRoute == DemoRoute.TRADE_ROOM,
                         signals = foldSignals,
                         list = {
-                            MyTradesScreen(
+                            if (appState.liveMode) {
+                                LiveTradesScreen(
+                                    state = liveTradesList,
+                                    onOpenTrade = { code ->
+                                        liveTradeCode = code
+                                        navigate(DemoRoute.TRADE_ROOM)
+                                    },
+                                    onRetry = { liveTradesReload++ },
+                                )
+                            } else MyTradesScreen(
                                 trades = trades,
                                 onOpenTrade = { trade ->
                                     activeTrade = trade
@@ -506,7 +537,19 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             // Keyed to the trade: picking another trade in the list pane must drop the
                             // open room's chat draft and hold-to-release progress, or a hold started on
                             // one trade could finish and release the other.
-                            key(tradeRoomKey(activeTrade)) {
+                            val liveCode = liveTradeCode?.takeIf { appState.liveMode && isLiveTradeCode(it) }
+                            if (liveCode != null) {
+                                // A real trade in live API mode: the live room, one ViewModel per trade code.
+                                key(liveCode) {
+                                    TradeRoomScreen(
+                                        viewModel = viewModel<LiveTradeViewModel>(
+                                            key = "live-trade-$liveCode",
+                                            factory = appViewModel.liveTrade.factory(liveCode),
+                                        ),
+                                        onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
+                                    )
+                                }
+                            } else key(tradeRoomKey(activeTrade)) {
                                 TradeRoomScreen(
                                     trade = activeTrade,
                                     onReleaseConfirmed = {
