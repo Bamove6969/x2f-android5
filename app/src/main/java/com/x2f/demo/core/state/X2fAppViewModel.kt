@@ -71,7 +71,7 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
 
     private val apiClient = X2fApiClient(
         baseUrlProvider = ::usedServerUrl,
-        sessionCookieProvider = cookies.cookieHeaderProvider { "${usedServerUrl().trim().trimEnd('/')}/v1/offers" },
+        sessionCookieProvider = cookies::cookieHeaderFor,
     )
 
     /**

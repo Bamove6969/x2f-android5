@@ -202,21 +202,22 @@ fun interface SseConnector {
 
 /**
  * [SseConnector] over Ktor. Uses the same base URL provider as [X2fApiEndpoints]; [sessionCookieProvider]
- * reads the shared [X2fCookieJar] ([X2fCookieJar.cookieHeaderProvider], wired by [X2fEventStream.create]).
+ * reads the shared [X2fCookieJar] ([X2fCookieJar.cookieHeaderFor], wired by [X2fEventStream.create]).
  * The [client] must not carry a short request timeout (the shared REST client's 8 s would cut every
  * stream): use [X2fEventStream.createHttpClient].
  */
 class KtorSseConnector(
     private val client: HttpClient,
     private val baseUrlProvider: () -> String,
-    private val sessionCookieProvider: () -> String?,
+    /** The `Cookie` header for the exact stream URL (one base-URL read per connect). */
+    private val sessionCookieProvider: (requestUrl: String) -> String?,
 ) : SseConnector {
     override suspend fun connect(lastEventId: String?, handler: suspend (SseResponse) -> Unit) {
         val url = "${baseUrlProvider().trim().trimEnd('/')}/v1/events"
         client.prepareGet(url) {
             header(HttpHeaders.Accept, "text/event-stream")
             header(HttpHeaders.CacheControl, "no-store")
-            sessionCookieProvider()?.let { header(HttpHeaders.Cookie, it) }
+            sessionCookieProvider(url)?.let { header(HttpHeaders.Cookie, it) }
             // The server sends no ids today and ignores this header; harmless when it ever does.
             if (!lastEventId.isNullOrEmpty()) header("Last-Event-ID", lastEventId)
         }.execute { response ->
@@ -643,7 +644,7 @@ class X2fEventStream(
             KtorSseConnector(
                 createHttpClient(config),
                 baseUrlProvider,
-                cookies.cookieHeaderProvider { "${baseUrlProvider().trim().trimEnd('/')}/v1/events" },
+                cookies::cookieHeaderFor,
             ),
             config,
         )

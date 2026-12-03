@@ -23,7 +23,7 @@ import java.security.MessageDigest
  *
  * [X2fApiEndpoints] installs Ktor's `HttpCookies` over this storage, so every answer's `Set-Cookie` is
  * stored and every request sends the matching cookies; [X2fEventStream] and [X2fApiClient] read the
- * same jar through [X2fCookieJar.cookieHeaderProvider]. Nothing else keeps a cookie.
+ * same jar through [X2fCookieJar.cookieHeaderFor]. Nothing else keeps a cookie.
  */
 
 /**
@@ -105,11 +105,14 @@ private fun pathMatches(requestPath: String, cookiePath: String): Boolean =
  *   one (session rotation). Expired cookies are dropped on read.
  * - Browser prefix rules are enforced so a server answer cannot plant a weaker cookie under an X2F name:
  *   `Secure` cookies only from https, `__Secure-` needs `Secure`, `__Host-` needs `Secure`, `Path=/` and
- *   no `Domain`. A `Domain` that does not domain-match the answering host is refused.
+ *   no `Domain`. A `Domain` that does not domain-match the answering host is refused, as is a `Domain`
+ *   with no interior dot (`com`: no public-suffix list here, and every X2F cookie is host-only) or a
+ *   `Domain` on an IP-literal host (RFC 6265 §5.1.3: IPs need an exact, host-only match).
  * - Values never reach [toString] or any log line.
  * - A [persistence] failure (e.g. a Keystore error) never crashes a request and never drops a cookie:
- *   the cookie stays in memory for this process and its stale disk entry is removed if possible. There is
- *   no plaintext fallback.
+ *   the cookie stays in memory for this process and its stale disk entry is removed if possible. A domain
+ *   whose read failed is not cached and its disk entry is never written this process, so a transient
+ *   read error cannot wipe the stored device cookie. There is no plaintext fallback.
  * - On creation the orphaned [LEGACY_KEYS] (the pre-jar `session_cookie` vault entry) are deleted.
  *
  * Thread-safe; calls are short (one decrypt per domain on first use), so a plain monitor is used, which
@@ -123,6 +126,10 @@ class X2fCookieJar(
     private val lock = Any()
     /** domain -> cookies, for every domain loaded from [persistence] or written this process. */
     private val byDomain = HashMap<String, MutableList<StoredCookie>>()
+    /** Domains whose [persistence] read threw: their disk entry is left untouched for this process. */
+    private val unreadable = HashSet<String>()
+    /** Memory-only cookies of [unreadable] domains not yet loaded; merged in when a read later succeeds. */
+    private val pendingUnreadable = HashMap<String, MutableList<StoredCookie>>()
 
     init {
         // The retired sessionCookieProvider kept the session cookie under its own vault key; nothing reads
@@ -151,12 +158,11 @@ class X2fCookieJar(
         matching(url).takeIf { it.isNotEmpty() }?.joinToString("; ") { "${it.name}=${it.value}" }
 
     /**
-     * A `() -> String?` provider over this jar for code that sets the `Cookie` header itself
-     * ([KtorSseConnector], [X2fApiClient]): [urlProvider] names the URL the request goes to.
+     * The `Cookie` header for the exact request URL [requestUrl], for code that sets the header itself
+     * ([KtorSseConnector], [X2fApiClient]); null when it does not parse or no cookie matches.
      */
-    fun cookieHeaderProvider(urlProvider: () -> String): () -> String? = {
-        runCatching { Url(urlProvider().trim()) }.getOrNull()?.let(::cookieHeader)
-    }
+    fun cookieHeaderFor(requestUrl: String): String? =
+        runCatching { Url(requestUrl.trim()) }.getOrNull()?.let(::cookieHeader)
 
     /** Removes the cookie [name] that [url] would send (any path), e.g. after a `Max-Age=0`. */
     fun remove(url: Url, name: String) {
@@ -173,26 +179,42 @@ class X2fCookieJar(
     fun clearHost(url: Url) = clearDomains(candidateDomains(url.host.lowercase()))
 
     /**
-     * Call when the API base URL setting changes from [oldBaseUrl] to [newBaseUrl]: when the host differs,
-     * every cookie stored for the old host (and its parent domains that are not also the new host's) is
-     * forgotten, in memory and on disk, so an old server's session never outlives the switch. A change of
-     * scheme, port or path on the same host keeps the cookies (cookies are not port-scoped).
+     * Call when the API base URL changes from [oldBaseUrl] to [newBaseUrl]: when the host differs, the
+     * cookies the old host would send are forgotten, in memory and on disk, so an old server's session
+     * never outlives the switch: its own host-only cookies (even when the old host is a parent of the new
+     * one) and its `Domain` cookies, except a `Domain` cookie on a parent domain the new host also
+     * domain-matches, which is shared with the new host by design. Host-only cookies of other hosts are
+     * untouched. A change of scheme, port or path on the same host keeps the cookies (not port-scoped).
      */
     fun onBaseUrlChanged(oldBaseUrl: String, newBaseUrl: String) {
         val oldHost = hostOf(oldBaseUrl) ?: return
         val newHost = hostOf(newBaseUrl)
         if (oldHost == newHost) return
-        val keep = newHost?.let(::candidateDomains).orEmpty().toSet()
-        clearDomains(candidateDomains(oldHost).filterNot { it in keep })
+        val shared = newHost?.let(::candidateDomains).orEmpty().toSet()
+        val now = clock()
+        synchronized(lock) {
+            for (domain in candidateDomains(oldHost)) {
+                val list = load(domain)
+                val dropped = list.removeAll { c ->
+                    if (c.hostOnly) domain == oldHost else domain !in shared
+                }
+                if (dropped) save(domain, list, now)
+            }
+        }
     }
 
     private fun clearDomains(domains: List<String>) {
-        synchronized(lock) {
-            for (domain in domains) {
-                byDomain.getOrPut(domain) { mutableListOf() }.clear()
-                safeWrite(keyOf(domain), null)
-            }
-        }
+        synchronized(lock) { domains.forEach(::clearDomain) }
+    }
+
+    /**
+     * An explicit clear deletes the disk entry even when it was unreadable (deleting cannot lose a cookie
+     * the caller wants kept), and caches the domain as empty so nothing comes back from disk. Caller holds [lock].
+     */
+    private fun clearDomain(domain: String) {
+        pendingUnreadable.remove(domain)
+        byDomain[domain] = mutableListOf()
+        if (safeWrite(keyOf(domain), null)) unreadable -= domain
     }
 
     /** Names (never values) of the cookies [url] would send; for diagnostics and tests. */
@@ -220,15 +242,32 @@ class X2fCookieJar(
         }
     }
 
-    private fun load(domain: String): MutableList<StoredCookie> = byDomain.getOrPut(domain) {
-        val raw = runCatching { persistence.read(keyOf(domain)) }.getOrNull() ?: return@getOrPut mutableListOf()
-        runCatching { json.decodeFromString(listSerializer, raw) }.getOrNull()
+    /**
+     * The cookies of [domain]. A [persistence] read that throws is not cached (the next call retries) and
+     * marks [domain] [unreadable], so [save] never overwrites the entry it could not read. Caller holds [lock].
+     */
+    private fun load(domain: String): MutableList<StoredCookie> {
+        byDomain[domain]?.let { return it }
+        val read = runCatching { persistence.read(keyOf(domain)) }
+        if (read.isFailure) {
+            unreadable += domain
+            // Not cached: a later read may succeed. Cookies set meanwhile are kept in a memory-only list.
+            return pendingUnreadable.getOrPut(domain) { mutableListOf() }
+        }
+        val raw = read.getOrNull()
+        val loaded = raw?.let { runCatching { json.decodeFromString(listSerializer, it) }.getOrNull() }
             ?.filter { it.domain == domain && it.expiresAt != null }
-            ?.toMutableList()
-            ?: mutableListOf()
+            .orEmpty()
+        // Cookies set while the entry was unreadable win over the disk copy (same slot).
+        val pending = pendingUnreadable.remove(domain).orEmpty()
+        val list = (loaded.filterNot { d -> pending.any { it.sameSlot(d) } } + pending).toMutableList()
+        byDomain[domain] = list
+        return list
     }
 
     private fun save(domain: String, list: List<StoredCookie>, now: Long) {
+        // Never overwrite (and so wipe) an entry this process could not read.
+        if (domain in unreadable) return
         val persistent = list.filter { it.expiresAt != null && !it.isExpired(now) }
         val key = keyOf(domain)
         val value = if (persistent.isEmpty()) null else json.encodeToString(listSerializer, persistent)
@@ -251,7 +290,11 @@ class X2fCookieJar(
         val httpsAnswer = url.protocol.isSecure()
         if (c.secure && !httpsAnswer) return null
         val attrDomain = c.domain?.trim()?.trimStart('.')?.lowercase()?.takeIf { it.isNotEmpty() }
-        if (attrDomain != null && host != attrDomain && !host.endsWith(".$attrDomain")) return null
+        if (attrDomain != null) {
+            if (host != attrDomain && !host.endsWith(".$attrDomain")) return null
+            // No public-suffix list: refuse a TLD-like Domain (`com`) and any Domain on an IP host.
+            if (!attrDomain.trimEnd('.').contains('.') || isIpLiteral(host)) return null
+        }
         val path = c.path?.takeIf { it.startsWith("/") } ?: defaultPath(url)
         if (c.name.startsWith("__Secure-") && !c.secure) return null
         if (c.name.startsWith("__Host-") && (!c.secure || attrDomain != null || path != "/")) return null
@@ -291,10 +334,13 @@ class X2fCookieJar(
         private fun candidateDomains(host: String): List<String> {
             if (host.isEmpty()) return emptyList()
             // An IP literal has no parent domains.
-            if (host.all { it.isDigit() || it == '.' } || host.contains(':')) return listOf(host)
+            if (isIpLiteral(host)) return listOf(host)
             val labels = host.split('.')
             return labels.indices.map { labels.drop(it).joinToString(".") }
         }
+
+        private fun isIpLiteral(host: String): Boolean =
+            host.all { it.isDigit() || it == '.' } || host.contains(':') || host.startsWith('[')
 
         /** RFC 6265 §5.1.4 default-path: the request path up to (not including) its last `/`. */
         private fun defaultPath(url: Url): String {

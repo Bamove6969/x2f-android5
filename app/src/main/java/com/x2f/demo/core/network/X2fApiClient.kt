@@ -43,8 +43,11 @@ data class ApiOffersEnvelope(
  */
 class X2fApiClient(
     private val baseUrlProvider: () -> String,
-    /** The `Cookie` header, read from the shared [X2fCookieJar] ([X2fCookieJar.cookieHeaderProvider]). */
-    private val sessionCookieProvider: () -> String?,
+    /**
+     * The `Cookie` header for the exact request URL, read from the shared [X2fCookieJar]
+     * ([X2fCookieJar.cookieHeaderFor]). The URL and the header come from one base-URL read per request.
+     */
+    private val sessionCookieProvider: (requestUrl: String) -> String?,
 ) {
     private val jsonConfig = Json {
         ignoreUnknownKeys = true
@@ -68,7 +71,7 @@ class X2fApiClient(
     suspend fun checkHealth(): Result<ApiHealthResponse> = runCatching {
         val url = "${normalizedBase()}/health"
         val response = client.get(url) {
-            sessionCookieProvider()?.let { header(HttpHeaders.Cookie, it) }
+            sessionCookieProvider(url)?.let { header(HttpHeaders.Cookie, it) }
         }
         if (!response.status.isSuccess()) {
             error("HTTP ${response.status.value} from $url")
@@ -80,7 +83,7 @@ class X2fApiClient(
     suspend fun fetchOffers(): Result<List<ApiOfferDto>> = runCatching {
         val url = "${normalizedBase()}/v1/offers"
         val response = client.get(url) {
-            sessionCookieProvider()?.let { header(HttpHeaders.Cookie, it) }
+            sessionCookieProvider(url)?.let { header(HttpHeaders.Cookie, it) }
         }
         if (!response.status.isSuccess()) {
             error("HTTP ${response.status.value} from $url")
