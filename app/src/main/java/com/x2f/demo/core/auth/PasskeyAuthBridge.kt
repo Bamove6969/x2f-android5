@@ -19,6 +19,12 @@ data class PasskeyChallengeRequest(
     val timeoutMs: Long = 60_000L,
     val userVerification: String = "preferred",
     val authenticatorPreference: AuthenticatorPreference = AuthenticatorPreference.DEVICE_OR_HARDWARE,
+    /** Registration only: the server's WebAuthn user handle (base64url), `options.user.id`. */
+    val userId: String? = null,
+    /** Registration only: `options.user.name` (the Trade Tag); defaults to the display name. */
+    val userName: String? = null,
+    /** Registration only: `options.rp.name`; defaults to [rpId]. */
+    val rpName: String? = null,
 )
 
 @Serializable
@@ -92,8 +98,63 @@ object PasskeyOriginHelper {
 }
 
 /**
+ * The typed end of a passkey ceremony. Nothing here carries a secret in its `toString()`: a
+ * [Success]'s response JSON (a signed assertion or a new public key) is redacted there, so it never
+ * reaches a log by accident.
+ */
+sealed interface PasskeyOutcome {
+    /** The RegistrationResponseJSON / AuthenticationResponseJSON to send as the `finish` `response`. */
+    class Success(val responseJson: String) : PasskeyOutcome {
+        override fun toString(): String = "Success(<response redacted>)"
+        override fun equals(other: Any?): Boolean = other is Success && other.responseJson == responseJson
+        override fun hashCode(): Int = responseJson.hashCode()
+    }
+
+    /** The person dismissed the sheet. Not an error: show nothing, let them try again. */
+    data object Cancelled : PasskeyOutcome
+
+    /** No passkey on this device (or in its providers) matches the request. */
+    data object NoCredential : PasskeyOutcome
+
+    /** The ceremony was interrupted (another request, the app went away); retrying may work. */
+    data object Interrupted : PasskeyOutcome
+
+    /**
+     * No provider can do this here: no Play services / credential provider, provider misconfigured,
+     * no create option, or an Android version without support.
+     */
+    data class Unavailable(val reason: String) : PasskeyOutcome
+
+    /**
+     * A WebAuthn DOM error from the platform (`androidx.credentials.TYPE_*_ERROR`). Common ones:
+     * `InvalidStateError` (this authenticator already holds a credential in `excludeCredentials`),
+     * `NotAllowedError` (often the RP ID / Digital Asset Links check failing), `SecurityError`.
+     */
+    data class DomError(val name: String) : PasskeyOutcome {
+        val alreadyRegistered: Boolean get() = name == "InvalidStateError"
+    }
+
+    /** The server's options were not valid WebAuthn JSON; nothing was shown to the person. */
+    data object InvalidOptions : PasskeyOutcome
+
+    /** The provider answered, but not to these options (see [PasskeyJson.ResponseProblem]); not sent. */
+    data class InvalidResponse(val problem: String) : PasskeyOutcome
+
+    /** Any other failure, by its Credential Manager error type only (never its message). */
+    data class Failed(val type: String) : PasskeyOutcome
+}
+
+/** A legacy-API ceremony that did not end in [PasskeyOutcome.Success]. */
+class PasskeyCeremonyException(val outcome: PasskeyOutcome) : Exception("Passkey ceremony ended: $outcome")
+
+/**
  * Abstraction over Android passkey ceremonies so Demo Mode works offline while production builds
- * can plug directly into `androidx.credentials.CredentialManager`.
+ * plug into `androidx.credentials.CredentialManager` ([AndroidCredentialPasskeyAuthenticator]).
+ *
+ * The X2F server hands out complete options JSON on every WebAuthn `start` and verifies the response
+ * JSON on `finish`, so [getAssertion] / [createCredential] are the paths to use against it: the
+ * options pass through unchanged. [authenticate] / [register] are the older structured form; they
+ * throw [PasskeyCeremonyException] on anything but success.
  */
 interface PasskeyAuthenticator {
     suspend fun authenticate(
@@ -106,6 +167,12 @@ interface PasskeyAuthenticator {
         userDisplayName: String,
         origin: String,
     ): PasskeyRegistrationPayload
+
+    /** PublicKeyCredentialRequestOptionsJSON (from `/v1/{login,confirm}/webauthn/start`) → AuthenticationResponseJSON. */
+    suspend fun getAssertion(requestOptionsJson: String): PasskeyOutcome
+
+    /** PublicKeyCredentialCreationOptionsJSON (from `/v1/{register,account}/webauthn/start`) → RegistrationResponseJSON. */
+    suspend fun createCredential(creationOptionsJson: String): PasskeyOutcome
 }
 
 /**
@@ -115,7 +182,28 @@ interface PasskeyAuthenticator {
 class OfflineDemoPasskeyAuthenticator(
     private val defaultCredentialId: String = "demo-passkey-cred-01",
     private val defaultUserHandle: String = "demo-user-handle",
+    /** The origin Demo Mode writes into clientDataJSON for the JSON ceremonies. */
+    private val demoOrigin: String = "android:apk-key-hash:demo",
 ) : PasskeyAuthenticator {
+
+    override suspend fun getAssertion(requestOptionsJson: String): PasskeyOutcome {
+        val o = PasskeyJson.requestOptions(requestOptionsJson) ?: return PasskeyOutcome.InvalidOptions
+        val payload = authenticate(
+            PasskeyChallengeRequest(challenge = o.challenge, rpId = o.rpId ?: "demo.x2f", allowCredentialIds = o.allowCredentialIds),
+            demoOrigin,
+        )
+        return PasskeyOutcome.Success(PasskeyJson.assertionResponseJson(payload))
+    }
+
+    override suspend fun createCredential(creationOptionsJson: String): PasskeyOutcome {
+        val o = PasskeyJson.creationOptions(creationOptionsJson) ?: return PasskeyOutcome.InvalidOptions
+        val payload = register(
+            PasskeyChallengeRequest(challenge = o.challenge, rpId = o.rpId ?: "demo.x2f"),
+            userDisplayName = "Demo trader",
+            origin = demoOrigin,
+        )
+        return PasskeyOutcome.Success(PasskeyJson.registrationResponseJson(payload))
+    }
 
     override suspend fun authenticate(
         request: PasskeyChallengeRequest,

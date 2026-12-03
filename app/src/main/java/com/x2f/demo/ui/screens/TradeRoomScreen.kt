@@ -20,8 +20,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -43,6 +46,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.x2f.demo.core.security.detectSensitiveText
 import com.x2f.demo.model.DemoChatMessage
 import com.x2f.demo.model.DemoFixtures
 import com.x2f.demo.model.DemoTrade
@@ -66,6 +70,7 @@ fun TradeRoomScreen(
     var holdProgress by remember { mutableFloatStateOf(0f) }
     val messages = remember { mutableStateListOf(*DemoFixtures.chatMessages.toTypedArray()) }
     var draftMessage by remember { mutableStateOf("") }
+    val sensitiveFindings = remember(draftMessage) { detectSensitiveText(draftMessage) }
 
     LaunchedEffect(holding, trade.stage) {
         if (holding && trade.stage != EscrowStage.RELEASED) {
@@ -393,6 +398,35 @@ fun TradeRoomScreen(
                     }
                 }
 
+                if (sensitiveFindings.isNotEmpty()) {
+                    val kindList = sensitiveFindings.joinToString(", ") { it.displayLabel() }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = x2f.caution.copy(alpha = 0.13f),
+                        border = BorderStroke(1.dp, x2f.caution.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = "Sensitive text warning",
+                                tint = x2f.caution,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Heads up: looks like you typed a $kindList — keep personal banking/contact details out of chat when possible.",
+                                color = x2f.caution,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -405,8 +439,8 @@ fun TradeRoomScreen(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = x2f.monero,
-                            unfocusedBorderColor = x2f.line.copy(alpha = 0.3f),
+                            focusedBorderColor = if (sensitiveFindings.isNotEmpty()) x2f.caution else x2f.monero,
+                            unfocusedBorderColor = if (sensitiveFindings.isNotEmpty()) x2f.caution.copy(alpha = 0.7f) else x2f.line.copy(alpha = 0.3f),
                             focusedTextColor = x2f.ink,
                             unfocusedTextColor = x2f.ink,
                         ),
