@@ -66,6 +66,7 @@ private const val ALL_METHODS = "All methods"
 fun BrowseScreen(
     onSelectOffer: (DemoOffer) -> Unit,
     modifier: Modifier = Modifier,
+    offers: List<DemoOffer> = DemoFixtures.offers,
 ) {
     val x2f = LocalX2fColors.current
     var side by remember { mutableStateOf(TradeSide.BUY) }
@@ -129,8 +130,8 @@ fun BrowseScreen(
             }
         }
     }
-    val filtered = remember(side, methodFilter) {
-        DemoFixtures.offers.filter { offer ->
+    val filtered = remember(offers, side, methodFilter) {
+        offers.filter { offer ->
             offer.side == side && (methodFilter == ALL_METHODS || offer.method == methodFilter)
         }
     }

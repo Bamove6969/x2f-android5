@@ -429,6 +429,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                         signals = foldSignals,
                         list = {
                             BrowseScreen(
+                                offers = appState.liveOffers,
                                 onSelectOffer = { offer ->
                                     selectedOffer = offer
                                     navigate(DemoRoute.OFFER_QUOTE)
