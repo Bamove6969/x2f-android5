@@ -56,6 +56,8 @@ import com.x2f.demo.model.DemoOffer
 import com.x2f.demo.model.DemoTrade
 import com.x2f.demo.model.EscrowStage
 import com.x2f.demo.model.TradeSide
+import com.x2f.demo.core.state.LIVE_TRADE_START_UNAVAILABLE_BODY
+import com.x2f.demo.core.state.LIVE_TRADE_START_UNAVAILABLE_TITLE
 import com.x2f.demo.ui.components.X2fAvatar
 import com.x2f.demo.ui.components.X2fBadgePill
 import com.x2f.demo.ui.components.X2fCard
@@ -76,7 +78,8 @@ import kotlin.math.roundToInt
 @Composable
 fun OfferQuoteScreen(
     offer: DemoOffer,
-    onStartTrade: (fiatCad: Double, xmr: Double) -> Unit,
+    /** Null: trade start is unavailable (live API mode); a notice replaces the button. */
+    onStartTrade: ((fiatCad: Double, xmr: Double) -> Unit)?,
     onOpenProfile: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -311,11 +314,19 @@ fun OfferQuoteScreen(
             }
         }
 
-        X2fPrimaryButton(
-            text = "Start 2-of-3 Escrow Trade",
-            enabled = isInRange && xmrAmount > 0.0,
-            onClick = { onStartTrade(fiatCad, xmrAmount) },
-        )
+        if (onStartTrade != null) {
+            X2fPrimaryButton(
+                text = "Start 2-of-3 Escrow Trade",
+                enabled = isInRange && xmrAmount > 0.0,
+                onClick = { onStartTrade(fiatCad, xmrAmount) },
+            )
+        } else {
+            X2fNoticeBanner(
+                title = LIVE_TRADE_START_UNAVAILABLE_TITLE,
+                body = LIVE_TRADE_START_UNAVAILABLE_BODY,
+                accent = x2f.caution,
+            )
+        }
 
         Spacer(Modifier.height(8.dp))
     }
