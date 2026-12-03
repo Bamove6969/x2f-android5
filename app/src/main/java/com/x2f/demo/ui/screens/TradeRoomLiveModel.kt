@@ -291,7 +291,6 @@ private fun errorTextOf(code: String): String = when (code) {
     "busy" -> "Another action is still running."
     "payout-not-saved" -> "Not saved on this device. Try again."
     "payout-changed" -> "The payout address changed since it was shown. Check it again."
-    "payout-pin-mismatch" -> "This trade is pinned to a different payout address on this device. Don't send any money; open a dispute if you already paid."
     else -> code
 }
 

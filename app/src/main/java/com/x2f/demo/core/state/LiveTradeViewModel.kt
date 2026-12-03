@@ -159,7 +159,7 @@ data class LocalEscrowFacts(
     val escrowAddress: String,
     /** The buyer's payout or the seller's refund address, as held in KeystoreVault. */
     val ownPayoutAddress: String,
-    /** Whether [ownPayoutAddress] is cryptographically pinned on this device for this trade. */
+    /** Whether [ownPayoutAddress] is cryptographically pinned on this device (pins are per address, PayoutPinStore). */
     val payoutPinned: Boolean,
     /** The winner of the first verified ruling this device recorded for the trade, if any. */
     val firstRecordedWinner: String? = null,
@@ -488,7 +488,8 @@ class LiveTradeViewModel(
 
     /**
      * This device's facts for the trade. With a [payoutPins] store, the buyer's `payoutPinned` is
-     * whether the store holds exactly [LocalEscrowFacts.ownPayoutAddress] for this trade (fail closed).
+     * whether the store holds [LocalEscrowFacts.ownPayoutAddress] (pins are per address, as on the web:
+     * one confirmed on another trade counts here too). A failed read is not pinned (fail closed).
      */
     private suspend fun localFacts(role: String): LocalEscrowFacts? {
         val facts = try {
@@ -500,7 +501,7 @@ class LiveTradeViewModel(
         } ?: return null
         val pins = payoutPins ?: return facts
         if (role != ROLE_BUYER) return facts
-        return facts.copy(payoutPinned = pins.isPinned(code, facts.ownPayoutAddress))
+        return facts.copy(payoutPinned = pins.isPinned(facts.ownPayoutAddress))
     }
 
     /** Web runtime.ts `payoutUnconfirmed`, with [shouldPromptPayoutConfirmation] for the ruling case. */
@@ -690,12 +691,11 @@ class LiveTradeViewModel(
 
     /**
      * The buyer confirmed on this device that the prompted payout address is their own wallet (web
-     * runtime.ts `confirm-payout`): pins exactly the address the prompt showed for this trade, reads
-     * it back, and re-runs the escrow view (prompt, "I've paid" block, release gate). Nothing is sent
-     * to the API. Idempotent: the address already pinned for this trade is Done with nothing written.
+     * runtime.ts `confirm-payout`): pins exactly the address the prompt showed, reads it back, and
+     * re-runs the escrow view (prompt, "I've paid" block, release gate). Nothing is sent to the API.
+     * Idempotent: an address already pinned (here or on another trade) is Done with nothing written.
      * Refused when there is no prompt (so never under a verified seller ruling that does not pay the
-     * buyer), when the device's address changed since the prompt, or when the trade is pinned to
-     * another address (never replaced).
+     * buyer) or when the device's address changed since the prompt.
      */
     suspend fun confirmPayout(): LiveActionResult = action(LiveTradeAction.CONFIRM_PAYOUT) {
         val pins = payoutPins ?: return@action LiveActionResult.Refused("no-pin-store")
@@ -714,17 +714,13 @@ class LiveTradeViewModel(
             return@action LiveActionResult.Refused("payout-changed")
         }
         try {
-            pins.pin(code, address)
-        } catch (e: PayoutPinException) {
-            return@action if (e.code == PayoutPinException.PIN_MISMATCH) {
-                LiveActionResult.Refused("payout-pin-mismatch")
-            } else {
-                _state.update { it.copy(lastError = "payout-not-saved") }
-                LiveActionResult.Failed("payout-not-saved")
-            }
+            pins.pin(address)
+        } catch (_: PayoutPinException) {
+            _state.update { it.copy(lastError = "payout-not-saved") }
+            return@action LiveActionResult.Failed("payout-not-saved")
         }
         // Read back: confirmed only once the pin is stored (web: checkPin(true), then `payoutPinned`).
-        if (!pins.isPinned(code, address)) {
+        if (!pins.isPinned(address)) {
             _state.update { it.copy(lastError = "payout-not-saved") }
             return@action LiveActionResult.Failed("payout-not-saved")
         }

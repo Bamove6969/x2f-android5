@@ -622,7 +622,7 @@ class LiveTradeViewModelTest {
 
         assertEquals(LiveActionResult.Done, runBlocking { vm.confirmPayout() })
 
-        assertTrue(runBlocking { pins.isPinned(CODE, BUYER_PAYOUT) })
+        assertTrue(runBlocking { pins.isPinned(BUYER_PAYOUT) })
         assertFalse(vm.state.value.promptPayoutConfirmation)
         assertNull(vm.state.value.payoutToConfirmGlance)
         assertNull(vm.state.value.markPaidBlock)
@@ -642,24 +642,37 @@ class LiveTradeViewModelTest {
     }
 
     @Test
-    fun confirmPayoutRefusesWhenTheTradeIsPinnedToAnotherAddress() {
-        runBlocking { pins.pin(CODE, OTHER) }
+    fun anAddressConfirmedOnOneTradeCountsOnAnotherThatPaysIt() {
+        // Confirmed in another trade's room (or typed on this device): pins are per address, as on the web.
+        runBlocking { pins.pin(BUYER_PAYOUT) }
+        val vm = vm(FakeEscrow(buyerFacts(pinned = false), releaseSet()), pins = pins)
+        loaded(vm)
+        assertFalse(vm.state.value.promptPayoutConfirmation)
+        assertNull(vm.state.value.markPaidBlock)
+        assertEquals(LiveActionResult.Done, runBlocking { vm.confirmPayout() })
+        assertEquals(1, pinVault.writes)
+    }
+
+    @Test
+    fun aDifferentPinnedAddressDoesNotCount() {
+        runBlocking { pins.pin(OTHER) }
+        tradeJson = tradeView(role = "buyer", state = "settling", settling = "release")
         val vm = vm(FakeEscrow(buyerFacts(pinned = true), releaseSet()), pins = pins)
         loaded(vm)
-        // Pinned, but not to this device's payout address: not pinned (fail closed), still prompted.
+        // Another address is pinned, not this trade's: not pinned (fail closed), still prompted, nothing signed.
         assertTrue(vm.state.value.promptPayoutConfirmation)
-        assertEquals("payout-not-confirmed", vm.state.value.markPaidBlock)
-        assertEquals(LiveActionResult.Refused("payout-pin-mismatch"), runBlocking { vm.confirmPayout() })
-        assertEquals(1, pinVault.writes)
-        assertTrue(runBlocking { pins.isPinned(CODE, OTHER) })
-        assertFalse(runBlocking { pins.isPinned(CODE, BUYER_PAYOUT) })
+        assertEquals(LiveActionResult.Refused("payout-not-confirmed"), runBlocking { vm.release() })
+        assertTrue(wallet.cosignCalls.isEmpty())
+        assertEquals(LiveActionResult.Done, runBlocking { vm.confirmPayout() })
+        assertTrue(runBlocking { pins.isPinned(BUYER_PAYOUT) })
+        assertTrue(runBlocking { pins.isPinned(OTHER) })
     }
 
     @Test
     fun aPinThatIsNotTheSignedPayoutNeverSignsARelease() {
         tradeJson = tradeView(role = "buyer", state = "settling", settling = "release")
         // The device's own address is pinned, but the payout set (from the signed terms) pays another one.
-        runBlocking { pins.pin(CODE, OTHER) }
+        runBlocking { pins.pin(OTHER) }
         val facts = LocalEscrowFacts(ESCROW, OTHER, payoutPinned = true, deviceFiatCents = "25000", settlement = settlementFacts())
         val vm = vm(FakeEscrow(facts, releaseSet()), pins = pins)
         loaded(vm)

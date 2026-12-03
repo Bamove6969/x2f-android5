@@ -4,16 +4,18 @@ import com.x2f.demo.core.security.PayoutPin
 import com.x2f.demo.core.security.PayoutPinException
 import com.x2f.demo.core.security.PayoutPinStore
 import com.x2f.demo.core.security.PayoutPinVault
+import com.x2f.demo.core.security.pinTypedPayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** PayoutPinStore (port of web apps/web/src/escrow/payoutPins.ts, keyed per trade) over a fake vault. */
+/** PayoutPinStore (1:1 port of web apps/web/src/escrow/payoutPins.ts, keyed by address) over a fake vault. */
 class PayoutPinStoreTest {
 
     /** In-memory stand-in for KeystoreVault (which encrypts at rest; that is not this store's job). */
@@ -49,75 +51,87 @@ class PayoutPinStoreTest {
     }
 
     @Test
-    fun pinsOnlyThatAddressForThatTrade() = runBlocking {
-        store.pin(CODE, ADDR)
-        assertTrue(store.isPinned(CODE, ADDR))
-        assertFalse(store.isPinned(CODE, OTHER))
-        assertFalse(store.isPinned(OTHER_CODE, ADDR))
-        // The trade code is normalized as everywhere else (case, dashes, look-alikes).
-        assertTrue(store.isPinned("abcd efgh jkmn pqrs", ADDR))
-        assertEquals(setOf(PayoutPinStore.keyOf(CODE)), vault.entries.keys)
-        assertEquals(PayoutPin(CODE, ADDR, 1_000L), store.pinFor(CODE))
+    fun pinsOnlyThatAddress() = runBlocking {
+        store.pin(ADDR, "Cake")
+        assertTrue(store.isPinned(ADDR))
+        assertFalse(store.isPinned(OTHER))
+        assertEquals(PayoutPin(ADDR, "Cake", 1_000L), store.pinOf(ADDR))
+        assertNull(store.pinOf(OTHER))
+        // Two addresses pin independently.
+        store.pin(OTHER)
+        assertTrue(store.isPinned(OTHER))
+        assertTrue(store.isPinned(ADDR))
     }
 
     @Test
-    fun pinIsIdempotentAndKeepsTheFirstRecord() = runBlocking {
-        store.pin(CODE, ADDR)
+    fun vaultKeyIsAHashAndNeverTheAddress() = runBlocking {
+        store.pin(ADDR)
+        val key = vault.entries.keys.single()
+        assertEquals(PayoutPinStore.keyOf(ADDR), key)
+        assertTrue(key.startsWith(PayoutPinStore.KEY_PREFIX))
+        assertFalse(ADDR in key)
+        assertNotEquals(PayoutPinStore.keyOf(ADDR), PayoutPinStore.keyOf(OTHER))
+    }
+
+    @Test
+    fun secondPinKeepsTheFirstRecord() = runBlocking {
+        store.pin(ADDR, "first")
         clock = 9_999L
-        store.pin(CODE, ADDR)
+        store.pin(ADDR, "second")
         assertEquals(1, vault.writes)
-        assertEquals(1_000L, store.pinFor(CODE)!!.pinnedAt)
-    }
-
-    @Test
-    fun anotherAddressForAPinnedTradeIsRefusedAndNeverReplaces() {
-        runBlocking { store.pin(CODE, ADDR) }
-        expectPinError(PayoutPinException.PIN_MISMATCH) { store.pin(CODE, OTHER) }
-        runBlocking {
-            assertTrue(store.isPinned(CODE, ADDR))
-            assertFalse(store.isPinned(CODE, OTHER))
-        }
-        assertEquals(1, vault.writes)
+        assertEquals(PayoutPin(ADDR, "first", 1_000L), store.pinOf(ADDR))
     }
 
     @Test
     fun unpinnableAddressesAreRefused() {
         for (bad in listOf("", " $ADDR", "$ADDR\n", "8" + "x".repeat(256))) {
-            expectPinError(PayoutPinException.BAD_ADDRESS) { store.pin(CODE, bad) }
-            runBlocking { assertFalse(store.isPinned(CODE, bad)) }
+            expectPinError(PayoutPinException.BAD_ADDRESS) { store.pin(bad) }
+            runBlocking { assertFalse(store.isPinned(bad)) }
         }
-        expectPinError(PayoutPinException.BAD_TRADE) { store.pin("not a code!", ADDR) }
         assertEquals(0, vault.writes)
     }
 
     @Test
-    fun recordCopiedUnderAnotherTradeOrCorruptIsNoPin() = runBlocking {
-        store.pin(CODE, ADDR)
-        vault.entries[PayoutPinStore.keyOf(OTHER_CODE)] = vault.entries.values.single()
-        assertFalse(store.isPinned(OTHER_CODE, ADDR))
-        vault.entries[PayoutPinStore.keyOf(OTHER_CODE)] = "{not json"
-        assertFalse(store.isPinned(OTHER_CODE, ADDR))
-        assertNull(store.pinFor(OTHER_CODE))
+    fun recordCopiedUnderAnotherAddressOrCorruptIsNoPin() = runBlocking {
+        store.pin(ADDR)
+        // The web binds the address in as AES-GCM additional data; here the record must name the address asked about.
+        vault.entries[PayoutPinStore.keyOf(OTHER)] = vault.entries.getValue(PayoutPinStore.keyOf(ADDR))
+        assertFalse(store.isPinned(OTHER))
+        vault.entries[PayoutPinStore.keyOf(OTHER)] = "{not json"
+        assertFalse(store.isPinned(OTHER))
+        // A record that is no pin is replaced by a real one.
+        store.pin(OTHER)
+        assertTrue(store.isPinned(OTHER))
     }
 
     @Test
-    fun vaultFailureFailsClosedAndNeverOverwrites() {
-        runBlocking { store.pin(CODE, ADDR) }
+    fun readFailureIsNotPinnedAndNeverOverwrites() {
+        runBlocking { store.pin(ADDR) }
         vault.failReads = true
-        runBlocking { assertFalse(store.isPinned(CODE, ADDR)) }
-        expectPinError(PayoutPinException.UNAVAILABLE) { store.pin(CODE, OTHER) }
-        expectPinError(PayoutPinException.UNAVAILABLE) { store.pin(OTHER_CODE, ADDR) }
+        runBlocking { assertFalse(store.isPinned(ADDR)) }
+        expectPinError(PayoutPinException.UNAVAILABLE) { store.pin(ADDR) }
+        expectPinError(PayoutPinException.UNAVAILABLE) { store.pin(OTHER) }
         assertEquals(1, vault.writes)
         vault.failReads = false
         vault.failWrites = true
-        expectPinError(PayoutPinException.UNAVAILABLE) { store.pin(OTHER_CODE, ADDR) }
-        runBlocking { assertFalse(store.isPinned(OTHER_CODE, ADDR)) }
+        expectPinError(PayoutPinException.UNAVAILABLE) { store.pin(OTHER) }
+        runBlocking { assertFalse(store.isPinned(OTHER)) }
+    }
+
+    @Test
+    fun pinTypedPayoutTrimsAndNeverThrows() = runBlocking {
+        store.pinTypedPayout("  $ADDR\n", "typed")
+        assertTrue(store.isPinned(ADDR))
+        vault.failWrites = true
+        store.pinTypedPayout(OTHER)
+        store.pinTypedPayout("")
+        assertFalse(store.isPinned(OTHER))
     }
 
     @Test
     fun toStringNeverShowsTheAddress() = runBlocking {
-        store.pin(CODE, ADDR)
-        val text = listOf(store.pinFor(CODE).toString(), store.toString(), PayoutPinException(PayoutPinException.PIN_MISMATCH).toString()).joinToString()
+        store.pin(ADDR)
+        val text = listOf(store.pinOf(ADDR).toString(), store.toString(), PayoutPinException(PayoutPinException.BAD_ADDRESS).toString()).joinToString()
         assertFalse(ADDR in text)
         assertFalse(ADDR.take(20) in text)
     }
@@ -130,8 +144,6 @@ class PayoutPinStoreTest {
     }
 
     private companion object {
-        const val CODE = "ABCD-EFGH-JKMN-PQRS"
-        const val OTHER_CODE = "WXYZ-WXYZ-WXYZ-WXYZ"
         val ADDR = "8" + "B".repeat(94)
         val OTHER = "8" + "E".repeat(94)
     }
