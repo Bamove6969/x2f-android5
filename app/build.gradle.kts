@@ -20,8 +20,8 @@ android {
         applicationId = "com.x2f.demo"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.4.0-alpha"
+        versionCode = 4
+        versionName = "0.5.0-alpha"
 
         if (nativeMoneroEnabled) {
             ndk {

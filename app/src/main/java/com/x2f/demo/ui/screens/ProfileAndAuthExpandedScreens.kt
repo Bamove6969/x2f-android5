@@ -2259,6 +2259,11 @@ fun SetupTermsScreen(
                 title = "Non-custodial 2-of-3 escrow",
                 body = "X2F never holds unilateral custody. Funds move only with 2-of-3 signatures after 10 Monero confirmations.",
             )
+            HorizontalDivider(color = x2f.line.copy(alpha = 0.2f), modifier = Modifier.padding(vertical = 8.dp))
+            RuleSummaryRow(
+                title = "Dispute & appeal records",
+                body = "Closed disputes and appeals may be sanitized with our internal privacy tool to remove private and confidential information and may then be used for moderator training, and are permanently deleted at or before 90 days after the dispute or appeal closes.",
+            )
         }
 
         X2fCard(borderColor = if (allAccepted) x2f.good.copy(alpha = 0.5f) else null) {
