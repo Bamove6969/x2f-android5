@@ -9,6 +9,8 @@ import com.x2f.demo.core.crypto.JcaEd25519RulingVerifier
 import com.x2f.demo.core.escrow.EscrowWalletEngine
 import com.x2f.demo.core.escrow.LocalEscrowStore
 import com.x2f.demo.core.escrow.LocalEscrowVault
+import com.x2f.demo.core.escrow.SignalsVault
+import com.x2f.demo.core.escrow.asSignalsVault
 import com.x2f.demo.core.escrow.NativeWalletPasswords
 import com.x2f.demo.core.escrow.WalletEngineMode
 import com.x2f.demo.core.escrow.asLocalEscrowVault
@@ -55,12 +57,16 @@ import kotlinx.coroutines.cancel
  */
 
 /** The pinned moderation key and X2F's wallets (build config). */
-data class LiveTradeConfig(val modSigningPublicHex: String, val feeWallets: FeeWallets) {
+data class LiveTradeConfig(val modSigningPublicHex: String, val feeWallets: FeeWallets, val relayUrl: String = "") {
     /** All three are set, and the key is 64 lower-case hex. Otherwise rulings and payouts fail closed in the room. */
     val complete: Boolean
         get() = MOD_KEY.matches(modSigningPublicHex) && feeWallets.feeWallet.isNotBlank() && feeWallets.payrollWallet.isNotBlank()
 
-    override fun toString(): String = "LiveTradeConfig(complete=$complete)"
+    /** [complete] and a relay URL is set: the device can run the escrow party (web VITE_RELAY_URL). */
+    val escrowRunnable: Boolean
+        get() = complete && relayUrl.startsWith("wss://")
+
+    override fun toString(): String = "LiveTradeConfig(complete=$complete, escrowRunnable=$escrowRunnable)"
 
     companion object {
         private val MOD_KEY = Regex("^[0-9a-f]{64}$")
@@ -69,6 +75,7 @@ data class LiveTradeConfig(val modSigningPublicHex: String, val feeWallets: FeeW
         fun fromBuildConfig(): LiveTradeConfig = LiveTradeConfig(
             modSigningPublicHex = BuildConfig.X2F_MOD_SIGNING_PUBLIC.trim(),
             feeWallets = FeeWallets(BuildConfig.X2F_FEE_WALLET.trim(), BuildConfig.X2F_PAYROLL_WALLET.trim()),
+            relayUrl = BuildConfig.X2F_RELAY_URL.trim(),
         )
     }
 }
@@ -136,7 +143,12 @@ class LiveTradeGraph(
     private val startStream: () -> Unit = {},
     private val newRoomScope: (() -> CoroutineScope)? = null,
     private val onClose: () -> Unit = {},
+    /** The process's escrow runs (null: this build or graph runs no escrow party; rooms then show none). */
+    val escrowRuns: LiveEscrowRuntime? = null,
 ) {
+    /** The live trade start's hand-off to the escrow runtime, or null when no party can run here. */
+    val tradeStarter: TradeEscrowStarter? get() = escrowRuns?.starter()
+
     /** One wallet engine for the process (native calls are serialised on one lane anyway). */
     val wallet: EscrowWalletEngine by lazy(walletFactory)
 
@@ -163,6 +175,7 @@ class LiveTradeGraph(
     /** Stops the running room, if any (leaving live mode, or before another one starts). */
     @Synchronized
     fun releaseRoom() {
+        current?.vm?.closeEscrow() // the room's escrow party stops (channel.stop()) with the room
         current?.scope?.cancel()
         current = null
     }
@@ -191,6 +204,7 @@ class LiveTradeGraph(
             rulingVerifier = rulingVerifier,
             payoutPins = payoutPins,
             scope = scope,
+            escrowRuns = escrowRuns,
         )
     }
 
@@ -242,6 +256,7 @@ class LiveTradeGraph(
                 )
             },
             chatVault = vault.asLiveChatVault(),
+            partyVault = vault.asSignalsVault(),
         )
 
         /**
@@ -264,19 +279,43 @@ class LiveTradeGraph(
             chatVault: LiveChatVault? = null,
             chatClock: () -> Long = System::currentTimeMillis,
             chatSeed: () -> ByteArray = { ChatSodium.randomBytes(32) },
+            partyVault: SignalsVault? = null,
+            transports: EscrowTransportFactory? = null,
         ): LiveTradeGraph {
+            val wallet = lazy(walletFactory)
+            val localStore = LocalEscrowStore(escrowVault) // one store (one lock) for the room and the runtime
+            val pins = PayoutPinStore(pinVault)
+            // The escrow party runs only with a complete build config, a relay and a durable vault (fail closed).
+            val runtime = if (partyVault != null && config.complete && (transports != null || config.escrowRunnable)) {
+                LiveEscrowRuntime(
+                    EscrowRuntimeDeps(
+                        api = api.asEscrowRuntimeApi(),
+                        vault = partyVault,
+                        localStore = localStore,
+                        pins = pins,
+                        engine = { wallet.value },
+                        transports = transports ?: EscrowTransportFactory.relay(config.relayUrl),
+                        modSigningPublicHex = config.modSigningPublicHex,
+                        feeWallets = config.feeWallets,
+                    ),
+                    scope,
+                )
+            } else {
+                null
+            }
             val streamClient = if (connector == null) X2fEventStream.createHttpClient() else null
             val stream = X2fEventStream(connector ?: KtorSseConnector(streamClient!!, baseUrlProvider, cookies::cookieHeaderFor))
             return LiveTradeGraph(
                 api = api,
                 events = stream.asLiveTradeEventSource(),
-                escrow = DeviceLiveTradeEscrowSource(LocalEscrowStore(escrowVault)),
+                escrow = DeviceLiveTradeEscrowSource(localStore),
                 chatCodec = LiveTradeChatCodec.over(api.chat, chatVault, config.modSigningPublicHex, chatClock, chatSeed),
                 config = config,
-                payoutPins = PayoutPinStore(pinVault),
-                walletFactory = walletFactory,
+                payoutPins = pins,
+                walletFactory = { wallet.value },
                 startStream = { stream.start(scope) },
                 newRoomScope = { CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job])) },
+                escrowRuns = runtime,
                 onClose = {
                     stream.stop()
                     streamClient?.close()

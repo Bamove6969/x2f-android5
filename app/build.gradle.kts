@@ -35,6 +35,8 @@ android {
         buildConfigField("String", "X2F_MOD_SIGNING_PUBLIC", x2fBuildString("x2f.modSigningPublic", Regex("^[0-9a-f]{64}$")))
         buildConfigField("String", "X2F_FEE_WALLET", x2fBuildString("x2f.feeWallet"))
         buildConfigField("String", "X2F_PAYROLL_WALLET", x2fBuildString("x2f.payrollWallet"))
+        // The escrow relay (web VITE_RELAY_URL): wss:// only. Empty: no live escrow party runs (fail closed).
+        buildConfigField("String", "X2F_RELAY_URL", x2fBuildString("x2f.relayUrl", Regex("^(wss://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?)?$")))
 
         if (nativeMoneroEnabled) {
             ndk {
