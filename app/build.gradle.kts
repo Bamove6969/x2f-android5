@@ -103,6 +103,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
+    // Trade chat envelope v2 (core/crypto/ChatSodium.kt): Ed25519, X25519, BLAKE2b, ChaCha20/XSalsa20,
+    // Poly1305 from Bouncy Castle's lightweight API only (no JCA provider is registered). Pure Java, so
+    // the same code runs on the device and in plain JVM unit tests. 1.79: Ed25519 verify fix CVE-2024-30172.
+    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
+
     // Ktor HTTP Client (OkHttp engine) for @x2f/api
     val ktorVersion = "2.3.12"
     implementation("io.ktor:ktor-client-core:$ktorVersion")
