@@ -180,6 +180,8 @@ class DeviceSessionProofSignerTest {
             hex("3007020200010201" + "01"),                                   // non-minimal r
             hex("302702220001" + "00".repeat(32) + "020101"),                  // oversize
             hex("3081"),                                                      // long form
+            // Extra byte inside the SEQUENCE, its length covering it: only the trailing-byte check refuses it.
+            hex("3045" + "0220" + "11".repeat(32) + "0220" + "22".repeat(32) + "00"),
         )
         for (b in bad) {
             try {
@@ -300,6 +302,40 @@ class DeviceSessionProofSignerTest {
         val badShape = api(HttpStatusCode.OK to """{"challenge":"short","session":"${str(v, "session")}"}""")
         assertEquals(SessionProofResult.Failed(null), badShape.sessionProof.renew { _, _, _ -> signed = true; "x" })
         assertFalse(signed)
+    }
+
+    @Test
+    fun renewedToStringRedactsCookie() {
+        val token = "S3cr3tT0ken".padEnd(43, 'x')
+        val r = SessionProofResult.Renewed("2026-12-03T00:10:00.000Z", "__Host-x2f_bound=$token")
+        assertFalse(r.toString().contains(token))
+        assertTrue(r.toString().contains("<redacted>"))
+    }
+
+    @Test
+    fun renewKeepsCookieWhenBodyUndecodable() = runBlocking {
+        val signer = DeviceSessionProofSigner(SoftwareKeys(vectorKeyPair()))
+        val token = "C".repeat(43)
+        val ch = HttpStatusCode.OK to """{"challenge":"${str(v, "challenge")}","session":"${str(v, "session")}"}"""
+        val withCookie = api(ch, HttpStatusCode.OK to "not json", setCookie = "__Host-x2f_bound=$token; Path=/")
+        assertEquals(SessionProofResult.Renewed(null, "__Host-x2f_bound=$token"), withCookie.sessionProof.renew(signer::sign))
+        assertEquals(SessionProofResult.RetryLater, api(ch, HttpStatusCode.OK to "not json").sessionProof.renew(signer::sign))
+    }
+
+    @Test
+    fun renewMapsTransportFailuresButPropagatesCancellation() = runBlocking {
+        val signer = DeviceSessionProofSigner(SoftwareKeys(vectorKeyPair()))
+        fun failing(t: Throwable) = X2fApiEndpoints(
+            trader = X2fSite(baseUrlProvider = { "https://x2f.example" }),
+            engine = MockEngine { throw t },
+        )
+        assertEquals(SessionProofResult.RetryLater, failing(IllegalStateException("engine")).sessionProof.renew(signer::sign))
+        assertEquals(SessionProofResult.RetryLater, failing(java.io.IOException("net")).sessionProof.renew(signer::sign))
+        try {
+            failing(kotlinx.coroutines.CancellationException("stop")).sessionProof.renew(signer::sign)
+            fail("cancellation swallowed")
+        } catch (_: kotlinx.coroutines.CancellationException) {
+        }
     }
 
     @Test

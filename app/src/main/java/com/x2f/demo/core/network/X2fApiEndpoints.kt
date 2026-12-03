@@ -16,6 +16,8 @@ import io.ktor.http.Url
 import io.ktor.http.appendPathSegments
 import io.ktor.http.content.TextContent
 import io.ktor.http.isSuccess
+import com.x2f.demo.core.security.SessionProofCodec
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -1504,11 +1506,15 @@ data class SessionProofRenewedDto(val boundUntil: String)
 /** The outcome of one renewal, as the web client's `ProofResult` (apps/web/src/session/deviceKey.ts). */
 sealed interface SessionProofResult {
     /**
-     * A new bound cookie is set until [boundUntil]. [boundCookie] is the `__Host-x2f_bound=<token>`
-     * pair from `Set-Cookie` (null if the engine hid it): the caller adds it to the `Cookie` header it
-     * sends and keeps it only in KeystoreVault.
+     * A new bound cookie is set until [boundUntil] (null when the answer's body could not be read but
+     * the cookie was set). [boundCookie] is the `__Host-x2f_bound=<token>` pair from `Set-Cookie`
+     * (null if the engine hid it): the caller adds it to the `Cookie` header it sends and keeps it
+     * only in KeystoreVault. [toString] never prints it.
      */
-    data class Renewed(val boundUntil: String, val boundCookie: String?) : SessionProofResult
+    data class Renewed(val boundUntil: String?, val boundCookie: String?) : SessionProofResult {
+        override fun toString(): String =
+            "Renewed(boundUntil=$boundUntil, boundCookie=${if (boundCookie == null) "null" else "<redacted>"})"
+    }
 
     /** The session has no device key, or the server's flag is off (404 / 409 `not-bound`): nothing to renew. */
     data object NotBound : SessionProofResult
@@ -1535,63 +1541,71 @@ class SessionProofApi internal constructor(private val t: X2fTransport) {
     suspend fun challenge(): SessionProofChallengeDto =
         t.send(HttpMethod.Post, seg("v1", "account", "session", "proof", "challenge"), null, SessionProofChallengeDto.serializer())
 
-    /** Sends the proof; returns the answer and the new `__Host-x2f_bound=<token>` pair when present. */
-    suspend fun prove(challenge: String, signature: String): Pair<SessionProofRenewedDto, String?> {
+    /**
+     * Sends the proof. A 2xx answer is [SessionProofResult.Renewed] with the new bound cookie; when
+     * its body cannot be decoded the cookie the server already set is still returned (boundUntil
+     * null), and with neither body nor cookie the answer is [SessionProofResult.RetryLater].
+     * Non-2xx answers throw [X2fApiException].
+     */
+    suspend fun prove(challenge: String, signature: String): SessionProofResult {
         val answer = t.exchange(
             HttpMethod.Post,
             seg("v1", "account", "session", "proof"),
             body = t.encode(SessionProofRequest.serializer(), SessionProofRequest(challenge, signature)),
         )
-        return t.decode(SessionProofRenewedDto.serializer(), answer) to boundCookieOf(answer.setCookies)
+        val cookie = boundCookieOf(answer.setCookies)
+        val boundUntil = try {
+            t.decode(SessionProofRenewedDto.serializer(), answer).boundUntil
+        } catch (_: SerializationException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        return if (boundUntil == null && cookie == null) SessionProofResult.RetryLater else SessionProofResult.Renewed(boundUntil, cookie)
     }
 
     /**
      * One full renewal: challenge, [sign] (origin, session, challenge) → base64url P1363 signature,
      * proof. Only a well-formed challenge and session id are ever passed to [sign]. Never throws for
-     * HTTP or network failures; maps them like the web client.
+     * HTTP or transport failures (maps them like the web client); coroutine cancellation propagates.
      */
     suspend fun renew(sign: (origin: String, session: String, challenge: String) -> String): SessionProofResult {
         val c = try {
             challenge()
         } catch (e: X2fApiException) {
-            return when {
-                e.status == 429 || e.status >= 500 -> SessionProofResult.RetryLater
-                e.status == 404 || e.status == 409 -> SessionProofResult.NotBound
-                e.status == 401 && e.error == X2fApiError.NotAuthenticated -> SessionProofResult.Gone
-                else -> SessionProofResult.Failed(e.error.code)
-            }
-        } catch (_: SerializationException) {
-            return SessionProofResult.RetryLater
-        } catch (_: java.io.IOException) {
+            return mapError(e, notBoundOn409 = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Undecodable body, network, TLS, timeout, engine failure: nothing is known about the session.
             return SessionProofResult.RetryLater
         }
-        if (!CHALLENGE_SHAPE.matches(c.challenge) || !SESSION_ID_SHAPE.matches(c.session)) return SessionProofResult.Failed(null)
+        if (!SessionProofCodec.isChallenge(c.challenge) || !SessionProofCodec.isSessionId(c.session)) return SessionProofResult.Failed(null)
         val signature = try {
             sign(origin(), c.session, c.challenge)
         } catch (_: Exception) {
             return SessionProofResult.Failed(null)
         }
         return try {
-            val (dto, cookie) = prove(c.challenge, signature)
-            SessionProofResult.Renewed(dto.boundUntil, cookie)
+            prove(c.challenge, signature)
         } catch (e: X2fApiException) {
-            when {
-                e.status == 429 || e.status >= 500 -> SessionProofResult.RetryLater
-                e.status == 404 -> SessionProofResult.NotBound
-                e.status == 401 && e.error == X2fApiError.NotAuthenticated -> SessionProofResult.Gone
-                else -> SessionProofResult.Failed(e.error.code)
-            }
-        } catch (_: SerializationException) {
-            SessionProofResult.Failed(null)
-        } catch (_: java.io.IOException) {
+            mapError(e, notBoundOn409 = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
             SessionProofResult.RetryLater
         }
     }
 
+    private fun mapError(e: X2fApiException, notBoundOn409: Boolean): SessionProofResult = when {
+        e.status == 429 || e.status >= 500 -> SessionProofResult.RetryLater
+        e.status == 404 || (notBoundOn409 && e.status == 409) -> SessionProofResult.NotBound
+        e.status == 401 && e.error == X2fApiError.NotAuthenticated -> SessionProofResult.Gone
+        else -> SessionProofResult.Failed(e.error.code)
+    }
+
     companion object {
-        const val BOUND_COOKIE = "__Host-x2f_bound"
-        private val CHALLENGE_SHAPE = Regex("^[A-Za-z0-9_-]{75}$")
-        private val SESSION_ID_SHAPE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+        const val BOUND_COOKIE = SessionProofCodec.BOUND_COOKIE
         private val BOUND_TOKEN = Regex("^[A-Za-z0-9_-]{43}$")
 
         /** `__Host-x2f_bound=<token>` from `Set-Cookie` values, or null. */

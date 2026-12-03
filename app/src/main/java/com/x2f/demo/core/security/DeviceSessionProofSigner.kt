@@ -1,5 +1,7 @@
 package com.x2f.demo.core.security
 
+import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -229,6 +231,12 @@ class AndroidKeystoreDeviceKeyProvider(
     private val strongBoxSupported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P,
 ) : DeviceKeyProvider {
 
+    /**
+     * Asks for StrongBox only when the device declares [PackageManager.FEATURE_STRONGBOX_KEYSTORE]
+     * (API 28+); generation still falls back to the TEE if StrongBox refuses.
+     */
+    constructor(context: Context, alias: String = DEFAULT_ALIAS) : this(alias, hasStrongBox(context))
+
     @Synchronized
     override fun keyPair(): KeyPair {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -260,5 +268,9 @@ class AndroidKeystoreDeviceKeyProvider(
     companion object {
         const val DEFAULT_ALIAS = "x2f_device_session_p256"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+
+        fun hasStrongBox(context: Context): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
     }
 }
