@@ -1517,6 +1517,7 @@ class X2fApiEndpoints(
     val liens = LiensApi(traderTransport)
     val alerts = AlertsApi(traderTransport, seg("v1"))
     val offers = OffersApi(traderTransport)
+    val webauthn = WebAuthnApi(traderTransport)
     val staff = StaffApi(staffTransport)
 
     fun close() = client.close()
