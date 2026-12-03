@@ -6,3 +6,6 @@ local.properties
 *.iml
 *.apk
 .DS_Store
+
+# CMake / NDK intermediates (-Px2f.nativeMonero=true)
+.cxx/
