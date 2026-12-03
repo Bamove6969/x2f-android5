@@ -7,7 +7,7 @@ plugins {
 
 // Stage-2 native Monero (core/escrow/NativeMoneroWalletEngine.kt, app/src/main/cpp/).
 // Off by default: the default assembleDebug and CI never configure CMake and need no NDK.
-// Enable with -Px2f.nativeMonero=true (optionally -Px2f.ndkVersion=<version>).
+// Enable with -Px2f.nativeMonero=true (optionally -Px2f.ndkVersion=<version>, -Px2f.moneroDir=<monero build>).
 val nativeMoneroEnabled: Boolean =
     providers.gradleProperty("x2f.nativeMonero").orNull?.toBoolean() ?: false
 val nativeMoneroAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -43,6 +43,9 @@ android {
             externalNativeBuild {
                 cmake {
                     arguments += "-DANDROID_STL=c++_shared"
+                    // A monero v0.18.5.1 Android build to link wallet2 (app/src/main/cpp/README.md); without it
+                    // the library answers NOT_BUILT to every wallet call.
+                    providers.gradleProperty("x2f.moneroDir").orNull?.let { arguments += "-DX2F_MONERO_DIR=$it" }
                 }
             }
         }
@@ -119,4 +122,13 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("io.ktor:ktor-client-mock:$ktorVersion")
+}
+
+// Opt-in: run the JVM unit tests against a HOST build of libx2f_monero.so linked with wallet2
+// (app/src/main/cpp/README.md, "Host wallet2 test"). Wallet2JniSessionTest then runs; without it, it is skipped.
+providers.gradleProperty("x2f.nativeTestLibDir").orNull?.let { dir ->
+    tasks.withType<Test>().configureEach {
+        systemProperty("java.library.path", dir)
+        systemProperty("x2f.nativeTestLibDir", dir)
+    }
 }

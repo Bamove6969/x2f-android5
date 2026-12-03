@@ -17,6 +17,9 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -308,6 +311,22 @@ class EscrowParty internal constructor(
         } finally {
             // ready() settles asynchronously in the web (a promise): after the step's own events.
             readyEvent?.let { readyEvent = null; it() }
+            // A failed party never steps again: release its wallet now (the native one holds keys in memory).
+            if (failure != null) closeSessionAfterFailure()
+        }
+    }
+
+    /**
+     * A failed party never steps again, so its wallet session is closed at once (the native one holds its keys in
+     * memory), even if the step was cancelled meanwhile. A close that fails is ignored, as in [stop].
+     */
+    private suspend fun closeSessionAfterFailure() {
+        if (!this::session.isInitialized) return
+        withContext(NonCancellable) {
+            try {
+                withTimeoutOrNull(daemonTimeoutMs) { session.close() } // bounded, as in [stop]: a hung close never holds the mutex
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -389,7 +408,11 @@ class EscrowParty internal constructor(
         stopRequested = true
     }
 
-    /** stop(): no more steps; ready() and settle() reject with `stopped` if they had not settled. */
+    /**
+     * stop(): no more steps; ready() and settle() reject with `stopped` if they had not settled. Then, as party.ts
+     * stop()'s `session?.close().catch(() => undefined)`, the wallet session is closed (idempotent: a party that
+     * failed closed it already), bounded by daemonTimeoutMs.
+     */
     suspend fun stop() {
         if (stopped) return
         stopped = true

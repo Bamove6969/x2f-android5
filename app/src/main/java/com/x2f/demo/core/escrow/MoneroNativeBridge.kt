@@ -32,10 +32,23 @@ sealed interface NativeCallResult {
  *
  * | Call | OK fields |
  * |---|---|
- * | [prepareMultisig] | `localMultisigInfo`, `localPublicKeyHex` |
- * | [makeMultisig] | `escrowAddress`, `threshold`, `totalSigners` |
+ * | [prepareMultisig] | `localMultisigInfo` (wallet2 `get_multisig_first_kex_msg`, `MultisigxV2R1…`), `localPublicKeyHex` (its signer key) |
+ * | [makeMultisig] | `nextKexMessage` (contract v2: wallet2 `make_multisig` returns the next round's kex message, `MultisigxV2Rn…`, never an address for a 2-of-3) |
  * | [describeMultisigTxSet] | `txCount`, `fee`, `unlockTime`, `changeAmount`, `inputSum`, then `address`, `amount` per destination (amounts: decimal piconero) |
  * | [signMultisigTxHex] | `signedTxHex`, `txHash` |
+ * | [walletCreate], [walletOpen], [walletClose] | none |
+ * | [walletSave] | `keysHex` (wallet2 `keys_file_data`, encrypted with the wallet password), `cacheHex` (`cache_file_data`, encrypted with the wallet's cache key) |
+ * | [exchangeMultisigKeys] | `nextKexMessage` (may be the post-kex verification message once ready) |
+ * | [multisigInfo] | `isMultisig`, `ready` (`0`/`1`), `threshold`, `total` (wallet2 `multisig(&ready, &threshold, &total)`) |
+ * | [multisigAddress] | `address` (primary address; refused with `NOT_READY` unless multisig and ready) |
+ *
+ * Contract v2: the first argument of the multisig calls (`tradeCode` in the v1 names) is the id of a wallet
+ * opened with [walletCreate] or [walletOpen]; the native side holds that wallet and its password in memory until
+ * [walletClose]. Nothing is ever written to disk natively: [walletSave] returns wallet2's encrypted buffers and
+ * Kotlin keeps them only inside the party state (KeystoreVault). Error codes of the session calls are
+ * [NATIVE_ERR_BAD_MULTISIG], [NATIVE_ERR_NOT_READY], [NATIVE_ERR_BAD_SAVED_SESSION], [NATIVE_ERR_WALLET_NOT_OPEN],
+ * [NATIVE_ERR_BAD_ARGUMENT], [NATIVE_ERR_WALLET], or [NATIVE_ERR_NOT_BUILT] (see [NativeMultisigSession] for how
+ * each maps to an [EscrowEngineException] code).
  *
  * **Tx-set binding (plan doc 1.6, invariants I8 and I12).** [evaluateCosign] only checks the
  * payouts the caller *claims*; nothing in it ties `unsignedTxHex` to them. So signing takes a
@@ -69,7 +82,43 @@ interface MoneroNativeBridge {
         escrowAddress: String,
         txSet: CheckedTxSet,
     ): NativeCallResult
+
+    // ── contract v2: multisig session ([NativeMultisigSession]) ──────────────────────────────────
+    // The defaults refuse, so a bridge written against v1 (test fakes) can never fake a session.
+
+    /**
+     * A fresh random wallet (wallet2 `generate("", password)`: in memory, no file) held natively as [walletId].
+     * The caller wipes [password] after the call; the native side copies it into a wipeable buffer.
+     */
+    fun walletCreate(walletId: String, networkType: Int, password: ByteArray): NativeCallResult = v2Missing()
+
+    /** wallet2 `load("", password, keys, cache)` from [walletSave]'s buffers; `BAD_SAVED_SESSION` when they do not open. */
+    fun walletOpen(
+        walletId: String,
+        networkType: Int,
+        password: ByteArray,
+        keysData: ByteArray,
+        cacheData: ByteArray,
+    ): NativeCallResult = v2Missing()
+
+    /** wallet2 `get_keys_file_data(password, false)` and `get_cache_file_data()`, serialized, as lowercase hex. */
+    fun walletSave(walletId: String): NativeCallResult = v2Missing()
+
+    /** Drops the wallet and wipes its password. */
+    fun walletClose(walletId: String): NativeCallResult = v2Missing()
+
+    /** wallet2 `exchange_multisig_keys(password, peerKexMessages)`. */
+    fun exchangeMultisigKeys(walletId: String, peerKexMessages: List<String>): NativeCallResult = v2Missing()
+
+    /** wallet2 `multisig(&ready, &threshold, &total)`. */
+    fun multisigInfo(walletId: String): NativeCallResult = v2Missing()
+
+    /** The wallet's primary address, only for a finished multisig wallet. */
+    fun multisigAddress(walletId: String): NativeCallResult = v2Missing()
 }
+
+private fun v2Missing(): NativeCallResult =
+    NativeCallResult.Err(NATIVE_ERR_NOT_BUILT, "bridge implements JNI contract v1 only (no multisig session calls)")
 
 /** Network fee bound X2F applies to every escrow tx (`MAX_NETWORK_FEE`, 0.01 XMR). */
 const val MAX_NETWORK_FEE_ATOMIC = 10_000_000_000L
@@ -173,6 +222,35 @@ const val NATIVE_ERR_LINK = "LINK_ERROR"
 /** Error code for any other exception thrown across the JNI boundary. */
 const val NATIVE_ERR_EXCEPTION = "NATIVE_EXCEPTION"
 
+/** v2: a kex message that wallet2 refused, a signer taken twice, a wallet that is already (or not yet) multisig. */
+const val NATIVE_ERR_BAD_MULTISIG = "BAD_MULTISIG"
+
+/** v2: the address of a wallet that is not a finished multisig. */
+const val NATIVE_ERR_NOT_READY = "NOT_READY"
+
+/** v2: saved wallet buffers that wallet2 cannot open (corrupt, or the wrong password), or cannot save. */
+const val NATIVE_ERR_BAD_SAVED_SESSION = "BAD_SAVED_SESSION"
+
+/** v2: no wallet is open under that id. */
+const val NATIVE_ERR_WALLET_NOT_OPEN = "WALLET_NOT_OPEN"
+
+/** v2: an argument the native side refuses before touching wallet2 (empty id, unknown network, empty password). */
+const val NATIVE_ERR_BAD_ARGUMENT = "BAD_ARGUMENT"
+
+/** v2: any other wallet2 failure. */
+const val NATIVE_ERR_WALLET = "WALLET_ERROR"
+
+/**
+ * The load state for a library that reports [nativeVersion]: only [JniMoneroNativeBridge.CONTRACT_VERSION] loads.
+ * A library of another contract version is refused whole (never called), however compatible some symbols look.
+ */
+fun contractLoadState(nativeVersion: Int): NativeLoadState =
+    if (nativeVersion == JniMoneroNativeBridge.CONTRACT_VERSION) {
+        NativeLoadState.Loaded
+    } else {
+        NativeLoadState.Unavailable("contract-version-mismatch: native=$nativeVersion kotlin=${JniMoneroNativeBridge.CONTRACT_VERSION}")
+    }
+
 /**
  * Decodes the JNI wire format. Anything that is not a well-formed `OK` or `ERR` array is
  * an [NativeCallResult.Err] with [NATIVE_ERR_MALFORMED]; it is never treated as success.
@@ -212,8 +290,8 @@ fun decodeNativeResult(raw: Array<String?>?): NativeCallResult {
 object JniMoneroNativeBridge : MoneroNativeBridge {
     const val LIBRARY_NAME = "x2f_monero"
 
-    /** Must equal `X2F_MONERO_CONTRACT_VERSION` in `x2f_monero_jni.cpp`. */
-    const val CONTRACT_VERSION = 1
+    /** Must equal `X2F_MONERO_CONTRACT_VERSION` in `x2f_monero_jni.cpp`. v2 added the multisig session calls. */
+    const val CONTRACT_VERSION = 2
 
     private val state: NativeLoadState by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { load() }
 
@@ -249,14 +327,31 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
         )
     }
 
+    override fun walletCreate(walletId: String, networkType: Int, password: ByteArray): NativeCallResult =
+        call { nativeWalletCreate(walletId, networkType, password) }
+
+    override fun walletOpen(
+        walletId: String,
+        networkType: Int,
+        password: ByteArray,
+        keysData: ByteArray,
+        cacheData: ByteArray,
+    ): NativeCallResult = call { nativeWalletOpen(walletId, networkType, password, keysData, cacheData) }
+
+    override fun walletSave(walletId: String): NativeCallResult = call { nativeWalletSave(walletId) }
+
+    override fun walletClose(walletId: String): NativeCallResult = call { nativeWalletClose(walletId) }
+
+    override fun exchangeMultisigKeys(walletId: String, peerKexMessages: List<String>): NativeCallResult =
+        call { nativeExchangeMultisigKeys(walletId, peerKexMessages.toTypedArray()) }
+
+    override fun multisigInfo(walletId: String): NativeCallResult = call { nativeMultisigInfo(walletId) }
+
+    override fun multisigAddress(walletId: String): NativeCallResult = call { nativeMultisigAddress(walletId) }
+
     private fun load(): NativeLoadState = try {
         System.loadLibrary(LIBRARY_NAME)
-        val version = nativeContractVersion()
-        if (version == CONTRACT_VERSION) {
-            NativeLoadState.Loaded
-        } else {
-            NativeLoadState.Unavailable("contract-version-mismatch: native=$version kotlin=$CONTRACT_VERSION")
-        }
+        contractLoadState(nativeContractVersion())
     } catch (e: UnsatisfiedLinkError) {
         NativeLoadState.Unavailable("library-not-loaded: lib$LIBRARY_NAME.so (${e.message})")
     } catch (e: CancellationException) {
@@ -299,6 +394,33 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
         tradeCode: String,
         unsignedTxHex: String,
     ): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeWalletCreate(walletId: String, networkType: Int, password: ByteArray): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeWalletOpen(
+        walletId: String,
+        networkType: Int,
+        password: ByteArray,
+        keysData: ByteArray,
+        cacheData: ByteArray,
+    ): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeWalletSave(walletId: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeWalletClose(walletId: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeExchangeMultisigKeys(walletId: String, peerKexMessages: Array<String>): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeMultisigInfo(walletId: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeMultisigAddress(walletId: String): Array<String?>?
 
     @JvmStatic
     private external fun nativeSignMultisigTxHex(
