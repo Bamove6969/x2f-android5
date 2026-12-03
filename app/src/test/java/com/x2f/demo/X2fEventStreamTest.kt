@@ -537,6 +537,22 @@ class X2fEventStreamTest {
     }
 
     @Test
+    fun ktorConnectorReadsTheBaseUrlOncePerConnect() = runBlocking {
+        var seenUrl: String? = null
+        val engine = MockEngine { request ->
+            seenUrl = request.url.toString()
+            respond("", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+        }
+        val bases = ArrayDeque(listOf("https://a.example", "https://b.example"))
+        var cookieUrl: String? = null
+        val connector = KtorSseConnector(HttpClient(engine), { bases.removeFirst() }, { url -> cookieUrl = url; null })
+        connector.connect(null) { }
+        assertEquals("https://a.example/v1/events", seenUrl)
+        assertEquals(seenUrl, cookieUrl)
+        assertEquals(1, bases.size)
+    }
+
+    @Test
     fun ktorConnectorPassesStatusRetryAfterAndLastEventId() = runBlocking {
         var seenLastId: String? = null
         val engine = MockEngine { request ->

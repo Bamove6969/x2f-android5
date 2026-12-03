@@ -48,15 +48,31 @@ class KeystoreVault(context: Context) {
 
     fun getSecret(key: String): String? {
         val encoded = prefs.getString(key, null) ?: return null
-        return runCatching {
-            val raw = Base64.decode(encoded, Base64.NO_WRAP)
-            if (raw.size <= GCM_IV_LEN) return null
-            val iv = raw.copyOfRange(0, GCM_IV_LEN)
-            val ciphertext = raw.copyOfRange(GCM_IV_LEN, raw.size)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-        }.getOrNull()
+        return runCatching { decrypt(encoded) }.getOrNull()
+    }
+
+    /**
+     * Like [getSecret], but tells "failed" from "missing": null when [key] is absent or its entry can never
+     * be decrypted (corrupt, or sealed with a key that no longer exists), so a caller may overwrite it; throws
+     * when decryption failed for another (possibly transient) reason, e.g. the Keystore being unavailable.
+     */
+    fun getSecretOrThrow(key: String): String? {
+        val encoded = prefs.getString(key, null) ?: return null
+        return try {
+            decrypt(encoded)
+        } catch (e: Exception) {
+            if (isPermanentDecryptFailure(e)) null else throw e
+        }
+    }
+
+    private fun decrypt(encoded: String): String? {
+        val raw = Base64.decode(encoded, Base64.NO_WRAP)
+        if (raw.size <= GCM_IV_LEN) return null
+        val iv = raw.copyOfRange(0, GCM_IV_LEN)
+        val ciphertext = raw.copyOfRange(GCM_IV_LEN, raw.size)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
     }
 
     fun remove(key: String) {
@@ -75,7 +91,16 @@ class KeystoreVault(context: Context) {
         private const val GCM_IV_LEN = 12
         private const val GCM_TAG_BITS = 128
 
+        /**
+         * A decrypt failure that retrying cannot fix: a bad GCM tag (corrupt entry, or a regenerated key)
+         * or undecodable Base64. Anything else (Keystore/provider errors) may be transient.
+         */
+        internal fun isPermanentDecryptFailure(e: Throwable): Boolean =
+            e is javax.crypto.AEADBadTagException || e is IllegalArgumentException
+
         const val KEY_SERVER_URL = "server_url"
+        /** The server URL a request last went to (X2fActiveBaseUrl); differs from [KEY_SERVER_URL] while editing. */
+        const val KEY_ACTIVE_SERVER_URL = "active_server_url"
         const val KEY_PINNED_PAYOUT = "pinned_payout_subaddress"
     }
 }

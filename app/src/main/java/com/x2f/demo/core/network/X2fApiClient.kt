@@ -2,6 +2,8 @@ package com.x2f.demo.core.network
 
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.HttpClientConfig
+import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -43,8 +45,13 @@ data class ApiOffersEnvelope(
  */
 class X2fApiClient(
     private val baseUrlProvider: () -> String,
-    /** The `Cookie` header, read from the shared [X2fCookieJar] ([X2fCookieJar.cookieHeaderProvider]). */
-    private val sessionCookieProvider: () -> String?,
+    /**
+     * The `Cookie` header for the exact request URL, read from the shared [X2fCookieJar]
+     * ([X2fCookieJar.cookieHeaderFor]). The URL and the header come from one base-URL read per request.
+     */
+    private val sessionCookieProvider: (requestUrl: String) -> String?,
+    /** For tests (Ktor MockEngine); null uses OkHttp. */
+    engine: HttpClientEngine? = null,
 ) {
     private val jsonConfig = Json {
         ignoreUnknownKeys = true
@@ -52,7 +59,7 @@ class X2fApiClient(
         coerceInputValues = true
     }
 
-    private val client = HttpClient(OkHttp) {
+    private val configure: HttpClientConfig<*>.() -> Unit = {
         install(ContentNegotiation) {
             json(jsonConfig)
         }
@@ -63,12 +70,14 @@ class X2fApiClient(
         }
     }
 
+    private val client = if (engine != null) HttpClient(engine, configure) else HttpClient(OkHttp, configure)
+
     private fun normalizedBase(): String = baseUrlProvider().trim().trimEnd('/')
 
     suspend fun checkHealth(): Result<ApiHealthResponse> = runCatching {
         val url = "${normalizedBase()}/health"
         val response = client.get(url) {
-            sessionCookieProvider()?.let { header(HttpHeaders.Cookie, it) }
+            sessionCookieProvider(url)?.let { header(HttpHeaders.Cookie, it) }
         }
         if (!response.status.isSuccess()) {
             error("HTTP ${response.status.value} from $url")
@@ -80,7 +89,7 @@ class X2fApiClient(
     suspend fun fetchOffers(): Result<List<ApiOfferDto>> = runCatching {
         val url = "${normalizedBase()}/v1/offers"
         val response = client.get(url) {
-            sessionCookieProvider()?.let { header(HttpHeaders.Cookie, it) }
+            sessionCookieProvider(url)?.let { header(HttpHeaders.Cookie, it) }
         }
         if (!response.status.isSuccess()) {
             error("HTTP ${response.status.value} from $url")
