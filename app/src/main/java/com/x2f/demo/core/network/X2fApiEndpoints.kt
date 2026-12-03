@@ -502,6 +502,14 @@ data class PaymentProofRequest(val txHash: String, val txKey: String)
 @Serializable
 data class PaymentProofDto(val status: String, val confirmations: Int = 0)
 
+/**
+ * `GET /v1/trades/:code/ruling-statement` (trades/identity.ts): the moderation service's signed ruling
+ * statement, `{ statement, sig }`. Both stay raw: they are untrusted until verified on the device
+ * against the pinned moderation key (core/security/RulingStatementVerifier.kt).
+ */
+@Serializable
+data class RulingStatementEnvelopeDto(val statement: JsonElement? = null, val sig: JsonElement? = null)
+
 // ---------------------------------------------------------------------------------------------
 // Chat DTOs
 // ---------------------------------------------------------------------------------------------
@@ -1259,6 +1267,12 @@ class TradesApi internal constructor(private val t: X2fTransport) {
     /** `POST /v1/trades/:code/payment-proof` (the seller of a `seller-sends-xmr` ruling). */
     suspend fun paymentProof(code: String, body: PaymentProofRequest): PaymentProofDto =
         t.send(HttpMethod.Post, seg("v1", "trades", code, "payment-proof"), t.encode(PaymentProofRequest.serializer(), body), PaymentProofDto.serializer())
+
+    /** `GET /v1/trades/:code/ruling-statement`: the signed statement, or null on 204 (no ruling statement yet). */
+    suspend fun rulingStatement(code: String): RulingStatementEnvelopeDto? {
+        val answer = t.exchange(HttpMethod.Get, seg("v1", "trades", code, "ruling-statement"))
+        return if (answer.status == 204 || answer.text.isBlank()) null else t.decode(RulingStatementEnvelopeDto.serializer(), answer)
+    }
 }
 
 /** Chat: `/v1/chats/...` and `POST /v1/trades/:code/chat`. Envelopes and key records stay raw JSON (client-side crypto). */
