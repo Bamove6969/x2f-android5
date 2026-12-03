@@ -204,8 +204,11 @@ class X2fApiException(
 // Transport
 // ---------------------------------------------------------------------------------------------
 
-/** One decoded answer: its status (some routes answer 200, 201 and 202 differently) and its body. */
-class X2fRawAnswer(val status: Int, val text: String)
+/**
+ * One decoded answer: its status (some routes answer 200, 201 and 202 differently), its body, and its
+ * `Set-Cookie` header values (read only by routes that set a cookie, e.g. the session proof).
+ */
+class X2fRawAnswer(val status: Int, val text: String, val setCookies: List<String> = emptyList())
 
 /** The JSON settings shared by every endpoint group. */
 val X2fJson: Json = Json {
@@ -251,8 +254,11 @@ class X2fTransport(private val client: HttpClient, private val site: X2fSite, va
             val error = if (parsed == null) X2fApiError.Unparsed(status) else X2fApiError.from(parsed, retryHeader)
             throw X2fApiException(status, error, parsed, method.value, path)
         }
-        return X2fRawAnswer(status, text)
+        return X2fRawAnswer(status, text, response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
     }
+
+    /** The exact `Origin` this transport sends on writes (the session proof signs it). */
+    fun webOrigin(): String = site.webOrigin()
 
     /** The contract's `{ error, ...extra }` body, or null for anything else. */
     fun decodeErrorBody(text: String): ApiErrorBody? {
@@ -1479,6 +1485,125 @@ class StaffApi internal constructor(private val t: X2fTransport) {
         t.send(HttpMethod.Post, seg("staff", "v1", "liens", id, "uncollectible"), t.encode(StaffTapRequest.serializer(), StaffTapRequest(tapId)), StaffLienStatusDto.serializer())
 }
 
+// ---------------------------------------------------------------------------------------------
+// Device-bound session proof (S-085, apps/api/src/auth/deviceBound.ts)
+// ---------------------------------------------------------------------------------------------
+
+/** `POST /v1/account/session/proof/challenge {}` answer. */
+@Serializable
+data class SessionProofChallengeDto(val challenge: String, val session: String)
+
+/** `POST /v1/account/session/proof` body: [signature] is base64url IEEE-P1363 (86 characters). */
+@Serializable
+data class SessionProofRequest(val challenge: String, val signature: String)
+
+/** `POST /v1/account/session/proof` answer. */
+@Serializable
+data class SessionProofRenewedDto(val boundUntil: String)
+
+/** The outcome of one renewal, as the web client's `ProofResult` (apps/web/src/session/deviceKey.ts). */
+sealed interface SessionProofResult {
+    /**
+     * A new bound cookie is set until [boundUntil]. [boundCookie] is the `__Host-x2f_bound=<token>`
+     * pair from `Set-Cookie` (null if the engine hid it): the caller adds it to the `Cookie` header it
+     * sends and keeps it only in KeystoreVault.
+     */
+    data class Renewed(val boundUntil: String, val boundCookie: String?) : SessionProofResult
+
+    /** The session has no device key, or the server's flag is off (404 / 409 `not-bound`): nothing to renew. */
+    data object NotBound : SessionProofResult
+
+    /** 401 `not-authenticated`: the session ended; log in again. */
+    data object Gone : SessionProofResult
+
+    /** The proof was refused or could not be made (bad challenge shape, no key, 401 `session-proof-invalid`). */
+    data class Failed(val code: String?) : SessionProofResult
+
+    /** Network, 5xx or 429: nothing is known about the session; try again later. */
+    data object RetryLater : SessionProofResult
+}
+
+/**
+ * `POST /v1/account/session/proof/challenge` and `POST /v1/account/session/proof`. Both run without
+ * the bound cookie (the server's `allowUnproven`), so they are how a client answers 401
+ * `session-proof-required` (X2fStreamState.LoggedOut.needsSessionProof) without a new login.
+ */
+class SessionProofApi internal constructor(private val t: X2fTransport) {
+    /** The `Origin` these writes carry: the origin the proof must sign. */
+    fun origin(): String = t.webOrigin()
+
+    suspend fun challenge(): SessionProofChallengeDto =
+        t.send(HttpMethod.Post, seg("v1", "account", "session", "proof", "challenge"), null, SessionProofChallengeDto.serializer())
+
+    /** Sends the proof; returns the answer and the new `__Host-x2f_bound=<token>` pair when present. */
+    suspend fun prove(challenge: String, signature: String): Pair<SessionProofRenewedDto, String?> {
+        val answer = t.exchange(
+            HttpMethod.Post,
+            seg("v1", "account", "session", "proof"),
+            body = t.encode(SessionProofRequest.serializer(), SessionProofRequest(challenge, signature)),
+        )
+        return t.decode(SessionProofRenewedDto.serializer(), answer) to boundCookieOf(answer.setCookies)
+    }
+
+    /**
+     * One full renewal: challenge, [sign] (origin, session, challenge) → base64url P1363 signature,
+     * proof. Only a well-formed challenge and session id are ever passed to [sign]. Never throws for
+     * HTTP or network failures; maps them like the web client.
+     */
+    suspend fun renew(sign: (origin: String, session: String, challenge: String) -> String): SessionProofResult {
+        val c = try {
+            challenge()
+        } catch (e: X2fApiException) {
+            return when {
+                e.status == 429 || e.status >= 500 -> SessionProofResult.RetryLater
+                e.status == 404 || e.status == 409 -> SessionProofResult.NotBound
+                e.status == 401 && e.error == X2fApiError.NotAuthenticated -> SessionProofResult.Gone
+                else -> SessionProofResult.Failed(e.error.code)
+            }
+        } catch (_: SerializationException) {
+            return SessionProofResult.RetryLater
+        } catch (_: java.io.IOException) {
+            return SessionProofResult.RetryLater
+        }
+        if (!CHALLENGE_SHAPE.matches(c.challenge) || !SESSION_ID_SHAPE.matches(c.session)) return SessionProofResult.Failed(null)
+        val signature = try {
+            sign(origin(), c.session, c.challenge)
+        } catch (_: Exception) {
+            return SessionProofResult.Failed(null)
+        }
+        return try {
+            val (dto, cookie) = prove(c.challenge, signature)
+            SessionProofResult.Renewed(dto.boundUntil, cookie)
+        } catch (e: X2fApiException) {
+            when {
+                e.status == 429 || e.status >= 500 -> SessionProofResult.RetryLater
+                e.status == 404 -> SessionProofResult.NotBound
+                e.status == 401 && e.error == X2fApiError.NotAuthenticated -> SessionProofResult.Gone
+                else -> SessionProofResult.Failed(e.error.code)
+            }
+        } catch (_: SerializationException) {
+            SessionProofResult.Failed(null)
+        } catch (_: java.io.IOException) {
+            SessionProofResult.RetryLater
+        }
+    }
+
+    companion object {
+        const val BOUND_COOKIE = "__Host-x2f_bound"
+        private val CHALLENGE_SHAPE = Regex("^[A-Za-z0-9_-]{75}$")
+        private val SESSION_ID_SHAPE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+        private val BOUND_TOKEN = Regex("^[A-Za-z0-9_-]{43}$")
+
+        /** `__Host-x2f_bound=<token>` from `Set-Cookie` values, or null. */
+        fun boundCookieOf(setCookies: List<String>): String? = setCookies.firstNotNullOfOrNull { line ->
+            val pair = line.substringBefore(';').trim()
+            val name = pair.substringBefore('=', "")
+            val value = pair.substringAfter('=', "")
+            if (name == BOUND_COOKIE && BOUND_TOKEN.matches(value)) "$name=$value" else null
+        }
+    }
+}
+
 /**
  * The typed X2F endpoint groups over one Ktor client.
  *
@@ -1517,6 +1642,7 @@ class X2fApiEndpoints(
     val liens = LiensApi(traderTransport)
     val alerts = AlertsApi(traderTransport, seg("v1"))
     val offers = OffersApi(traderTransport)
+    val sessionProof = SessionProofApi(traderTransport)
     val staff = StaffApi(staffTransport)
 
     fun close() = client.close()
