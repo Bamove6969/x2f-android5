@@ -50,6 +50,10 @@ import java.util.concurrent.ConcurrentHashMap
  *     pinned in the vault before the key is used; another one later (or none) is the `security`
  *     failure. The key itself is kept in memory only.
  *
+ *  5. Purge: a 410 `chat-purged` from any chat call erases this device's copy of the chat (identity
+ *     seed, record, and through [LiveTradeChatCodec] the chat state and receipts) and the problem is
+ *     [LiveChatProblem.PURGED] (web engine.ts `purging` / `erase`).
+ *
  * Network calls happen only in [ApiLiveChatSessionSource.refresh] (once per chat read, by the room);
  * [ApiLiveChatSessionSource.session] only hands out what that set up, so opening a page of envelopes
  * never makes a request per line.
@@ -74,6 +78,15 @@ object LiveChatProblem {
 
     /** No answer from the API (or one that was not JSON). */
     const val NETWORK = "network"
+
+    /**
+     * The API purged the chat (410 `chat-purged`): this device's copy (identity seed, record, chat state
+     * and receipts) has been erased, as web engine.ts `purging` / `erase` do.
+     */
+    const val PURGED = "chat-purged"
+
+    /** web engine.ts `isPurged`: the API answered 410 (`chat-purged`) for the chat. */
+    fun isPurged(e: Throwable?): Boolean = e is X2fApiException && e.status == 410
 }
 
 /**
@@ -174,7 +187,13 @@ class ApiLiveChatSessionSource(
                 drop(chat)
                 LiveChatStatus(problem = LiveChatProblem.SECURITY)
             } catch (e: X2fApiException) {
-                LiveChatStatus(problem = e.error.code)
+                if (LiveChatProblem.isPurged(e)) {
+                    // Reported as purged even if the vault fails to erase: what is left fails closed later.
+                    runCatching { eraseLocked(chat) }
+                    LiveChatStatus(problem = LiveChatProblem.PURGED)
+                } else {
+                    LiveChatStatus(problem = e.error.code)
+                }
             } catch (_: Exception) {
                 LiveChatStatus(problem = LiveChatProblem.NETWORK)
             }
@@ -184,6 +203,24 @@ class ApiLiveChatSessionSource(
     /** The API still holds this device's key for the same role (web: the view's `mySignPublic`). */
     private fun sameHolder(s: LiveChatSession, view: ChatViewDto): Boolean =
         ChatRole.of(view.role) == s.role && (view.mySignPublic == null || view.mySignPublic == s.identity.signPublic)
+
+    /**
+     * web engine.ts `erase` on a purge (410 `chat-purged`): forgets the session and erases this device's
+     * identity seed and record for [chat]. A later read starts over (the API decides whether it may).
+     */
+    suspend fun erase(chat: String) {
+        lock.withLock { eraseLocked(chat) }
+    }
+
+    private fun eraseLocked(chat: String) {
+        drop(chat)
+        // Each erased on its own: a failure on one never keeps the other. What is left fails closed later
+        // (a seed without its record, or a registered record without its seed, is the `security` failure).
+        val record = runCatching { records.erase(chat) }
+        val identity = runCatching { identities.erase(chat) }
+        record.exceptionOrNull()?.let { throw it }
+        identity.exceptionOrNull()?.let { throw it }
+    }
 
     /**
      * Forgets the chat's session. The key is not wiped here: a seal or open under the codec's own lock
@@ -356,7 +393,28 @@ class LiveTradeChatCodec(
     private val sessions: ApiLiveChatSessionSource,
     private val codec: ProtocolLiveChatCodec,
 ) : LiveChatCodec {
-    override suspend fun refresh(chat: String): LiveChatStatus = sessions.refresh(chat)
+    /** A purge seen by the refresh erased the identity and record; the chat state and receipts go too. */
+    override suspend fun refresh(chat: String): LiveChatStatus =
+        sessions.refresh(chat).also { s ->
+            if (s.problem == LiveChatProblem.PURGED) {
+                try {
+                    codec.erase(chat)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Still purged; the next read meets the 410 again and erases again.
+                }
+            }
+        }
+
+    /** A 410 `chat-purged` from a read or a post: erases this device's whole copy of [chat]. */
+    override suspend fun purged(chat: String) {
+        try {
+            sessions.erase(chat)
+        } finally {
+            codec.erase(chat)
+        }
+    }
 
     override suspend fun seal(chat: String, text: String): JsonObject = codec.seal(chat, text)
 

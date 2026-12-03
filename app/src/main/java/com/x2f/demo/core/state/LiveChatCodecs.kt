@@ -296,6 +296,16 @@ class ProtocolLiveChatCodec(
         }
     }
 
+    /** The chat was purged (410 `chat-purged`): erases its state and receipts, under the codec's lock. */
+    suspend fun erase(chat: String) {
+        val channel = try {
+            ChatProtocolV2.chatChannel(chat)
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        lock.withLock { states.erase(channel) }
+    }
+
     companion object {
         const val RESYNC_REQUIRED = "resync-required"
     }
