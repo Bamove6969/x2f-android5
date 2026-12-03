@@ -27,6 +27,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.content.TextContent
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -319,6 +320,27 @@ class X2fApiEndpointsTest {
 
         api(body = """{"id":"r1","status":"approved","rateBps":5000}""").staff.approveLienRate("l1", "r1")
         assertEquals("/staff/v1/liens/l1/rate/r1/approve", last.url.encodedPath)
+    }
+
+    // ----- engine ownership ------------------------------------------------------------------
+
+    @Test
+    fun closeClosesTheDefaultOkHttpEngine() {
+        val api = X2fApiEndpoints(trader = X2fSite(baseUrlProvider = { serverUrl }))
+        val job = api.engine.coroutineContext[Job]!!
+        assertTrue(job.isActive)
+        api.close()
+        assertFalse(job.isActive)
+    }
+
+    @Test
+    fun closeLeavesACallerEngineOpen() {
+        val engine = MockEngine { respond("", HttpStatusCode.NoContent) }
+        val api = X2fApiEndpoints(trader = X2fSite(baseUrlProvider = { serverUrl }), engine = engine)
+        api.close()
+        assertTrue(engine.coroutineContext[Job]!!.isActive)
+        engine.close()
+        assertFalse(engine.coroutineContext[Job]!!.isActive)
     }
 
     // ----- Origin ----------------------------------------------------------------------------

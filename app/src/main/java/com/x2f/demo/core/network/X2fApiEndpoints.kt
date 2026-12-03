@@ -455,14 +455,14 @@ data class TradeViewDto(
 /**
  * `POST /v1/trades/:code/events` body. [type] is one of the client events except `open-dispute`:
  * mark-paid, extend, request-refund, buyer-cancel, propose-cancel, accept-cancel, withdraw-cancel,
- * fund-started, walk-away, confirm-cancel, release-started. `fiatCents` only with `mark-paid`;
- * `confirmToken` where the event needs one (route flag `confirm token`).
+ * fund-started, walk-away, confirm-cancel, release-started. `fiatCents` only with `mark-paid`.
+ * The route reads nothing else from the body (trades/routes.ts `clientEvent`), so there is no
+ * `confirmToken` here even though the generated reference flags the route `confirm token`.
  */
 @Serializable
 data class TradeEventRequest(
     val type: String,
     val fiatCents: String? = null,
-    val confirmToken: String? = null,
 )
 
 /** `GET /v1/trades/:code/confirmations`. */
@@ -747,7 +747,7 @@ data class LienGraceDto(
 @Serializable
 data class LienOwedDto(
     val id: String,
-    /** active, suspended, uncollectible. */
+    /** `active` | `suspended` (repaid liens are left out of [AccountLiensDto.owes]). */
     val status: String,
     val amountAtomic: String,
     val recoveredAtomic: String,
@@ -763,6 +763,7 @@ data class LienOwedDto(
 @Serializable
 data class LienOwedToDto(
     val id: String,
+    /** `active` | `suspended` | `repaid`. */
     val status: String,
     val amountAtomic: String,
     val recoveredAtomic: String,
@@ -1010,6 +1011,11 @@ data class StaffAutoAssignDto(val on: Boolean = false, val minutes: Double = 0.0
 @Serializable
 data class StaffQueueSettingsDto(
     val firstResponseH: Double,
+    /**
+     * Whole US dollars (disputes/settings.ts, a JS `number` checked finite and >= 0 by
+     * `limitUsdCentsOf`). A JS number is an IEEE-754 double, so `Double` holds every value the
+     * server can send exactly; no precision is lost.
+     */
     val largeTradeLimitUsd: Double,
     val autoAssign: StaffAutoAssignDto = StaffAutoAssignDto(),
 )
@@ -1479,20 +1485,28 @@ class StaffApi internal constructor(private val t: X2fTransport) {
  * @param trader the trader site: its server URL setting and the `__Host-x2f_session` cookie.
  * @param staff the staff site (its own origin and `__Host-x2f_staff` cookie); defaults to [trader]'s
  *   URL with no cookie, so [staff] calls answer 401 until a staff site is configured.
- * @param engine the Ktor engine (OkHttp in the app, MockEngine in tests).
+ * @param engine a caller-owned Ktor engine (MockEngine in tests), which [close] leaves open for the
+ *   caller to close; null (the default) builds an OkHttp engine owned and closed by this client.
  */
 class X2fApiEndpoints(
     trader: X2fSite,
     staff: X2fSite = X2fSite(trader.baseUrlProvider),
-    engine: HttpClientEngine = OkHttp.create(),
+    engine: HttpClientEngine? = null,
 ) {
-    private val client = HttpClient(engine) {
-        install(HttpTimeout) {
-            requestTimeoutMillis = 15_000
-            connectTimeoutMillis = 5_000
-            socketTimeoutMillis = 15_000
+    private val client: HttpClient = run {
+        val config: io.ktor.client.HttpClientConfig<*>.() -> Unit = {
+            install(HttpTimeout) {
+                requestTimeoutMillis = 15_000
+                connectTimeoutMillis = 5_000
+                socketTimeoutMillis = 15_000
+            }
         }
+        // HttpClient(factory) owns its engine and closes it on close(); HttpClient(engine) does not.
+        if (engine == null) HttpClient(OkHttp, config) else HttpClient(engine, config)
     }
+
+    /** The engine in use (for tests: whether [close] closed it). */
+    internal val engine: HttpClientEngine get() = client.engine
     private val traderTransport = X2fTransport(client, trader)
     private val staffTransport = X2fTransport(client, staff)
 
