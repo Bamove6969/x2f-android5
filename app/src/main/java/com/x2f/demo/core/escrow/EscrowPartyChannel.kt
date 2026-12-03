@@ -6,6 +6,7 @@ import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.crypto.ChatRole
 import com.x2f.demo.core.crypto.VerifiedAttestation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -78,6 +79,7 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
      */
     suspend fun stop() {
         stopped = true
+        party.requestStop() // at once, as the web's stop(): a settle() or read queued behind the running step never runs
         transport.close()
         withContext(NonCancellable) {
             mutex.withLock { party.stop() }
@@ -90,16 +92,23 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
      * The result completes as the web's promise settles (a step later, possibly); after [stop] it fails with
      * `stopped`.
      */
-    suspend fun settle(o: Outcome): Deferred<String?> = mutex.withLock { party.settle(o) }
+    suspend fun settle(o: Outcome): Deferred<String?> = mutex.withLock {
+        if (stopped) CompletableDeferred<String?>().also { it.completeExceptionally(PartyError(PartyError.STOPPED)) } else party.settle(o)
+    }
 
     /** party.ts funds(): answers after the relay ended too; refuses after a party error or [stop]. */
-    suspend fun funds(): Funds = mutex.withLock { party.funds() }
+    suspend fun funds(): Funds = mutex.withLock { notStopped(); party.funds() }
 
     /** party.ts landed(). */
-    suspend fun landed(o: Outcome): String? = mutex.withLock { party.landed(o) }
+    suspend fun landed(o: Outcome): String? = mutex.withLock { notStopped(); party.landed(o) }
 
     /** party.ts spendInfo(). */
-    suspend fun spendInfo(): String = mutex.withLock { party.spendInfo() }
+    suspend fun spendInfo(): String = mutex.withLock { notStopped(); party.spendInfo() }
+
+    /** A call queued before [stop] that reaches the mutex after it: refused, never run (the web's run() skips it). */
+    private fun notStopped() {
+        if (stopped) throw PartyError(PartyError.STOPPED)
+    }
 
     companion object {
         /** A channel around a party built by [build] (given the transport's send and close). */

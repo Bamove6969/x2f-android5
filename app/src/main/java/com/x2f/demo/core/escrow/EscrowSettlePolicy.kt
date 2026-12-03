@@ -88,6 +88,8 @@ data class PolicySignedTerms(
  * here), with what this device knows itself: the trade code, the escrow address its own party derived
  * ([DerivedEscrowAddress]) and the pinned moderation key (build config).
  */
+// TODO(Track 14, review N2): take the escrow address as this party's DerivedEscrowAddress and the buyer's payout
+// as a pinned-payout type (PayoutPinStore), so a caller cannot pass an API string where the device's own value belongs.
 data class PolicyRuling(val code: String, val escrowAddress: String, val modSigningPublic: String, val statement: JsonElement?, val sig: JsonElement?)
 
 /** policy.ts PolicyContext. [balance] is this device's own [Funds.balance], only when balance == unlocked. */

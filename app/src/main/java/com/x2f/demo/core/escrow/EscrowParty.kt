@@ -16,6 +16,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -259,6 +260,14 @@ class EscrowParty internal constructor(
         private set
     private var stopped = false
 
+    /**
+     * Set at once by [requestStop] (the channel's stop(), before it waits for the step in progress): like the
+     * web's synchronous `stopped`, no queued step, settle() or read runs after it, although [stop] itself (the
+     * party's failure with `stopped`) waits for that step.
+     */
+    @Volatile
+    private var stopRequested = false
+
     private var isReady = false
     private var readySettled = false
     private var readyEvent: (() -> Unit)? = null
@@ -289,7 +298,7 @@ class EscrowParty internal constructor(
     // ── steps ─────────────────────────────────────────────────────────
 
     private suspend fun run(fn: suspend () -> Unit) {
-        if (stopped || failure != null) return
+        if (stopped || stopRequested || failure != null) return
         try {
             fn()
         } catch (e: CancellationException) {
@@ -375,6 +384,11 @@ class EscrowParty internal constructor(
     /** The transport ended for good: the party stops (the web's loop fails with the transport's error). */
     suspend fun transportEnded(cause: Exception) = run { throw cause }
 
+    /** The web's synchronous `stopped = true`: from now on no step, settle() or read runs. [stop] still follows. */
+    fun requestStop() {
+        stopRequested = true
+    }
+
     /** stop(): no more steps; ready() and settle() reject with `stopped` if they had not settled. */
     suspend fun stop() {
         if (stopped) return
@@ -389,7 +403,8 @@ class EscrowParty internal constructor(
         closeTransport()
         if (this::session.isInitialized) {
             try {
-                session.close()
+                // Bounded: a close that never returns must not hold the channel's mutex (and stop()) forever.
+                withTimeoutOrNull(daemonTimeoutMs) { session.close() }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -415,6 +430,9 @@ class EscrowParty internal constructor(
         }
         if (role != o.builder && role != o.cosigner) return CompletableDeferred<String?>().also { it.complete(null) } // not CompletableDeferred(null): that is the (parent: Job?) overload, never completed
         failure?.let { f -> return CompletableDeferred<String?>().also { it.completeExceptionally(f) } }
+        if (stopRequested) return CompletableDeferred<String?>().also { it.completeExceptionally(PartyError(PartyError.STOPPED)) }
+        // Before start() there is no state to settle from: refused, and the party lives on (as readable()).
+        if (!this::state.isInitialized) return CompletableDeferred<String?>().also { it.completeExceptionally(PartyError(PartyError.BAD_STATE, "not started")) }
         val mine = CompletableDeferred<String?>()
         run {
             val rel = state.release
@@ -446,7 +464,7 @@ class EscrowParty internal constructor(
     // ── reads (party.ts PartyHandle; in the work queue, no peer needed) ──
 
     private fun readable() {
-        if (stopped) throw PartyError(PartyError.STOPPED)
+        if (stopped || stopRequested) throw PartyError(PartyError.STOPPED)
         val f = failure
         if (f != null && (f is PartyError || !this::session.isInitialized)) throw f
         if (!this::state.isInitialized) throw PartyError(PartyError.BAD_STATE, "not started")
@@ -895,6 +913,8 @@ class EscrowParty internal constructor(
     private suspend fun provenByKey(rel: ReleaseState, o: Outcome, h: String): Boolean = keyProof(rel, o, h) == true
 
     /** A builder that kept its tx key accepts only its own tx (an engine with no key check takes the named tx). */
+    // TODO(Track 14, review N3): require MultisigChainProofs of every non-staging session (the native engine), so
+    // a builder's DONE is never taken without its tx-key proof; today a session without it falls back to spentBy + txSeen.
     private suspend fun keyAllows(rel: ReleaseState, o: Outcome, h: String): Boolean {
         if (!rel.builder || rel.txKey == null || session !is MultisigChainProofs) return true
         return keyProof(rel, o, h) == true
