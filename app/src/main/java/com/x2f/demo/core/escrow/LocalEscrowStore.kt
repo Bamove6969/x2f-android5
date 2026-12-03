@@ -31,7 +31,7 @@ import kotlinx.serialization.json.Json
  * NOT here yet, so nothing on Android can sign a settlement: the trade identity, the party state, the
  * attestation and both sides' signed trade.terms (deal, addresses, lien/fee figures). The trade-start
  * flow (core/state/LiveTradeStartViewModel.kt) writes only the [ConfirmedTradeRecord] below; the escrow
- * record itself is written ([put]) only once a party has derived an escrow address (EscrowParty, written
+ * record itself is written ([putIfAbsent]) only once a party has derived an escrow address (EscrowParty, written
  * through EscrowAddressCheck.commit after the check against the attested terms; not wired yet). Every read of a missing record is null, which the room treats as "this device holds no escrow"
  * (fail closed).
  *
@@ -158,6 +158,24 @@ class LocalEscrowStore(
         val code = normalizeTradeCode(record.code)
         if (code == null || code != record.code || !wellFormed(record)) throw LocalEscrowException(LocalEscrowException.BAD_RECORD)
         lock.withLock { withContext(ioDispatcher) { writeLocked(record) } }
+    }
+
+    /**
+     * Writes [record] only when its trade has no record yet, read and write under the store's lock (so two
+     * writers never both see "none"): returns null when [record] was written, else the record already
+     * stored, unchanged (EscrowAddressCheck.commit judges it). Throws BAD_RECORD or UNAVAILABLE.
+     */
+    suspend fun putIfAbsent(record: LocalEscrowRecord): LocalEscrowRecord? {
+        val code = normalizeTradeCode(record.code)
+        if (code == null || code != record.code || !wellFormed(record)) throw LocalEscrowException(LocalEscrowException.BAD_RECORD)
+        return lock.withLock {
+            withContext(ioDispatcher) {
+                readLocked(code) ?: run {
+                    writeLocked(record)
+                    null
+                }
+            }
+        }
     }
 
     /**

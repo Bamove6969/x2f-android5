@@ -18,6 +18,8 @@ import com.x2f.demo.core.escrow.LocalEscrowRecord
 import com.x2f.demo.core.escrow.LocalEscrowStore
 import com.x2f.demo.core.escrow.LocalEscrowVault
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -139,5 +141,54 @@ class EscrowAddressCheckTest {
         }
         assertEquals(escrow, store.read(code)!!.escrowAddress)
         assertTrue(store.read(code)!!.paidSeen)
+    }
+
+    /** A thread-safe vault whose reads are slow, so two unlocked read-then-write commits would both read "none". */
+    private class SlowVault : LocalEscrowVault {
+        val values = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val writes = java.util.concurrent.atomic.AtomicInteger()
+        override fun read(key: String): String? = values[key].also { Thread.sleep(100) }
+        override fun write(key: String, value: String) {
+            writes.incrementAndGet()
+            values[key] = value
+        }
+    }
+
+    private suspend fun commitOutcome(store: LocalEscrowStore, address: String): Any = try {
+        EscrowAddressCheck.commit(store, derived(address), attestation(), confirmed())
+    } catch (e: EscrowAddressException) {
+        e.code
+    }
+
+    @Test
+    fun twoConcurrentCommitsOfDifferentAddressesOneWinsTheOtherIsRefused() = runBlocking(Dispatchers.Default) {
+        val vault = SlowVault()
+        val store = LocalEscrowStore(vault, Dispatchers.IO)
+        val other = "4" + "K".repeat(94)
+        val outcomes = listOf(escrow, other).map { a -> async { commitOutcome(store, a) } }.awaitAll()
+        assertEquals(1, vault.writes.get())
+        val stored = store.read(code)!!
+        val winner = outcomes.single { it is LocalEscrowRecord } as LocalEscrowRecord
+        assertEquals(stored, winner)
+        assertEquals(listOf(EscrowAddressException.ESCROW_DIFFERS), outcomes.filter { it !is LocalEscrowRecord })
+    }
+
+    @Test
+    fun twoConcurrentCommitsOfTheSameAddressWriteOnceAndBothGetTheRecord() = runBlocking(Dispatchers.Default) {
+        val vault = SlowVault()
+        val store = LocalEscrowStore(vault, Dispatchers.IO)
+        val outcomes = List(2) { async { commitOutcome(store, escrow) } }.awaitAll()
+        assertEquals(1, vault.writes.get())
+        val stored = store.read(code)!!
+        assertEquals(listOf(stored, stored), outcomes)
+    }
+
+    @Test
+    fun putIfAbsentNeverReplacesARecord() = runBlocking {
+        val store = LocalEscrowStore(FakeVault(), Dispatchers.Unconfined)
+        val first = LocalEscrowRecord(code = code, role = "buyer", escrowAddress = escrow, ownAddress = buyerPayout)
+        assertNull(store.putIfAbsent(first))
+        assertEquals(first, store.putIfAbsent(first.copy(escrowAddress = "4" + "K".repeat(94))))
+        assertEquals(first, store.read(code))
     }
 }
