@@ -93,7 +93,7 @@ object PayloadCodec {
                 if (value.isString) return PayloadValue.Str(value.content)
                 if (value.content == "true") return PayloadValue.Bool(true)
                 if (value.content == "false") return PayloadValue.Bool(false)
-                val d = value.content.toDoubleOrNull()
+                val d = ChatProtocolV2.jsonNumber(value)
                 require(d != null && d.isFinite() && !(d == 0.0 && 1.0 / d < 0)) { "payload: bad number" }
                 return PayloadValue.Num(value.content)
             }
@@ -270,11 +270,7 @@ object EscrowEnvelopeV1 {
 
     // ── open ────────────────────────────────────────────────────────────
 
-    private fun numberIs(v: JsonElement?, n: Double): Boolean {
-        val p = v as? JsonPrimitive ?: return false
-        if (p.isString || p is JsonNull) return false
-        return p.content.toDoubleOrNull() == n
-    }
+    private fun numberIs(v: JsonElement?, n: Double): Boolean = ChatProtocolV2.jsonNumber(v) == n
 
     private fun cappedString(v: JsonElement?, max: Int, field: String): String {
         val s = v.stringOrNull()

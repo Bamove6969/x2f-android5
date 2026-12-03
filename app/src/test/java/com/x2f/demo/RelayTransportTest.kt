@@ -137,7 +137,7 @@ class RelayTransportTest {
         EscrowEnvelopeV1.seal(channel, from, seq, "trade.cancel", PayloadValue.EMPTY, ChatRole.entries, ids.getValue(from), participants)
 
     private fun transport(relay: Relay, role: ChatRole = ChatRole.BUYER) =
-        RelayTransport(RelayTransport.client(relayEngine(relay)), "wss://relay.example.test/", channel, role, ids.getValue(role), scope, backoffMs = listOf(10, 20), stableMs = 50)
+        RelayTransport("wss://relay.example.test/", channel, role, ids.getValue(role), scope, relayEngine(relay), backoffMs = listOf(10, 20), stableMs = 50)
 
     private fun <T> timed(block: suspend () -> T): T = runBlocking { withTimeout(10_000) { block() } }
 
@@ -262,6 +262,17 @@ class RelayTransportTest {
         val firstSeq = Json.parseToJsonElement(ws.hear()!!).jsonObject.getValue("seq").jsonPrimitive.content
         assertEquals("5", firstSeq)
         t.close()
+    }
+
+    @Test
+    fun onlyWssRelaysAreAcceptedAndWsOnlyOnLoopback() {
+        for (ok in listOf("wss://relay.example.test", "wss://relay.example.test/", "WSS://Relay.Example.Test:8443/r", "ws://localhost:8787", "ws://127.0.0.1:1", "ws://[::1]:9/")) {
+            RelayTransport.checkedRelayUrl(ok)
+        }
+        for (bad in listOf("ws://relay.example.test", "https://relay.example.test", "http://localhost", "wss://", "wss://u:p@relay.example.test", "wss://relay.example.test/?x=1", "wss://relay.example.test/#f", "ws://localhost.example.test", "relay.example.test", "")) {
+            assertTrue(bad, runCatching { RelayTransport.checkedRelayUrl(bad) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(runCatching { RelayTransport("ws://relay.example.test", channel, ChatRole.BUYER, ids.getValue(ChatRole.BUYER), scope) }.exceptionOrNull() is IllegalArgumentException)
     }
 
     @Test

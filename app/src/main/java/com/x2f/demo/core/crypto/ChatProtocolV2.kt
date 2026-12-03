@@ -263,21 +263,29 @@ object ChatProtocolV2 {
         return sign to box
     }
 
+    /** RFC 8259 number syntax: what JSON.parse reads as a number (never `1.0D`, `5d`, `0x1p0`, `NaN`, `+1`, `.5`). */
+    private val JSON_NUMBER = Regex("^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$")
+
+    /**
+     * The value of a JSON number, as JSON.parse reads it; null for anything else. Kotlin's parser keeps an
+     * unquoted token such as `5d` or `0x1p0` as a literal and Java's parseDouble accepts it, so the syntax is
+     * checked first: the web never gets that far (JSON.parse refuses the frame).
+     */
+    fun jsonNumber(v: JsonElement?): Double? {
+        val p = v as? JsonPrimitive ?: return null
+        if (p.isString || p is JsonNull || !JSON_NUMBER.matches(p.content)) return null
+        return p.content.toDoubleOrNull()
+    }
+
     /** isValidSeq on a JSON value: a non-negative safe integer that is not -0. */
     fun seqOf(v: JsonElement?): Long? {
-        val p = v as? JsonPrimitive ?: return null
-        if (p.isString || p is JsonNull) return null
-        val d = p.content.toDoubleOrNull() ?: return null
+        val d = jsonNumber(v) ?: return null
         if (!d.isFinite() || d != Math.floor(d) || d < 0 || d > MAX_SAFE_INTEGER.toDouble()) return null
         if (d == 0.0 && 1.0 / d < 0) return null
         return d.toLong()
     }
 
-    private fun numberIs(v: JsonElement?, n: Double): Boolean {
-        val p = v as? JsonPrimitive ?: return false
-        if (p.isString || p is JsonNull) return false
-        return p.content.toDoubleOrNull() == n
-    }
+    private fun numberIs(v: JsonElement?, n: Double): Boolean = jsonNumber(v) == n
 
     private fun jsonUtf8Size(o: JsonElement): Int = canonicalJson(o).toByteArray(Charsets.UTF_8).size
 

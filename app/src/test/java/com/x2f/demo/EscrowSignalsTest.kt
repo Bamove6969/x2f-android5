@@ -6,11 +6,12 @@ import com.x2f.demo.core.crypto.ChatProtocolException
 import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.crypto.ChatRole
 import com.x2f.demo.core.crypto.EscrowEnvelopeV1
+import com.x2f.demo.core.crypto.PayloadCodec
 import com.x2f.demo.core.crypto.PayloadValue
 import com.x2f.demo.core.escrow.ConfirmedDealRecord
 import com.x2f.demo.core.escrow.EscrowTransport
 import com.x2f.demo.core.escrow.LocalEscrowException
-import com.x2f.demo.core.escrow.LocalEscrowVault
+import com.x2f.demo.core.escrow.SignalsVault
 import com.x2f.demo.core.escrow.PaidPayload
 import com.x2f.demo.core.escrow.SignalDeal
 import com.x2f.demo.core.escrow.SignalType
@@ -301,30 +302,171 @@ class EscrowSignalsTest {
         }
     }
 
-    private class MapVault : LocalEscrowVault {
-        val map = mutableMapOf<String, String>()
-        var failRead = false
-        override fun read(key: String): String? = if (failRead) error("keystore busy") else map[key]
+    /**
+     * Shaped like [com.x2f.demo.core.security.KeystoreVault] behind asSignalsVault(): entries are stored
+     * sealed (here XOR-ed with a key and tagged), `read` is getSecretOrThrow (null for an absent entry AND
+     * for one that can never be decrypted: a bad tag, bad Base64, too short, a regenerated key), `contains`
+     * is prefs.contains, and a transient Keystore failure throws.
+     */
+    private class SealedVault : SignalsVault {
+        val prefs = mutableMapOf<String, String>()
+        var keyByte = 0x5a
+        var keystoreDown = false
+
+        private fun seal(v: String): String =
+            java.util.Base64.getEncoder().encodeToString(byteArrayOf(0x7f, keyByte.toByte()) + v.toByteArray().map { (it.toInt() xor keyByte).toByte() })
+
+        override fun read(key: String): String? {
+            val encoded = prefs[key] ?: return null
+            if (keystoreDown) throw java.security.KeyStoreException("keystore locked")
+            val raw = runCatching { java.util.Base64.getDecoder().decode(encoded) }.getOrNull() ?: return null // bad Base64: permanent
+            if (raw.size <= 2 || raw[0] != 0x7f.toByte() || raw[1] != keyByte.toByte()) return null // too short, bad tag or another key: permanent
+            return String(raw.copyOfRange(2, raw.size).map { (it.toInt() xor keyByte).toByte() }.toByteArray())
+        }
+
+        override fun contains(key: String): Boolean = prefs.containsKey(key)
+
         override fun write(key: String, value: String) {
-            map[key] = value
+            prefs[key] = seal(value)
         }
     }
 
+    private fun badRecord(block: () -> Unit) =
+        assertEquals(LocalEscrowException.BAD_RECORD, (runCatching(block).exceptionOrNull() as? LocalEscrowException)?.code)
+
     @Test
     fun theStateStoreKeepsOnlyTheCanonicalStateAndNeverResetsSilently() {
-        val vault = MapVault()
+        val vault = SealedVault()
         val store = SignalsStateStore(vault)
-        assertEquals(SignalsState.new(channel), store.load(channel))
+        val key = SignalsStateStore.KEY_PREFIX + channel
+        assertEquals(SignalsState.new(channel), store.load(channel)) // absent: a fresh state
         val st = SignalsState(channel, mapOf(ChatRole.SELLER to 3L, ChatRole.MOD to 1L), 4, "4SellerRefund", deal, true)
         store.save(st)
         assertEquals(st, store.load(channel))
-        assertEquals(setOf(SignalsStateStore.KEY_PREFIX + channel), vault.map.keys)
+        assertEquals(setOf(key), vault.prefs.keys)
+        assertFalse(vault.prefs.getValue(key).contains("4SellerRefund"))
         assertFalse(st.toString().contains("4SellerRefund"))
-        vault.map[SignalsStateStore.KEY_PREFIX + channel] = st.toWire().replace("\"seq\":4", "\"seq\":4.5")
-        assertEquals(LocalEscrowException.BAD_RECORD, (runCatching { store.load(channel) }.exceptionOrNull() as LocalEscrowException).code)
-        vault.map[SignalsStateStore.KEY_PREFIX + channel] = SignalsState.new("ZZZZ-ZZZZ-ZZZZ-ZZZZ").toWire()
-        assertEquals(LocalEscrowException.BAD_RECORD, (runCatching { store.load(channel) }.exceptionOrNull() as LocalEscrowException).code)
-        vault.failRead = true
-        assertTrue(runCatching { store.load(channel) }.exceptionOrNull() is IllegalStateException)
+        // Decryptable but not the canonical state, or another channel's: bad-record.
+        vault.write(key, st.toWire().replace("\"seq\":4", "\"seq\":4.5"))
+        badRecord { store.load(channel) }
+        vault.write(key, SignalsState.new("ZZZZ-ZZZZ-ZZZZ-ZZZZ").toWire())
+        badRecord { store.load(channel) }
+        // A transient Keystore failure propagates as itself.
+        store.save(st)
+        vault.keystoreDown = true
+        assertTrue(runCatching { store.load(channel) }.exceptionOrNull() is java.security.KeyStoreException)
+        vault.keystoreDown = false
+    }
+
+    @Test
+    fun anEntryThatIsPresentButUndecryptableIsABadRecordNeverAFreshState() {
+        val vault = SealedVault()
+        val store = SignalsStateStore(vault)
+        val key = SignalsStateStore.KEY_PREFIX + channel
+        val st = SignalsState(channel, mapOf(ChatRole.SELLER to 7L), 9, "4SellerRefund", deal, true)
+        store.save(st)
+        // The Keystore key was regenerated (e.g. after a backup restore): the entry no longer decrypts.
+        vault.keyByte = 0x33
+        badRecord { store.load(channel) }
+        vault.keyByte = 0x5a
+        assertEquals(st, store.load(channel))
+        // A corrupt entry: bad Base64, a bad tag, too short.
+        for (corrupt in listOf("!!not base64!!", java.util.Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3, 4)), java.util.Base64.getEncoder().encodeToString(byteArrayOf(0x7f)), "")) {
+            vault.prefs[key] = corrupt
+            badRecord { store.load(channel) }
+        }
+        // Only a truly absent entry starts fresh.
+        vault.prefs.remove(key)
+        assertEquals(SignalsState.new(channel), store.load(channel))
+    }
+
+    @Test
+    fun storedTermsThatAreNotTheAttestedOnesAreDroppedAtStart() = runBlocking {
+        val saved = mutableListOf<SignalsState>()
+        val sent = mutableListOf<JsonObject>()
+        val acked = SignalsState(channel, mapOf(ChatRole.SELLER to 2L), 3, "4Attacker", deal, true)
+        val s = session(ChatRole.BUYER, { saved += it }, sent, initial = acked)
+        assertNull(s.state.theirAddress)
+        assertNull(s.state.theirDeal)
+        assertEquals(mapOf(ChatRole.SELLER to 2L), s.state.seen)
+        assertFalse(s.termsDone)
+        s.sendTerms()
+        assertNull(saved.single().theirAddress)
+        val otherDeal = session(ChatRole.BUYER, {}, sent, initial = acked.copy(theirAddress = "4SellerRefund", theirDeal = deal.copy(centsPerXmr = BigInteger.ONE)))
+        assertNull(otherDeal.state.theirAddress)
+        val good = acked.copy(theirAddress = "4SellerRefund")
+        assertEquals(good, session(ChatRole.BUYER, {}, sent, initial = good).state)
+    }
+
+    @Test
+    fun aFatalCloseIsSurfacedAndStopsTheResends() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val sent = Collections.synchronizedList(mutableListOf<JsonObject>())
+            val gate = Channel<JsonElement>(Channel.UNLIMITED)
+            val transport = object : EscrowTransport {
+                override fun send(envelope: JsonObject) {
+                    sent += envelope
+                }
+
+                override suspend fun next(): JsonElement = gate.receive()
+                override fun onReconnect(cb: () -> Unit) {}
+                override fun close() {}
+            }
+            val closed = Collections.synchronizedList(mutableListOf<Exception>())
+            val rec = object : SignalsListener {
+                override fun onClosed(cause: Exception) {
+                    closed += cause
+                }
+            }
+            val s = SignalsSession(channel, ChatRole.BUYER, buyer, participants, SignalsState.new(channel), "4BuyerPayout", deal, "4SellerRefund", {}, { transport.send(it) }, rec)
+            val ch = SignalsChannel(s, transport, rec, resendMs = 20)
+            ch.start(scope)
+            until("resending") { sent.size >= 2 }
+            gate.close(com.x2f.demo.core.network.RelayClosedException(4404))
+            until("closed surfaced") { closed.isNotEmpty() }
+            assertEquals(4404, (closed.single() as com.x2f.demo.core.network.RelayClosedException).closeCode)
+            assertEquals(closed.single(), ch.closedBy)
+            delay(50)
+            val n = sent.size
+            delay(150)
+            assertEquals("no resends after a fatal close", n, sent.size)
+            assertTrue(runCatching { ch.send(SignalType.CANCEL) }.exceptionOrNull() is IllegalStateException)
+            ch.stop()
+            assertEquals(1, closed.size)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @Test
+    fun numbersOutsideJsonSyntaxAreRefusedAsTheWebsJsonParseRefusesThem() {
+        val frame = EscrowEnvelopeV1.frameText(sealFrom(ChatRole.SELLER, 5, "trade.extend", PayloadValue.EMPTY))
+        fun open(text: String) = runCatching {
+            EscrowEnvelopeV1.open(kotlinx.serialization.json.Json.parseToJsonElement(text), buyer, ChatRole.BUYER, participants, channel, com.x2f.demo.core.crypto.ChatReplayGuard(channel))
+        }
+        assertTrue(open(frame).isSuccess)
+        assertTrue(open(frame.replace("\"seq\":5,", "\"seq\":5.0,")).isSuccess) // JSON syntax: the web reads 5
+        for (seq in listOf("5d", "5D", "5.0D", "5f", "0x5p0", "0x5", "+5", "05", "5.", ".5e1", "Infinity", "NaN")) {
+            val text = frame.replace("\"seq\":5,", "\"seq\":$seq,")
+            // Kotlin's parser keeps such a token as a number literal (so the check is what refuses it) ...
+            val parsed = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(text) }
+            if (parsed.isSuccess) assertEquals(seq, "bad-signature", (open(text).exceptionOrNull() as ChatProtocolException).code)
+            assertNull(seq, ChatProtocolV2.seqOf(kotlinx.serialization.json.JsonUnquotedLiteral(seq)))
+        }
+        for (v in listOf("1.0D", "1d", "0x1p0", "1f", "01")) {
+            val text = frame.replace("{\"v\":1,", "{\"v\":$v,")
+            if (runCatching { kotlinx.serialization.json.Json.parseToJsonElement(text) }.isSuccess) {
+                assertEquals(v, "bad-signature", (open(text).exceptionOrNull() as ChatProtocolException).code)
+            }
+            assertNull(v, ChatProtocolV2.jsonNumber(kotlinx.serialization.json.JsonUnquotedLiteral(v)))
+        }
+        // ... and the token really does reach the check: kotlinx accepts `5d` as a literal.
+        assertTrue(runCatching { kotlinx.serialization.json.Json.parseToJsonElement(frame.replace("\"seq\":5,", "\"seq\":5d,")) }.isSuccess)
+        for (ok in listOf("0", "5", "-1", "1.5", "1e3", "1E+3", "2.5e-3")) assertTrue(ok, ChatProtocolV2.jsonNumber(kotlinx.serialization.json.JsonUnquotedLiteral(ok)) != null)
+        // The chat's v2 checks share it.
+        assertNull(ChatProtocolV2.seqOf(kotlinx.serialization.json.JsonUnquotedLiteral("1d")))
+        assertTrue(runCatching { PayloadCodec.decode(kotlinx.serialization.json.JsonUnquotedLiteral("1d")) }.isFailure)
     }
 }

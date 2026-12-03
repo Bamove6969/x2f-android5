@@ -209,7 +209,7 @@ data class SignalsState(
 
         private fun wholeOf(n: PayloadValue?): Long {
             val lit = (n as? PayloadValue.Num)?.literal ?: throw IllegalArgumentException("signals state: number")
-            return ChatProtocolV2.seqOf(kotlinx.serialization.json.JsonPrimitive(lit.toDouble())) ?: throw IllegalArgumentException("signals state: seq")
+            return ChatProtocolV2.seqOf(Json.parseToJsonElement(lit)) ?: throw IllegalArgumentException("signals state: seq")
         }
     }
 }
@@ -219,7 +219,12 @@ data class PaidPayload(val amountAtomic: BigInteger, val fiatCents: BigInteger)
 
 /** What the session tells its owner. Calls run inside the session's step, in the web's order. */
 interface SignalsListener {
-    /** A valid peer signal BEFORE its state is saved: fold it into the caller's own record here. */
+    /**
+     * A valid peer signal BEFORE its state is saved: fold it into the caller's own record here, so the
+     * caller's save of the state holds both. MUST be idempotent: when that save fails nothing is
+     * committed (the replay guard has not seen the frame), so the same signal can be absorbed again when
+     * the relay redelivers it or the peer resends it.
+     */
     fun absorb(type: SignalType, from: ChatRole, payload: PayloadValue.Obj) {}
 
     /** A valid peer signal, after its state was saved. */
@@ -227,6 +232,12 @@ interface SignalsListener {
 
     /** A frame that was refused (a ProtocolError code, `malformed`, `terms-mismatch`), or `error`. */
     fun onIgnored(reason: String) {}
+
+    /**
+     * The transport ended for good while the channel was running (e.g. RelayClosedException 4401, 4404,
+     * 4409): [SignalsChannel] stopped its resends and takes no more user signals. Not called after stop().
+     */
+    fun onClosed(cause: Exception) {}
 }
 
 /**
@@ -248,8 +259,12 @@ interface EscrowTransport {
  * runSignals' per-step logic, deterministic and single-threaded: the caller runs one step at a time
  * ([SignalsChannel] does, under a mutex). [save] must resolve only once the state is stored; it is
  * called before anything is acted on or sent. Steps throw on a failed save, and then change nothing.
+ *
+ * A stored state whose adopted terms are not the attested ones (address and deal) starts without them
+ * (runtime.ts clears `theirAddress` / `theirDeal` the same way before the signals run); the next save
+ * stores that.
  */
-class SignalsSession(
+class SignalsSession internal constructor(
     val channel: String,
     val role: ChatRole,
     private val me: ChatIdentity,
@@ -266,9 +281,31 @@ class SignalsSession(
     /** Least time (monotonic ms) between our last terms and an answer to the peer's copies (web default 5 s). */
     private val answerMs: Long = 5000,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
-    private val random: (Int) -> ByteArray = ChatSodium::randomBytes,
+    /** Test seam (golden vectors): the envelopes' randomness. Production always uses fresh randomness. */
+    private val random: (Int) -> ByteArray,
 ) {
-    var state: SignalsState = initial
+    constructor(
+        channel: String,
+        role: ChatRole,
+        me: ChatIdentity,
+        participants: ChatParticipants,
+        initial: SignalsState,
+        ownAddress: String,
+        deal: SignalDeal,
+        attestedTheirAddress: String,
+        save: suspend (SignalsState) -> Unit,
+        sendFrame: (JsonObject) -> Unit,
+        listener: SignalsListener = object : SignalsListener {},
+        answerMs: Long = 5000,
+        clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    ) : this(channel, role, me, participants, initial, ownAddress, deal, attestedTheirAddress, save, sendFrame, listener, answerMs, clock, ChatSodium::randomBytes)
+
+    var state: SignalsState =
+        if (initial.theirAddress == null || (initial.theirAddress == attestedTheirAddress && initial.theirDeal == deal)) {
+            initial
+        } else {
+            initial.copy(theirAddress = null, theirDeal = null)
+        }
         private set
 
     /** When this side last sent its terms (monotonic ms), or null before the first. */
@@ -396,6 +433,11 @@ class SignalsChannel(
     @Volatile
     private var stopped = false
 
+    /** Why the transport ended while running (null while it runs, and after [stop]). */
+    @Volatile
+    var closedBy: Exception? = null
+        private set
+
     private suspend fun run(step: suspend () -> Unit) {
         mutex.withLock {
             if (!stopped) step()
@@ -423,7 +465,14 @@ class SignalsChannel(
                         transport.next()
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        // The transport ended for good: stop resending (nothing can arrive) and tell the owner.
+                        if (!stopped) {
+                            closedBy = e
+                            stopped = true
+                            jobs.forEach { if (it !== coroutineContext[Job]) it.cancel() }
+                            listener.onClosed(e)
+                        }
                         return@launch
                     }
                     guarded { session.onFrame(raw) }
@@ -441,6 +490,7 @@ class SignalsChannel(
     /** A user signal ([SignalsSession.sendUser]); throws its `type-error`, or the failed save. */
     suspend fun send(type: SignalType, paid: PaidPayload? = null) {
         mutex.withLock {
+            closedBy?.let { throw IllegalStateException("signals: the transport ended", it) }
             check(!stopped) { "signals: stopped" }
             session.sendUser(type, paid)
         }

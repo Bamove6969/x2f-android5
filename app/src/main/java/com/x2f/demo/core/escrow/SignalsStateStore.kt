@@ -10,15 +10,25 @@ import com.x2f.demo.core.security.KeystoreVault
  * acts on a frame, or sends one, only after its save returned, so a crash can never replay a seq or
  * reuse one (web runtime.ts keeps the same fields in the escrow record, saved before acting).
  */
-class SignalsStateStore(private val vault: LocalEscrowVault) {
+class SignalsStateStore(private val vault: SignalsVault) {
     private fun key(channel: String): String {
         require(ChatProtocolV2.isValidTrade(channel)) { "signals store: invalid channel" }
         return "$KEY_PREFIX$channel"
     }
 
-    /** The stored state, a fresh one when none is stored; throws on a transient vault failure or a corrupt entry (never a silent reset). */
+    /**
+     * The stored state, or a fresh one only when no entry exists for [channel]. An entry that is present
+     * but can never be decrypted (a bad GCM tag, bad Base64, a regenerated Keystore key) or does not parse
+     * is `bad-record`, never a fresh state: an empty replay guard and seq 0 would let the relay replay every
+     * earlier peer frame, and get this side's new frames refused as replays. A transient vault failure throws.
+     */
     fun load(channel: String): SignalsState {
-        val text = vault.read(key(channel)) ?: return SignalsState.new(channel)
+        val k = key(channel)
+        val text = vault.read(k)
+        if (text == null) {
+            if (vault.contains(k)) throw LocalEscrowException(LocalEscrowException.BAD_RECORD)
+            return SignalsState.new(channel)
+        }
         val state = try {
             SignalsState.fromWire(text)
         } catch (e: IllegalArgumentException) {
@@ -38,12 +48,25 @@ class SignalsStateStore(private val vault: LocalEscrowVault) {
     }
 }
 
-/** [KeystoreVault] as a [LocalEscrowVault] whose writes are durable (`commit()`) before they return. */
-fun KeystoreVault.asDurableEscrowVault(): LocalEscrowVault {
+/** The vault seam of [SignalsStateStore] (a fake in unit tests). Values are encrypted at rest. */
+interface SignalsVault {
+    /** The value under [key]; null when missing OR permanently undecryptable; throws on a transient failure. */
+    fun read(key: String): String?
+
+    /** Whether an entry exists under [key], decryptable or not. */
+    fun contains(key: String): Boolean
+
+    /** Stores [value]; returns only once it is durable, throws otherwise. */
+    fun write(key: String, value: String)
+}
+
+/** [KeystoreVault] as a [SignalsVault]: reads via `getSecretOrThrow`, writes with `commit()`. */
+fun KeystoreVault.asSignalsVault(): SignalsVault {
     val vault = this
-    return object : LocalEscrowVault {
+    return object : SignalsVault {
         override fun read(key: String): String? = vault.getSecretOrThrow(key)
+        override fun contains(key: String): Boolean = vault.contains(key)
         override fun write(key: String, value: String) = vault.putSecret(key, value, sync = true)
-        override fun toString(): String = "DurableKeystoreEscrowVault"
+        override fun toString(): String = "DurableKeystoreSignalsVault"
     }
 }

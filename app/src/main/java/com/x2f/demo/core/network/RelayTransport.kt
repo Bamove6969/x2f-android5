@@ -47,17 +47,23 @@ class RelayClosedException(val closeCode: Int) : Exception("transport closed ($c
  *    after the first fires the reconnect callbacks. Close codes 4401 (bad join), 4404 (unknown or closed
  *    trade) and 4409 (replaced by a newer socket for the role) end it for good ([RelayClosedException]).
  */
-class RelayTransport(
-    private val client: HttpClient,
+class RelayTransport internal constructor(
     relayUrl: String,
     private val code: String,
     private val role: ChatRole,
     private val me: ChatIdentity,
     private val scope: CoroutineScope,
-    private val backoffMs: List<Long> = BACKOFF_MS,
-    private val stableMs: Long = STABLE_MS,
+    /** Test seam (Ktor MockEngine); null: OkHttp. */
+    engine: HttpClientEngine?,
+    private val backoffMs: List<Long>,
+    private val stableMs: Long,
 ) : EscrowTransport {
-    private val url = "${relayUrl.trimEnd('/')}/v1/trade/${encodeUriComponent(code)}"
+    /** A relay connection over OkHttp, on its own client (WebSockets only: no API cookies or defaults). */
+    constructor(relayUrl: String, code: String, role: ChatRole, me: ChatIdentity, scope: CoroutineScope) :
+        this(relayUrl, code, role, me, scope, null, BACKOFF_MS, STABLE_MS)
+
+    private val url = "${checkedRelayUrl(relayUrl)}/v1/trade/${encodeUriComponent(code)}"
+    private val client: HttpClient = newClient(engine)
     private val lock = Any()
     private val inbox = Channel<JsonElement>(MAX_BUFFERED, BufferOverflow.DROP_OLDEST)
     private val outbox = ArrayDeque<String>()
@@ -91,6 +97,14 @@ class RelayTransport(
     }
 
     private suspend fun connectLoop() {
+        try {
+            connectUntilClosed()
+        } finally {
+            client.close()
+        }
+    }
+
+    private suspend fun connectUntilClosed() {
         while (synchronized(lock) { closed == null }) {
             var closeCode: Int? = null
             try {
@@ -225,8 +239,30 @@ class RelayTransport(
         /** The relay's own envelope cap (apps/relay limits.ts maxEnvelopeBytes); larger frames are not ours. */
         const val MAX_FRAME_BYTES = 262_144L
 
+        private val LOOPBACK = setOf("localhost", "127.0.0.1", "[::1]", "::1")
+
+        /**
+         * The relay base URL without a trailing slash: `wss://` only (the join signature and every envelope
+         * are public anyway, but the relay's identity and the metadata are not), `ws://` only to a loopback
+         * host (a local relay in development and tests). No user info, query or fragment.
+         */
+        internal fun checkedRelayUrl(relayUrl: String): String {
+            val trimmed = relayUrl.trim().trimEnd('/')
+            val uri = try {
+                java.net.URI(trimmed)
+            } catch (_: java.net.URISyntaxException) {
+                throw IllegalArgumentException("relay: invalid URL")
+            }
+            val scheme = uri.scheme?.lowercase()
+            val host = uri.host?.lowercase()
+            require(host != null && host.isNotEmpty()) { "relay: URL needs a host" }
+            require(uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) { "relay: no user info, query or fragment" }
+            require(scheme == "wss" || (scheme == "ws" && host in LOOPBACK)) { "relay: wss:// only (ws:// only to localhost)" }
+            return trimmed
+        }
+
         /** A client for the relay only: WebSockets, no cookies, no API defaults. Null [engine]: OkHttp. */
-        fun client(engine: HttpClientEngine? = null): HttpClient {
+        private fun newClient(engine: HttpClientEngine?): HttpClient {
             val configure: io.ktor.client.HttpClientConfig<*>.() -> Unit = {
                 install(WebSockets) { maxFrameSize = MAX_FRAME_BYTES }
             }
