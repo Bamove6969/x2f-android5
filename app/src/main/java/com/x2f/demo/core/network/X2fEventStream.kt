@@ -201,7 +201,8 @@ fun interface SseConnector {
 }
 
 /**
- * [SseConnector] over Ktor. Uses the same base URL / session cookie providers as [X2fApiClient].
+ * [SseConnector] over Ktor. Uses the same base URL provider as [X2fApiEndpoints]; [sessionCookieProvider]
+ * reads the shared [X2fCookieJar] ([X2fCookieJar.cookieHeaderProvider], wired by [X2fEventStream.create]).
  * The [client] must not carry a short request timeout (the shared REST client's 8 s would cut every
  * stream): use [X2fEventStream.createHttpClient].
  */
@@ -630,13 +631,20 @@ class X2fEventStream(
                 }
             }
 
-        /** Production wiring with the same providers as [X2fApiClient]. */
+        /**
+         * Production wiring: the same server URL setting as [X2fApiEndpoints], and the `Cookie` header
+         * read from the same [cookies] jar for the stream URL (`<server>/v1/events`).
+         */
         fun create(
             baseUrlProvider: () -> String,
-            sessionCookieProvider: () -> String?,
+            cookies: X2fCookieJar,
             config: X2fEventStreamConfig = X2fEventStreamConfig(),
         ): X2fEventStream = X2fEventStream(
-            KtorSseConnector(createHttpClient(config), baseUrlProvider, sessionCookieProvider),
+            KtorSseConnector(
+                createHttpClient(config),
+                baseUrlProvider,
+                cookies.cookieHeaderProvider { "${baseUrlProvider().trim().trimEnd('/')}/v1/events" },
+            ),
             config,
         )
     }

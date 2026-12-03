@@ -14,6 +14,7 @@ import com.x2f.demo.core.network.WalletAddResult
 import com.x2f.demo.core.network.X2fApiEndpoints
 import com.x2f.demo.core.network.X2fApiError
 import com.x2f.demo.core.network.X2fApiException
+import com.x2f.demo.core.network.X2fCookieJar
 import com.x2f.demo.core.network.X2fSite
 import com.x2f.demo.core.network.retryAfterSeconds
 import com.x2f.demo.core.network.webOriginOf
@@ -22,9 +23,11 @@ import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
+import io.ktor.http.Cookie
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.Job
@@ -59,10 +62,16 @@ class X2fApiEndpointsTest {
             requests += request
             reply(status, body, headers)
         }
+        val jar = X2fCookieJar()
+        runBlocking {
+            jar.addCookie(Url("https://x2f.example/"), Cookie("__Host-x2f_session", "tok", maxAge = 3600, path = "/", secure = true, httpOnly = true))
+            jar.addCookie(Url("https://staff.x2f.example/"), Cookie("__Host-x2f_staff", "stok", maxAge = 3600, path = "/", secure = true, httpOnly = true))
+        }
         return X2fApiEndpoints(
-            trader = X2fSite(baseUrlProvider = { serverUrl }, sessionCookieProvider = { "__Host-x2f_session=tok" }),
-            staff = X2fSite(baseUrlProvider = { "https://staff.x2f.example/" }, sessionCookieProvider = { "__Host-x2f_staff=stok" }),
+            trader = X2fSite(baseUrlProvider = { serverUrl }),
+            staff = X2fSite(baseUrlProvider = { "https://staff.x2f.example/" }),
             engine = engine,
+            cookies = jar,
         )
     }
 

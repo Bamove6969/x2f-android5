@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Cloud backup and device-to-device transfer (API 31+). Same exclusion as backup_rules.xml: the
+    KeystoreVault preferences (encrypted cookie jar, pinned payout subaddress, server URL) stay on
+    this device.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="x2f_encrypted_vault.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="x2f_encrypted_vault.xml" />
+    </device-transfer>
+</data-extraction-rules>

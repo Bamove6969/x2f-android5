@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Auto Backup (API 23-30). The KeystoreVault preferences hold the encrypted cookie jar (session,
+    device and approval cookies), the pinned payout subaddress and the server URL. They must never
+    leave the device, and the Android Keystore key that decrypts them is not backed up anyway.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="x2f_encrypted_vault.xml" />
+</full-backup-content>

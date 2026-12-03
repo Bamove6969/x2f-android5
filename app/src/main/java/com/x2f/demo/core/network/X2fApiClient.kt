@@ -43,6 +43,7 @@ data class ApiOffersEnvelope(
  */
 class X2fApiClient(
     private val baseUrlProvider: () -> String,
+    /** The `Cookie` header, read from the shared [X2fCookieJar] ([X2fCookieJar.cookieHeaderProvider]). */
     private val sessionCookieProvider: () -> String?,
 ) {
     private val jsonConfig = Json {
