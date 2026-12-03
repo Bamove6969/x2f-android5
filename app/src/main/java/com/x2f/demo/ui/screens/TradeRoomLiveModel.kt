@@ -1,7 +1,6 @@
 package com.x2f.demo.ui.screens
 
 import com.x2f.demo.core.state.paySecured
-
 import com.x2f.demo.core.network.X2fStreamState
 import com.x2f.demo.core.security.EscrowOutcome
 import com.x2f.demo.core.state.LiveChatMessage

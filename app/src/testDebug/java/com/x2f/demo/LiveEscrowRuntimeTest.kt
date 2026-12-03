@@ -307,10 +307,16 @@ class LiveEscrowRuntimeTest {
         val live = java.util.concurrent.atomic.AtomicInteger()
         val maxLive = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var closeDelayMs = 0L
+
+        /** The daemon is unreachable: every incoming() read (so funds()) fails with daemon-unavailable. */
+        @Volatile var daemonDown = false
         private fun wrap(s: MultisigSession): MultisigSession {
             maxLive.accumulateAndGet(live.incrementAndGet(), ::maxOf)
             val closed = java.util.concurrent.atomic.AtomicBoolean()
             return object : MultisigSession by s {
+                override suspend fun incoming() =
+                    if (daemonDown) throw com.x2f.demo.core.escrow.EscrowEngineException(com.x2f.demo.core.escrow.EscrowEngineException.DAEMON_UNAVAILABLE, "down") else s.incoming()
+
                 override suspend fun close() {
                     if (closeDelayMs > 0) delay(closeDelayMs)
                     closes.incrementAndGet()
@@ -918,6 +924,27 @@ class LiveEscrowRuntimeTest {
         b.act(EscrowRunAction.Paid(maxFiat))
         assertEquals(take.toString(), buyer.record()!!.acceptedAtomic)
         until("seller got the buyer's signed amount") { seller.record()?.paidPending != null }
+    }
+
+    @Test
+    fun thePayoutRefusalClearsOnConfirmEvenWhileFundsCannotBeRead() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        state = "secured"
+        until("payout refusal") { b.status.value.refusal == "payout-not-confirmed" && b.status.value.payoutToConfirm == buyerPayout }
+        // The daemon goes away: every tick now returns before it recomputes the refusal.
+        buyer.engine.daemonDown = true
+        b.tick()
+        assertEquals("payout-not-confirmed", b.status.value.refusal)
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        repeat(5) {
+            b.tick()
+            delay(50)
+        }
+        assertNull(b.status.value.payoutToConfirm)
+        assertNull(b.status.value.refusal) // never "Confirm your payout wallet first" with no prompt to confirm it
+        assertEquals(EscrowRunPhase.READY, b.status.value.phase)
     }
 
     @Test
