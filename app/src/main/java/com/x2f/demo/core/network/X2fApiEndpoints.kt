@@ -1303,6 +1303,21 @@ class TradesApi internal constructor(private val t: X2fTransport) {
     suspend fun paymentProof(code: String, body: PaymentProofRequest): PaymentProofDto =
         t.send(HttpMethod.Post, seg("v1", "trades", code, "payment-proof"), t.encode(PaymentProofRequest.serializer(), body), PaymentProofDto.serializer())
 
+    /**
+     * `POST /v1/trades/:code/identity` → 201: this device's per-trade escrow identity with its proof
+     * (trades/identity.ts; same body as a chat identity). 409 `identity-exists` throws (the caller counts it as
+     * registered, as the web's registerIdentity does).
+     */
+    suspend fun postIdentity(code: String, body: ChatIdentityRequest) =
+        t.sendUnit(HttpMethod.Post, seg("v1", "trades", code, "identity"), t.encode(ChatIdentityRequest.serializer(), body))
+
+    /**
+     * `GET /v1/trades/:code/attestation`: 200 `{ attestation, sig }` (untrusted: verified on the device), or 202
+     * `{ status: 'pending' }`. 409 `attestation-refused` and `trade-closed` throw.
+     */
+    suspend fun attestation(code: String): ChatAttestationDto =
+        t.get(seg("v1", "trades", code, "attestation"), ChatAttestationDto.serializer())
+
     /** `GET /v1/trades/:code/ruling-statement`: the signed statement, or null on 204 (no ruling statement yet). */
     suspend fun rulingStatement(code: String): RulingStatementEnvelopeDto? {
         val answer = t.exchange(HttpMethod.Get, seg("v1", "trades", code, "ruling-statement"))

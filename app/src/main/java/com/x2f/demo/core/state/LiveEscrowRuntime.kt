@@ -1,0 +1,1117 @@
+package com.x2f.demo.core.state
+
+import com.x2f.demo.core.crypto.AttestationSelf
+import com.x2f.demo.core.crypto.AttestationVerdict
+import com.x2f.demo.core.crypto.AttestationErrorCode
+import com.x2f.demo.core.crypto.ChatIdentity
+import com.x2f.demo.core.crypto.ChatProtocolV2
+import com.x2f.demo.core.crypto.ChatRole
+import com.x2f.demo.core.crypto.ChatSodium
+import com.x2f.demo.core.crypto.ConfirmedDeal
+import com.x2f.demo.core.crypto.ModAttestation
+import com.x2f.demo.core.crypto.PayloadValue
+import com.x2f.demo.core.crypto.VerifiedAttestation
+import com.x2f.demo.core.escrow.ConfirmedTradeRecord
+import com.x2f.demo.core.escrow.DerivedEscrowAddress
+import com.x2f.demo.core.escrow.EscrowAddressCheck
+import com.x2f.demo.core.escrow.EscrowEngineException
+import com.x2f.demo.core.escrow.EscrowPartyChannel
+import com.x2f.demo.core.escrow.EscrowSettlePolicy
+import com.x2f.demo.core.escrow.EscrowTransport
+import com.x2f.demo.core.escrow.EscrowWalletEngine
+import com.x2f.demo.core.escrow.Funds
+import com.x2f.demo.core.escrow.LocalEscrowStore
+import com.x2f.demo.core.escrow.Outcome
+import com.x2f.demo.core.escrow.PaidPayload
+import com.x2f.demo.core.escrow.PartyError
+import com.x2f.demo.core.escrow.PartyListener
+import com.x2f.demo.core.escrow.PolicyContext
+import com.x2f.demo.core.escrow.PolicyDeal
+import com.x2f.demo.core.escrow.PolicyOwn
+import com.x2f.demo.core.escrow.PolicyRuling
+import com.x2f.demo.core.escrow.PolicySignedTerms
+import com.x2f.demo.core.escrow.PolicyTakeDeal
+import com.x2f.demo.core.escrow.PolicyTrade
+import com.x2f.demo.core.escrow.SignalDeal
+import com.x2f.demo.core.escrow.SignalType
+import com.x2f.demo.core.escrow.SignalsChannel
+import com.x2f.demo.core.escrow.SignalsListener
+import com.x2f.demo.core.escrow.SignalsSession
+import com.x2f.demo.core.escrow.SignalsStateStore
+import com.x2f.demo.core.escrow.SignalsVault
+import com.x2f.demo.core.network.ChatAttestationDto
+import com.x2f.demo.core.network.ChatIdentityRequest
+import com.x2f.demo.core.network.RelayTransport
+import com.x2f.demo.core.network.RulingStatementEnvelopeDto
+import com.x2f.demo.core.network.TradeViewDto
+import com.x2f.demo.core.network.X2fApiEndpoints
+import com.x2f.demo.core.network.X2fApiException
+import com.x2f.demo.core.security.PayoutPinStore
+import com.x2f.demo.core.security.RulingStatementCheck
+import com.x2f.demo.core.security.SettlementKind
+import com.x2f.demo.core.security.SignedRecovery
+import com.x2f.demo.core.security.normalizeTradeCode
+import com.x2f.demo.core.security.verifyRulingStatement
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.math.BigInteger
+import java.util.Base64
+
+/*
+ * The live escrow runtime (Track 14): web apps/web/src/escrow/runtime.ts for one trade at a time, as far as
+ * Android runs it. Per trade ([TradeEscrowRun]):
+ *
+ *   1. the trade identity: made once (seed in KeystoreVault, [EscrowRunStore]) and registered with its proof
+ *      (`POST /v1/trades/:code/identity`; 409 identity-exists counts as registered);
+ *   2. the moderation attestation: polled (`GET /v1/trades/:code/attestation`, 202 = pending; 409
+ *      attestation-refused is `participants-mismatch`, 409 trade-closed stops quietly) and VERIFIED on this
+ *      device ([ModAttestation.verifyAttestation]) against the pinned modSigningPublic, the trade this device
+ *      confirmed, its own address, and the time to pay and method the trade view shows (the first time to pay
+ *      that verified is kept). Kept as served and verified again on every start;
+ *   3. the signals channel (trade.terms, trade.paid) and the multisig party
+ *      ([EscrowPartyChannel.forAttestation], the selected wallet engine) on the relay
+ *      ([EscrowTransportFactory]: RelayTransport wss in production), each resumed from its own store;
+ *   4. once the party's ready() resolves: the derived address is checked and committed
+ *      ([EscrowAddressCheck.commit] into [LocalEscrowStore]) and only then shown;
+ *   5. a loop (every pollMs) that reads the trade view and this device's own funds(), grows the trade size by
+ *      [EscrowSettlePolicy.deviceAmount] before paid, and settles only outcomes [EscrowSettlePolicy.cosignPolicy]
+ *      allows: the release by agreement (the seller's tap builds it, the buyer co-signs it on its own as the web's
+ *      autoKind), refunds the view asks for, and in a dispute ONLY the set a ruling statement verified on this
+ *      device against modSigningPublic and this party's own derived escrow address fixes.
+ *
+ * Invariants kept 1:1 with the web: nothing pays the buyer unless its payout address is pinned here
+ * ([PayoutPinStore], `PinnedPayout`); the buyer is asked to confirm it (`payoutToConfirm`) only while a payout
+ * to it is still ahead: never on a closed or lapsed trade, never while settling anything but a release, and
+ * never under a verified seller ruling that does not pay the buyer (round 1 or 2). The amount: the buyer fixes
+ * it at its own "I've paid" tap; the seller only from the buyer's signed trade.paid; a release is bound to the
+ * amount of the first release handed over. A stored intent goes back to the party first after a restart.
+ *
+ * Not ported (see the hand-off notes): the after-close keep rules and settled-without-device proofs, the
+ * after-refund pay form, the payment-instructions hash check, the growth rebind (gap 2), buyer-cancel and
+ * mutual-cancel taps, chat preparation.
+ */
+
+/** The API calls the escrow runtime makes. */
+interface EscrowRuntimeApi {
+    suspend fun trade(code: String): TradeViewDto
+
+    /** Throws X2fApiException; 409 identity-exists is handled by the caller. */
+    suspend fun registerIdentity(code: String, body: ChatIdentityRequest)
+
+    suspend fun attestation(code: String): ChatAttestationDto
+
+    suspend fun rulingStatement(code: String): RulingStatementEnvelopeDto?
+}
+
+fun X2fApiEndpoints.asEscrowRuntimeApi(): EscrowRuntimeApi {
+    val api = this
+    return object : EscrowRuntimeApi {
+        override suspend fun trade(code: String): TradeViewDto = api.trades.get(code)
+        override suspend fun registerIdentity(code: String, body: ChatIdentityRequest) = api.trades.postIdentity(code, body)
+        override suspend fun attestation(code: String): ChatAttestationDto = api.trades.attestation(code)
+        override suspend fun rulingStatement(code: String): RulingStatementEnvelopeDto? = api.trades.rulingStatement(code)
+    }
+}
+
+/** Opens a relay transport for one role on one channel (the web's `deps.transport`). */
+fun interface EscrowTransportFactory {
+    fun open(channel: String, role: ChatRole, me: ChatIdentity, scope: CoroutineScope): EscrowTransport
+
+    companion object {
+        /** RelayTransport (wss) to [relayUrl]. */
+        fun relay(relayUrl: String) = EscrowTransportFactory { channel, role, me, scope -> RelayTransport(relayUrl, channel, role, me, scope) }
+    }
+}
+
+enum class EscrowRunPhase { IDLE, REGISTERING, VERIFYING, SETTING_UP, READY, SIGNING, DONE, ERROR }
+
+/**
+ * What the trade room shows of the run (web EscrowStatus). [escrowAddress] is ONLY the address this device's
+ * own party derived, both peers confirmed and [EscrowAddressCheck] committed; [payoutToConfirm] the buyer's
+ * payout while the prompt shows. [toString] shows neither.
+ */
+data class EscrowRunStatus(
+    val phase: EscrowRunPhase = EscrowRunPhase.IDLE,
+    /** `participants-mismatch`, `deal-mismatch`, `escrow-failed`, or null. */
+    val error: String? = null,
+    val retryable: Boolean = false,
+    /** Web EscrowRefusal, or null. */
+    val refusal: String? = null,
+    val role: String? = null,
+    val escrowAddress: String? = null,
+    /** funds().balance at the last reading. */
+    val receivedAtomic: BigInteger? = null,
+    /** The confirmed (>= 1) incoming sum at the last reading. */
+    val confirmedAtomic: BigInteger? = null,
+    /** The amount this device accepts for a release now, and its fiat total at the locked rate. */
+    val amountAtomic: BigInteger? = null,
+    val fiatCents: BigInteger? = null,
+    val payoutToConfirm: String? = null,
+    val paidRecorded: Boolean = false,
+    val intentKind: String? = null,
+    /** This device's part of the settle in flight is handed to the counterpart (party settleSent). */
+    val handedOff: Boolean = false,
+    /** The verified ruling's winner, or null. */
+    val rulingWinner: String? = null,
+) {
+    override fun toString(): String = "EscrowRunStatus(phase=$phase, error=$error, refusal=$refusal, role=$role, ready=${escrowAddress != null}, intent=$intentKind)"
+}
+
+/** A tap on the trade room (web EscrowAction, the parts Android runs). */
+sealed interface EscrowRunAction {
+    /** The seller's release. */
+    data object Release : EscrowRunAction
+
+    /** The buyer's "I've paid" with the total it confirmed. */
+    data class Paid(val fiatCents: BigInteger) : EscrowRunAction
+
+    /** The buyer confirmed [address] (as the prompt showed it) is its own wallet. */
+    data class ConfirmPayout(val address: String) : EscrowRunAction {
+        override fun toString(): String = "ConfirmPayout(<redacted>)"
+    }
+}
+
+/** A tap the run refused; [reason] is a fixed code (never secret text). */
+class EscrowRunRefused(val reason: String) : Exception(reason)
+
+/** What the room holds of a run. */
+interface EscrowRunHandle {
+    val status: StateFlow<EscrowRunStatus>
+
+    /** Throws [EscrowRunRefused]. */
+    suspend fun act(action: EscrowRunAction)
+}
+
+/** The room's way to the process's runs: [open] the run of a trade this device confirmed (null: none here), [close] it on teardown. */
+interface EscrowRunSource {
+    suspend fun open(code: String): EscrowRunHandle?
+
+    fun close(code: String)
+}
+
+/** Everything a run needs (one set per process). */
+class EscrowRuntimeDeps(
+    val api: EscrowRuntimeApi,
+    /** KeystoreVault (durable writes): the run record, the party state, the signals state. */
+    val vault: SignalsVault,
+    val localStore: LocalEscrowStore,
+    val pins: PayoutPinStore,
+    val engine: () -> EscrowWalletEngine,
+    val transports: EscrowTransportFactory,
+    val modSigningPublicHex: String,
+    val feeWallets: FeeWallets,
+    val pollMs: Long = 5_000,
+    val rulingPollMs: Long = 30_000,
+    val partyResendMs: Long = 3_000,
+    val now: () -> Long = System::currentTimeMillis,
+    val newSeed: () -> ByteArray = { ChatSodium.randomBytes(32) },
+) {
+    override fun toString(): String = "EscrowRuntimeDeps"
+}
+
+/**
+ * The process's escrow runs, one per trade code ([open] / [close]); [starter] is the trade start's hand-off
+ * ([TradeEscrowStarter]). Runs live in children of [scope].
+ */
+class LiveEscrowRuntime(private val deps: EscrowRuntimeDeps, private val scope: CoroutineScope) : EscrowRunSource {
+    private val lock = Mutex()
+    private val runs = HashMap<String, TradeEscrowRun>()
+
+    /** The running run of [code], starting it (resumed from its stores) when none runs. Null when this device confirmed no such trade. */
+    override suspend fun open(code: String): TradeEscrowRun? = open(code, null)
+
+    suspend fun open(code: String, confirmed: ConfirmedTradeRecord?): TradeEscrowRun? = lock.withLock {
+        val c = normalizeTradeCode(code) ?: return null
+        runs[c]?.let { if (!it.halted) return it }
+        val rec = confirmed ?: try {
+            deps.localStore.readConfirmed(c)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        if (rec.code != c) return null
+        TradeEscrowRun(c, rec, deps, CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))).also {
+            runs[c] = it
+            it.start()
+        }
+    }
+
+    /** Stops the run of [code] (party.stop(), signals stop), at once and in the runtime's scope. */
+    override fun close(code: String) {
+        val c = normalizeTradeCode(code) ?: return
+        scope.launch(NonCancellable) {
+            val run = lock.withLock { runs.remove(c) } ?: return@launch
+            run.halt()
+        }
+    }
+
+    suspend fun closeAll() {
+        val all = lock.withLock { runs.values.toList().also { runs.clear() } }
+        withContext(NonCancellable) { all.forEach { it.halt() } }
+    }
+
+    /**
+     * The trade start's hand-off: starts the run of [code] from [confirmed] and returns once the trade identity
+     * is registered (the attestation then needs the counterparty too, which may take long: the room shows the
+     * rest). Throws when the run failed before that.
+     */
+    fun starter(): TradeEscrowStarter = TradeEscrowStarter { code, confirmed ->
+        val run = open(code, confirmed) ?: throw IllegalStateException("escrow: not started")
+        val s = run.status.first { it.phase == EscrowRunPhase.ERROR || it.phase.ordinal >= EscrowRunPhase.VERIFYING.ordinal }
+        if (s.phase == EscrowRunPhase.ERROR) throw IllegalStateException("escrow: ${s.error}")
+    }
+
+    override fun toString(): String = "LiveEscrowRuntime"
+}
+
+/** One trade's run (web runtime.ts `Run`). Make it through [LiveEscrowRuntime]. */
+class TradeEscrowRun internal constructor(
+    val code: String,
+    private val confirmed: ConfirmedTradeRecord,
+    private val deps: EscrowRuntimeDeps,
+    private val scope: CoroutineScope,
+) : EscrowRunHandle {
+    private val role: ChatRole = ChatRole.of(confirmed.role) ?: throw IllegalArgumentException("not a trader")
+    private val runStore = EscrowRunStore(deps.vault)
+    private val signalsStore = SignalsStateStore(deps.vault)
+    private val _status = MutableStateFlow(EscrowRunStatus(role = confirmed.role))
+    override val status: StateFlow<EscrowRunStatus> = _status.asStateFlow()
+
+    private val saveLock = Mutex()
+    private val tickLock = Mutex()
+    private val recLock = Any()
+    private lateinit var rec: EscrowRunRecord
+    private var me: ChatIdentity? = null
+
+    @Volatile var halted = false
+        private set
+
+    @Volatile private var attested: VerifiedAttestation? = null
+    @Volatile private var channel: EscrowPartyChannel? = null
+    @Volatile private var signals: SignalsChannel? = null
+    @Volatile private var signalsSession: SignalsSession? = null
+    @Volatile private var derived: DerivedEscrowAddress? = null
+    @Volatile private var view: TradeViewDto? = null
+    @Volatile private var pinned = false
+    @Volatile private var ruling: VerifiedRulingRef? = null
+    @Volatile private var rulingAskedAt: Long? = null
+    @Volatile private var lastFunds: Funds? = null
+    @Volatile private var refusal: String? = null
+
+    private val inflight = HashSet<String>()
+    private val refused = HashSet<String>()
+    private val exhausted = HashSet<String>()
+    private val unbuildable = HashSet<String>()
+
+    private class VerifiedRulingRef(val statement: RulingStatementEnvelopeDto, val winner: String, val paysTo: List<String>)
+
+    private val deal = confirmed.deal
+    private val takeAtomic = BigInteger(deal.takeAmountAtomic)
+    private val centsPerXmr = BigInteger(deal.centsPerXmr)
+
+    // ── lifecycle ────────────────────────────────────────────────────
+
+    internal fun start() {
+        scope.launch {
+            try {
+                run()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (!halted) fail("escrow-failed", retryable = true)
+            }
+        }
+    }
+
+    /** Stops the run for good: no step starts after this; the party stops (its wallet closes), the signals stop. */
+    suspend fun halt() {
+        if (halted) return
+        halted = true
+        withContext(NonCancellable) {
+            signals?.stop()
+            channel?.stop()
+        }
+        scope.cancel()
+    }
+
+    private fun set(phase: EscrowRunPhase) {
+        if (!halted && _status.value.phase != EscrowRunPhase.ERROR) _status.update { it.copy(phase = phase) }
+    }
+
+    private fun fail(code: String, retryable: Boolean = false) {
+        _status.update { it.copy(phase = EscrowRunPhase.ERROR, error = code, retryable = retryable) }
+        scope.launch { halt() }
+    }
+
+    private fun mutate(change: (EscrowRunRecord) -> EscrowRunRecord): EscrowRunRecord = synchronized(recLock) { change(rec).also { rec = it } }
+
+    private fun current(): EscrowRunRecord = synchronized(recLock) { rec }
+
+    private suspend fun persist() = saveLock.withLock { runStore.save(current()) }
+
+    // ── the run (web run()) ──────────────────────────────────────────
+
+    private suspend fun run() {
+        val stored = runStore.load(code, confirmed.role) // bad-record throws: never a fresh identity over a lost one
+        rec = stored ?: EscrowRunRecord(
+            code = code,
+            role = confirmed.role,
+            identitySeed = Base64.getEncoder().encodeToString(deps.newSeed()),
+            identityCreatedAt = deps.now(),
+            sizeAtomic = deal.takeAmountAtomic,
+        ).also { r -> runStore.save(r) } // the identity is stored before it is ever registered
+        val identity = ChatIdentity.fromSeed(Base64.getDecoder().decode(current().identitySeed))
+        me = identity
+
+        if (!current().registered) {
+            set(EscrowRunPhase.REGISTERING)
+            val proof = ModAttestation.signIdentityProof(code, role, identity)
+            while (!halted) {
+                val ok = try {
+                    deps.api.registerIdentity(code, ChatIdentityRequest(identity.signPublic, identity.boxPublic, proof))
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: X2fApiException) {
+                    if (e.status == 409 && e.error.code == "identity-exists") true
+                    else if (e.status == 409 && e.error.code == "identity-conflict") return fail("participants-mismatch")
+                    else false
+                } catch (_: Exception) {
+                    false
+                }
+                if (ok) break
+                delay(deps.pollMs)
+            }
+            if (halted) return
+            mutate { it.copy(registered = true) }
+            persist()
+        }
+
+        set(EscrowRunPhase.VERIFYING)
+        var att: Pair<kotlinx.serialization.json.JsonObject, String>? = current().attestation?.let { a -> a to (current().sig ?: "") }
+        while (att == null && !halted) {
+            val got = try {
+                deps.api.attestation(code)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: X2fApiException) {
+                if (e.status == 409 && e.error.code == "attestation-refused") return fail("participants-mismatch")
+                if (e.status == 409 && e.error.code == "trade-closed") return set(EscrowRunPhase.IDLE)
+                null
+            } catch (_: Exception) {
+                null
+            }
+            val a = got?.attestation as? kotlinx.serialization.json.JsonObject
+            if (got != null && !got.pending && a != null) att = a to (got.sig ?: "") else delay(deps.pollMs)
+        }
+        val (attestation, sig) = att ?: return
+        val view0 = retrying { deps.api.trade(code) } ?: return
+        val shown = view0.payWindowMin.takeIf { it > 0 } ?: return fail("deal-mismatch")
+        val first = current().payWindowMin
+        if (first != null && first != shown) return fail("deal-mismatch")
+        val verdict = ModAttestation.verifyAttestation(
+            attestation,
+            sig,
+            ModAttestation.attestationKeys(deps.modSigningPublicHex),
+            AttestationSelf(
+                trade = code,
+                role = role,
+                signPublic = identity.signPublic,
+                boxPublic = identity.boxPublic,
+                deal = ConfirmedDeal(
+                    poster = deal.poster,
+                    takeAmountAtomic = takeAtomic,
+                    currency = deal.currency,
+                    centsPerXmr = centsPerXmr,
+                    maxFiatCents = BigInteger(deal.maxFiatCents),
+                    lienRecoveryAtomic = confirmed.lienRecoveryAtomic?.let(::BigInteger),
+                    sellerLienRecoveryAtomic = confirmed.sellerLienRecoveryAtomic?.let(::BigInteger),
+                    buyerFeeOwedAtomic = confirmed.buyerFeeOwedAtomic?.let(::BigInteger),
+                    sellerFeeOwedAtomic = confirmed.sellerFeeOwedAtomic?.let(::BigInteger),
+                ),
+                ownAddress = confirmed.ownAddress,
+                payWindowMin = shown,
+                methodId = view0.methodId,
+                nowMs = deps.now(),
+                identityCreatedAtMs = current().identityCreatedAt,
+                takenAt = view0.takenAt,
+            ),
+        )
+        val verified = when (verdict) {
+            is AttestationVerdict.Refused -> return fail(
+                ModAttestation.escrowFailureFor(verdict.code),
+                retryable = verdict.code == AttestationErrorCode.BAD_TIME,
+            )
+            is AttestationVerdict.Verified -> verdict.attestation
+        }
+        attested = verified
+        if (current().attestation == null || first == null) {
+            mutate { it.copy(attestation = attestation, sig = sig, payWindowMin = shown) }
+            persist()
+        }
+        if (halted) return
+        startSignals(verified, identity)
+        if (halted) return
+        startParty(verified, identity)
+        set(EscrowRunPhase.SETTING_UP)
+
+        // A stored outcome goes back to the party first, so a resumed party carries on with exactly it.
+        loadView()
+        checkPin()
+        current().intent?.let { i -> if (!i.done) i.outcome?.toOutcome()?.let { settle(it) } }
+        while (!halted) {
+            tick()
+            delay(deps.pollMs)
+        }
+    }
+
+    private suspend fun <T> retrying(call: suspend () -> T): T? {
+        while (!halted) {
+            try {
+                return call()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                delay(deps.pollMs)
+            }
+        }
+        return null
+    }
+
+    private fun startSignals(a: VerifiedAttestation, identity: ChatIdentity) {
+        val terms = a.terms ?: return fail("participants-mismatch")
+        val signalDeal = SignalDeal.of(deal) ?: return fail("deal-mismatch")
+        val ch = ChatProtocolV2.channelFor(code, "signals")
+        val listener = object : SignalsListener {
+            // Folded into the run record (idempotent) and saved before the signals state is.
+            override fun absorb(type: SignalType, from: ChatRole, payload: PayloadValue.Obj) {
+                if (type != SignalType.PAID || from != ChatRole.BUYER || role != ChatRole.SELLER) return
+                val amount = (payload["amountAtomic"] as? PayloadValue.Big)?.value ?: return
+                val total = (payload["fiatCents"] as? PayloadValue.Big)?.value ?: return
+                mutate { absorbPaid(it, amount, total) }
+            }
+        }
+        // The session sends through the transport the channel owns.
+        val transport = deps.transports.open(ch, role, identity, scope)
+        val sending = SignalsSession(
+            channel = ch,
+            role = role,
+            me = identity,
+            participants = a.participants,
+            initial = signalsStore.load(ch),
+            ownAddress = confirmed.ownAddress,
+            deal = signalDeal,
+            attestedTheirAddress = if (role == ChatRole.BUYER) terms.sellerRefund else terms.buyerPayout,
+            save = { s ->
+                persist()
+                signalsStore.save(s)
+            },
+            sendFrame = transport::send,
+            listener = listener,
+        )
+        signalsSession = sending
+        signals = SignalsChannel(sending, transport, listener).also { it.start(scope) }
+    }
+
+    private fun startParty(a: VerifiedAttestation, identity: ChatIdentity) {
+        val transport = deps.transports.open(ChatProtocolV2.channelFor(code, "escrow"), role, identity, scope)
+        val c = EscrowPartyChannel.forAttestation(
+            attestation = a,
+            me = identity,
+            engine = deps.engine(),
+            vault = deps.vault,
+            transport = transport,
+            listener = object : PartyListener {
+                // Inside the party's step: the commit runs after it, never under the party's lock.
+                override fun onReady(address: DerivedEscrowAddress) {
+                    scope.launch { commitAddress(address) }
+                }
+
+                override fun onReadyRefused(code: String) {
+                    if (code != PartyError.STOPPED && !halted) fail("escrow-failed", retryable = code !in INTEGRITY)
+                }
+            },
+            resendMs = deps.partyResendMs,
+        )
+        channel = c
+        c.start(scope)
+    }
+
+    /** ready(): the derived address is checked against the attestation and the confirmed trade, written once, and only then shown. */
+    private suspend fun commitAddress(address: DerivedEscrowAddress) {
+        val a = attested ?: return
+        try {
+            EscrowAddressCheck.commit(deps.localStore, address, a, confirmed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return fail("escrow-failed")
+        }
+        derived = address
+        _status.update { it.copy(escrowAddress = address.address) }
+        set(EscrowRunPhase.READY)
+        tickNow()
+    }
+
+    private fun tickNow() {
+        scope.launch { tick() }
+    }
+
+    // ── the loop (web tick()) ────────────────────────────────────────
+
+    private suspend fun loadView() {
+        view = try {
+            deps.api.trade(code)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            view
+        }
+    }
+
+    private suspend fun checkPin() {
+        if (role != ChatRole.BUYER) return
+        pinned = deps.pins.isPinned(confirmed.ownAddress)
+    }
+
+    /** One pass. Public for tests (the loop runs it every pollMs). */
+    suspend fun tick() = tickLock.withLock { tickLocked() }
+
+    private suspend fun tickLocked() {
+        val c = channel ?: return
+        if (halted) return
+        checkPin()
+        loadView()
+        val v = view ?: return
+        val f = try {
+            c.funds()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PartyError) {
+            if (e.code != PartyError.STOPPED) fail("escrow-failed", retryable = e.code !in INTEGRITY)
+            return
+        } catch (e: EscrowEngineException) {
+            if (e.code != EscrowEngineException.DAEMON_UNAVAILABLE) fail("escrow-failed", retryable = true)
+            return refresh()
+        } catch (_: Exception) {
+            return refresh()
+        }
+        lastFunds = f
+        if (derived == null) return refresh() // nothing is settled before this party checked the address itself
+        val closed = v.state in CLOSED
+        if (closed) {
+            // The trade closed: this device's own open settle counts as done once its own wallet proves it landed.
+            val i = current().intent
+            if (i != null && !i.done) {
+                val o = i.outcome?.toOutcome()
+                val landed = o?.let { runCatching { c.landed(it) }.getOrNull() }
+                if (landed != null) {
+                    mutate { it.copy(intent = i.copy(done = true)) }
+                    persist()
+                }
+            }
+            return refresh()
+        }
+        if (!viewMatches(v)) {
+            refusal = "view-mismatch"
+            return refresh()
+        }
+        var changed = false
+        val r0 = current()
+        if (!r0.paidSeen && (v.paidAt != null || v.state == "paid")) {
+            mutate { it.copy(paidSeen = true) }
+            changed = true
+        }
+        val r1 = current()
+        val sellerWaiting = role == ChatRole.SELLER && r1.acceptedAtomic == null && !r1.paidRefused
+        if ((!r1.paidSeen || sellerWaiting) && (v.state in GROW_STATES || (sellerWaiting && v.state in SELLER_WAIT_STATES)) && f.balance.signum() > 0) {
+            val terms = attested?.terms
+            val size = try {
+                EscrowSettlePolicy.deviceAmount(
+                    PolicyTakeDeal(deal.poster, takeAtomic.longValueExact(), deal.currency, centsPerXmr, BigInteger(deal.maxFiatCents)),
+                    BigInteger(r1.sizeAtomic).longValueExact(),
+                    f.balance.longValueExact(),
+                    f.unlocked.longValueExact(),
+                    terms?.sellerLienRecovery?.amountAtomic?.longValueExact() ?: 0L,
+                    terms?.sellerFeeOwedAtomic?.longValueExact() ?: 0L,
+                )
+            } catch (_: Exception) {
+                null
+            }
+            if (size != null && size.toString() != r1.sizeAtomic) {
+                mutate { it.copy(sizeAtomic = size.toString()) }
+                changed = true
+            }
+        }
+        if (fixPending()) changed = true
+        val outcomeKey = current().intent?.outcome?.toOutcome()?.let(::key)
+        refusal = refusalFor(v)
+            ?: (if (payoutUnconfirmed()) "payout-not-confirmed" else null)
+            ?: (if (outcomeKey != null && outcomeKey in unbuildable) "release-unbuildable" else if (outcomeKey != null && outcomeKey in exhausted) "attempts-exhausted" else null)
+
+        if (v.state == "disputed" && rulingTick(f, changed)) return refresh()
+        val r = current()
+        val tapped = r.intent != null && !r.intent.auto
+        val tapHolds = tapped && (r.intent!!.done || (r.intent.kind != KIND_RULING && viewSupports(r.intent.kind, v)))
+        val committedHold = r.intent?.outcome != null && !r.intent.done && committedTo(r.intent.outcome.builder)
+        if (!tapHolds && !committedHold && !(r.intent?.auto == true && r.intent.done)) {
+            val kind = autoKind(v)
+            if (kind != null && (tapped || r.intent?.kind != kind)) {
+                mutate { it.copy(intent = IntentRecord(kind, null, done = false, auto = true)) }
+                changed = true
+            } else if (kind == null && tapped) {
+                mutate { it.copy(intent = null) }
+                changed = true
+            }
+        }
+        val i = current().intent
+        if (i != null && i.kind != KIND_RULING && !i.done && f.balance.signum() > 0 && f.balance == f.unlocked) {
+            val ctx = context(f.balance, refundOnly = i.kind != "release")
+            var o = ctx?.let { EscrowSettlePolicy.outcomeFor(kindOf(i.kind) ?: return@let null, it) }
+            if (o != null && ctx != null && i.kind == "release") {
+                // I1: a release is bound to the amount of the first release ever handed over.
+                val bound = current().releaseBoundAtomic
+                val amount = ctx.deal.amountAtomic.toString()
+                if (bound == null) {
+                    mutate { it.copy(releaseBoundAtomic = amount) }
+                    changed = true
+                } else if (bound != amount) {
+                    o = null
+                    refusal = "amount-changed"
+                }
+            }
+            if (o != null && key(o) != i.outcome?.toOutcome()?.let(::key)) {
+                mutate { it.copy(intent = i.copy(outcome = OutcomeRecord.of(o))) }
+                changed = true
+            }
+            if (changed) persist()
+            if (o != null) settle(o)
+        } else if (changed) {
+            persist()
+        }
+        refresh()
+    }
+
+    /** Web rulingTick: a verified ruling's set is the one outcome this device works toward while disputed. */
+    private suspend fun rulingTick(f: Funds, changedIn: Boolean): Boolean {
+        var changed = changedIn
+        val saved = current().intent?.takeIf { it.kind == KIND_RULING }
+        if (saved?.done == true) {
+            if (changed) persist()
+            return true
+        }
+        if (committedElsewhere()) {
+            if (changed) persist()
+            return false
+        }
+        loadRuling()
+        val g = ruling
+        val ctx = if (g != null && f.balance.signum() > 0 && f.balance == f.unlocked) context(f.balance, refundOnly = g.winner == "seller", ruling = true) else null
+        val o = if (ctx != null && g != null) EscrowSettlePolicy.rulingOutcomeFor(ctx, ChatRole.of(g.winner)!!) else null
+        if (o == null) {
+            if (saved == null) return false
+            if (changed) persist()
+            return true
+        }
+        if (saved == null || saved.outcome?.toOutcome()?.let(::key) != key(o)) {
+            mutate { it.copy(intent = IntentRecord(KIND_RULING, OutcomeRecord.of(o), done = false, auto = true)) }
+            changed = true
+        }
+        if (changed) persist()
+        settle(o)
+        return true
+    }
+
+    /**
+     * Web loadRuling: the moderation service's signed statement (untrusted), verified HERE against the pinned
+     * modSigningPublic, this trade and the escrow address this device's own party derived. The first verified
+     * winner is recorded; a later statement with another winner is never taken.
+     */
+    private suspend fun loadRuling() {
+        if (ruling != null) return
+        val address = derived ?: return
+        val t = deps.now()
+        rulingAskedAt?.let { if (t - it < deps.rulingPollMs) return }
+        rulingAskedAt = t
+        val got = try {
+            deps.api.rulingStatement(code)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        } ?: return
+        val check = verifyRulingStatement(got.statement, got.sig, deps.modSigningPublicHex, code, address.address)
+        if (check !is RulingStatementCheck.Ok) return
+        val winner = check.statement.winner
+        val recorded = current().rulingWinner
+        if (recorded != null && recorded != winner) return
+        ruling = VerifiedRulingRef(got, winner, check.statement.payouts.map { it.address })
+        if (recorded == null) {
+            mutate { it.copy(rulingWinner = winner) }
+            persist()
+        }
+    }
+
+    private fun committedTo(builder: String): Boolean = channel?.party?.committedBuilder()?.wire == builder
+
+    private fun committedElsewhere(): Boolean {
+        val b = channel?.party?.committedBuilder() ?: return false
+        return b != ChatRole.MOD
+    }
+
+    /** Web settle(): the one place this device hands an outcome to its party, through cosignPolicy over exactly what it pays. */
+    private suspend fun settle(o: Outcome) {
+        val c = channel ?: return
+        val k = key(o)
+        synchronized(inflight) { if (k in inflight || k in refused || k in exhausted || k in unbuildable) return }
+        val refundAddress = if (role == ChatRole.SELLER) confirmed.ownAddress else attested?.terms?.sellerRefund
+        val refundShaped = o.to.size == 1 && o.to[0].address == refundAddress
+        val ctx = context(o.to.fold(BigInteger.ZERO) { s, p -> s + p.amountAtomic }, refundShaped, o.builder == ChatRole.MOD) ?: return
+        if (!EscrowSettlePolicy.cosignPolicy(ctx, o)) return
+        synchronized(inflight) { inflight += k }
+        val pending: Deferred<String?> = try {
+            c.settle(o)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            synchronized(inflight) { inflight -= k }
+            return
+        }
+        set(EscrowRunPhase.SIGNING)
+        scope.launch {
+            try {
+                pending.await()
+                current().intent?.let { i -> mutate { it.copy(intent = i.copy(outcome = OutcomeRecord.of(o), done = true)) } }
+                persist()
+                synchronized(inflight) { inflight -= k }
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: PartyError) {
+                synchronized(inflight) { inflight -= k }
+                when {
+                    e.code == PartyError.UNBUILDABLE -> synchronized(inflight) { unbuildable += k }.also { refusal = "release-unbuildable" }
+                    e.code == PartyError.BAD_OUTCOME && e.message?.contains("already signed") == true -> synchronized(inflight) { refused += k }
+                    e.code == PartyError.BAD_OUTCOME && e.message?.contains("used up") == true -> synchronized(inflight) { exhausted += k }.also { refusal = "attempts-exhausted" }
+                    e.code == PartyError.BAD_OUTCOME || e.code == PartyError.STOPPED -> Unit
+                    else -> if (!halted) fail("escrow-failed", retryable = e.code !in INTEGRITY)
+                }
+                refresh()
+            } catch (_: Exception) {
+                synchronized(inflight) { inflight -= k }
+                if (!halted) fail("escrow-failed", retryable = true)
+            }
+        }
+    }
+
+    /** Web context(): this device's own facts, the attested terms, the view (checked against them), and a ruling verified here. */
+    private suspend fun context(balance: BigInteger, refundOnly: Boolean = false, ruling: Boolean = false): PolicyContext? {
+        val v = view ?: return null
+        val a = attested?.terms ?: return null
+        val r = current()
+        // The counterparty's terms adopted on the signals channel, and they are the attested ones.
+        val theirs = signalsSession?.state?.theirAddress ?: return null
+        val attestedTheirs = if (role == ChatRole.BUYER) a.sellerRefund else a.buyerPayout
+        if (theirs != attestedTheirs) return null
+        val size = when {
+            refundOnly -> EscrowRunStore.big(r.acceptedAtomic) ?: BigInteger(r.sizeAtomic)
+            ruling -> rulingAmount(v)
+            else -> acceptedAmount(v)
+        } ?: return null
+        val g = this.ruling
+        val d = derived
+        val policyRuling = if (v.state == "disputed" && g != null && d != null) {
+            PolicyRuling(code, d, deps.modSigningPublicHex, g.statement.statement, g.statement.sig)
+        } else {
+            null
+        }
+        return try {
+            PolicyContext(
+                role = role,
+                own = if (role == ChatRole.BUYER) {
+                    PolicyOwn(
+                        payout = deps.pins.pinned(confirmed.ownAddress),
+                        lienRecoveryAtomic = confirmed.lienRecoveryAtomic?.toLong(),
+                        buyerFeeOwedAtomic = confirmed.buyerFeeOwedAtomic?.toLong(),
+                    )
+                } else {
+                    PolicyOwn(
+                        refund = confirmed.ownAddress,
+                        sellerLienRecoveryAtomic = confirmed.sellerLienRecoveryAtomic?.toLong(),
+                        sellerFeeOwedAtomic = confirmed.sellerFeeOwedAtomic?.toLong(),
+                    )
+                },
+                balance = balance,
+                trade = PolicyTrade(
+                    state = v.state,
+                    poster = v.poster,
+                    amountAtomic = if (refundOnly) size.longValueExact() else v.amountAtomic.toLong(),
+                    feeWallet = deps.feeWallets.feeWallet,
+                    payrollWallet = deps.feeWallets.payrollWallet,
+                    paidAt = v.paidAt,
+                    settling = v.settling,
+                ),
+                deal = PolicyDeal(deal.poster, size.longValueExact()),
+                signedTerms = PolicySignedTerms(
+                    payout = a.buyerPayout,
+                    refund = a.sellerRefund,
+                    lienRecovery = a.lienRecovery?.let { SignedRecovery(it.address, it.amountAtomic.longValueExact()) },
+                    sellerLienRecovery = a.sellerLienRecovery?.let { SignedRecovery(it.address, it.amountAtomic.longValueExact()) },
+                    buyerFeeOwedAtomic = a.buyerFeeOwedAtomic?.longValueExact(),
+                    sellerFeeOwedAtomic = a.sellerFeeOwedAtomic?.longValueExact(),
+                ),
+                ruling = policyRuling,
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // ── the amount (web I1–I5, the parts Android runs) ───────────────
+
+    private fun inRange(x: BigInteger, r: EscrowRunRecord): Boolean = x >= takeAtomic && x <= BigInteger(r.sizeAtomic)
+
+    private fun rulingAmount(v: TradeViewDto): BigInteger? {
+        val r = current()
+        val va = v.amountAtomic.toBigIntegerOrNull() ?: return null
+        EscrowRunStore.big(r.acceptedAtomic)?.let { fixed -> return if (va == fixed) fixed else null }
+        if (role == ChatRole.SELLER || r.paidSeen) return null
+        return if (inRange(va, r)) va else null
+    }
+
+    private fun acceptedAmount(v: TradeViewDto): BigInteger? = if (current().paidRefused) null else rulingAmount(v)
+
+    private fun absorbPaid(r: EscrowRunRecord, amount: BigInteger, total: BigInteger): EscrowRunRecord {
+        var n = r.copy(paidSeen = true)
+        val first = n.paidPending
+        if (first != null) {
+            return if (first.amountAtomic != amount.toString() || first.fiatCents != total.toString()) n.copy(paidRefused = true) else n
+        }
+        if (n.paidRefused) return n
+        if (amount < takeAtomic || total != fiatCentsOf(amount, centsPerXmr)) return n.copy(paidRefused = true)
+        n = n.copy(paidPending = PaidRecord(amount.toString(), total.toString()))
+        return fixPendingOf(n) ?: n
+    }
+
+    private fun fixPendingOf(r: EscrowRunRecord): EscrowRunRecord? {
+        val p = r.paidPending ?: return null
+        if (role != ChatRole.SELLER || r.paidRefused || r.acceptedAtomic != null) return null
+        val amount = BigInteger(p.amountAtomic)
+        if (!inRange(amount, r)) return null
+        val bound = r.releaseBoundAtomic
+        if (bound != null && bound != p.amountAtomic) return r.copy(paidRefused = true)
+        return r.copy(acceptedAtomic = p.amountAtomic)
+    }
+
+    private fun fixPending(): Boolean = synchronized(recLock) {
+        val n = fixPendingOf(rec) ?: return false
+        rec = n
+        true
+    }
+
+    private fun refusalFor(v: TradeViewDto): String? {
+        if (acceptedAmount(v) != null) return null
+        val r = current()
+        if (r.paidRefused) return "paid-amount-refused"
+        if (r.acceptedAtomic != null) return "amount-changed"
+        if (role == ChatRole.SELLER && r.paidPending != null) return "paid-amount-waiting"
+        if (role == ChatRole.SELLER) return if (r.paidSeen || r.intent?.kind == "release") "amount-unknown" else null
+        if (r.paidSeen) return "amount-unknown"
+        return "amount-out-of-range"
+    }
+
+    private fun viewMatches(v: TradeViewDto): Boolean =
+        v.role == confirmed.role && v.poster == deal.poster && v.lockedRate.currency == deal.currency &&
+            v.lockedRate.centsPerXmr.toBigIntegerOrNull() == centsPerXmr && v.maxFiatCents.toBigIntegerOrNull() == BigInteger(deal.maxFiatCents)
+
+    // ── the payout prompt (web payoutUnconfirmed / sellerRuling) ─────
+
+    /**
+     * Buyer: the payout address is not pinned here and a payout to it is still ahead. Never on a closed or
+     * lapsed trade, never while settling anything but a release, and never under a verified seller ruling
+     * that pays the buyer nothing (any round: the first verified winner is kept).
+     */
+    private fun payoutUnconfirmed(): Boolean {
+        if (role != ChatRole.BUYER || pinned || confirmed.ownAddress.isEmpty()) return false
+        val v = view ?: return false
+        if (v.state in CLOSED || v.state == "lapsed") return false
+        if (v.state == "disputed" && sellerRuling()) return false
+        return !(v.state == "settling" && v.settling != null && v.settling != "release")
+    }
+
+    private fun sellerRuling(): Boolean {
+        val g = ruling ?: return false
+        return g.winner == "seller" && confirmed.ownAddress !in g.paysTo
+    }
+
+    private fun autoKind(v: TradeViewDto): String? {
+        if (role == ChatRole.SELLER) {
+            if (v.state == "lapsed") return "lapse-refund"
+            if (v.state == "settling" && v.settling == "auto-refund") return "auto-refund"
+            if (v.state == "settling" && v.settling == "mutual-cancel") return "mutual-cancel"
+            return null
+        }
+        if (v.state == "lapsed") return "lapse-refund"
+        if (v.state == "settling" && v.settling != null && v.settling != "release") return null
+        if (v.state in BUYER_RELEASE_STATES) return "release"
+        return null
+    }
+
+    private fun refresh() {
+        val v = view
+        val r = current()
+        val amount = v?.let { acceptedAmount(it) }
+        val i = r.intent
+        val handed = i?.outcome?.toOutcome()?.let { o -> runCatching { channel?.party?.settleSent(o) }.getOrNull() } ?: false
+        val f = lastFunds
+        _status.update {
+            it.copy(
+                refusal = refusal,
+                receivedAtomic = f?.balance,
+                confirmedAtomic = f?.incoming?.fold(BigInteger.ZERO) { s, x -> if (x.confirmations >= 1) s + x.amountAtomic else s },
+                amountAtomic = amount,
+                fiatCents = amount?.let { a -> fiatCentsOf(a, centsPerXmr) },
+                payoutToConfirm = if (payoutUnconfirmed()) confirmed.ownAddress else null,
+                paidRecorded = role == ChatRole.BUYER && r.acceptedAtomic != null && r.paidSeen,
+                intentKind = i?.takeIf { x -> !x.auto }?.kind,
+                handedOff = handed,
+                rulingWinner = ruling?.winner,
+            )
+        }
+        if (i?.done == true && derived != null) set(EscrowRunPhase.DONE)
+        else if (derived != null && _status.value.phase == EscrowRunPhase.SIGNING && synchronized(inflight) { inflight.isEmpty() }) set(EscrowRunPhase.READY)
+    }
+
+    // ── taps (web act()) ─────────────────────────────────────────────
+
+    override suspend fun act(action: EscrowRunAction) {
+        if (halted || _status.value.phase == EscrowRunPhase.ERROR) throw EscrowRunRefused("escrow-not-running")
+        when (action) {
+            is EscrowRunAction.ConfirmPayout -> {
+                if (role != ChatRole.BUYER) throw EscrowRunRefused("not-buyer")
+                if (action.address != confirmed.ownAddress) throw EscrowRunRefused("payout-changed")
+                try {
+                    deps.pins.pin(confirmed.ownAddress)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw EscrowRunRefused("payout-not-saved")
+                }
+                checkPin()
+                if (!pinned) throw EscrowRunRefused("payout-not-saved")
+                refresh()
+                tickNow()
+            }
+            EscrowRunAction.Release -> tickLock.withLock {
+                if (role != ChatRole.SELLER) throw EscrowRunRefused("not-seller")
+                if (channel == null) throw EscrowRunRefused("escrow-not-running")
+                loadView()
+                val v = view ?: throw EscrowRunRefused("not-loaded")
+                if (!viewSupports("release", v)) throw EscrowRunRefused("wrong-state")
+                val before = current()
+                mutate { it.copy(intent = IntentRecord("release", null, done = false, auto = false)) }
+                try {
+                    persist()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    mutate { before }
+                    throw EscrowRunRefused("not-saved")
+                }
+                tickLocked()
+            }
+            is EscrowRunAction.Paid -> tickLock.withLock {
+                if (role != ChatRole.BUYER) throw EscrowRunRefused("not-buyer")
+                checkPin()
+                loadView()
+                if (payoutUnconfirmed() || !pinned) throw EscrowRunRefused("payout-not-confirmed")
+                val v = view ?: throw EscrowRunRefused("not-loaded")
+                if (v.state != "secured" && v.state != "paid") throw EscrowRunRefused("not-secured")
+                if (!viewMatches(v)) throw EscrowRunRefused("view-mismatch")
+                val s = signals ?: throw EscrowRunRefused("escrow-not-running")
+                val r = current()
+                val va = v.amountAtomic.toBigIntegerOrNull()
+                val fixed = EscrowRunStore.big(r.acceptedAtomic)
+                val amount = when {
+                    va == null || r.paidRefused -> null
+                    fixed != null -> if (va == fixed) fixed else null
+                    inRange(va, r) -> va
+                    else -> null
+                }
+                if (amount == null || action.fiatCents != fiatCentsOf(amount, centsPerXmr)) throw EscrowRunRefused("total-wrong")
+                val bound = EscrowRunStore.big(r.releaseBoundAtomic)
+                if (bound != null && bound != amount) throw EscrowRunRefused("amount-changed")
+                mutate { it.copy(acceptedAtomic = it.acceptedAtomic ?: amount.toString(), paidSeen = true) }
+                try {
+                    persist() // fixed before the signal leaves
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    mutate { r }
+                    throw EscrowRunRefused("not-saved")
+                }
+                try {
+                    s.send(SignalType.PAID, PaidPayload(amount, action.fiatCents))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw EscrowRunRefused("signal-not-sent")
+                }
+                tickLocked()
+            }
+        }
+    }
+
+    override fun toString(): String = "TradeEscrowRun($code, ${role.wire})"
+
+    companion object {
+        private const val KIND_RULING = "ruling"
+        private val CLOSED = setOf("released", "refunded", "cancelled")
+        private val GROW_STATES = setOf("funding", "securing", "secured")
+        private val SELLER_WAIT_STATES = setOf("paid", "settling")
+        private val BUYER_RELEASE_STATES = setOf("secured", "paid", "settling")
+        private val CANCEL_STATES = setOf("funding", "securing", "secured")
+        private val INTEGRITY = setOf(PartyError.EQUIVOCATION, PartyError.ADDRESS_MISMATCH, PartyError.SETTLED_ELSEWHERE)
+
+        /** Web viewSupports. */
+        fun viewSupports(kind: String, v: TradeViewDto): Boolean {
+            if (v.state == "settling") return v.settling == kind
+            return when (kind) {
+                "mutual-cancel" -> v.cancelProposedBy != null && v.state in CANCEL_STATES
+                "buyer-cancel" -> v.state in CANCEL_STATES
+                "release" -> v.state == "secured" || v.state == "paid"
+                "lapse-refund" -> v.state == "lapsed"
+                else -> false
+            }
+        }
+
+        fun kindOf(kind: String): SettlementKind? = when (kind) {
+            "release" -> SettlementKind.RELEASE
+            "lapse-refund" -> SettlementKind.LAPSE_REFUND
+            "auto-refund" -> SettlementKind.AUTO_REFUND
+            "mutual-cancel" -> SettlementKind.MUTUAL_CANCEL
+            "buyer-cancel" -> SettlementKind.BUYER_CANCEL
+            else -> null
+        }
+
+        /** Web key(): the fee marks are part of what the tx pays. */
+        internal fun key(o: Outcome): String =
+            listOf(o.builder.wire, o.cosigner.wire, o.to.joinToString(";") { "${it.address},${it.amountAtomic},${it.bearsNetworkFee}" }).joinToString("|")
+    }
+}
