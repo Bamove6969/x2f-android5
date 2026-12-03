@@ -28,10 +28,19 @@ import kotlinx.serialization.json.Json
  *  - [LocalEscrowRecord.rulingWinner]    `rulingWinner` (first verified winner; never switched, runtime.ts loadRuling)
  *
  * NOT here yet, so nothing on Android can sign a settlement: the trade identity, the party state, the
- * attestation and both sides' signed trade.terms (deal, addresses, lien/fee figures). Android has no
- * trade-start flow (identity registration, attestation verification, prepare/make multisig over the
- * relay), so nothing writes a record today except [put], kept for that flow. Every read of a missing
- * record is null, which the room treats as "this device holds no escrow" (fail closed).
+ * attestation and both sides' signed trade.terms (deal, addresses, lien/fee figures). The trade-start
+ * flow (core/state/LiveTradeStartViewModel.kt) writes only the [ConfirmedTradeRecord] below; the escrow
+ * record itself is written ([put]) only once a party has derived an escrow address, which Android cannot
+ * do yet. Every read of a missing record is null, which the room treats as "this device holds no escrow"
+ * (fail closed).
+ *
+ * The confirmed trade ([putConfirmed] / [readConfirmed]) is web runtime.ts `ConfirmedTrade` (stored by
+ * apps/web/src/screens/quote/confirmed.ts `storeConfirmed` and copied into the escrow record's `role`,
+ * `ownAddress`, `deal` and lien/fee figures when the runtime first runs): what the user SAW and TAPPED on
+ * the quote, at the rate that locked. It is the only source of what this device will sign in
+ * trade.terms; the API's trade view and the attestation are only checked against it. It lives under its
+ * own key prefix, so it never reads as an escrow record (it has no escrow address), and once written for
+ * a trade it is never replaced by different figures (a second write must be identical).
  */
 
 /** The narrow vault seam the store needs (a fake in unit tests). Values are encrypted at rest. */
@@ -72,6 +81,42 @@ data class LocalEscrowRecord(
         "LocalEscrowRecord(code=$code, role=$role, paidSeen=$paidSeen, rulingWinner=$rulingWinner)"
 }
 
+/**
+ * The deal both sides sign in trade.terms, fixed at take (web escrow/policy.ts `Deal`). Figures are
+ * positive decimal strings: atomic units, minor units of [currency], minor units per XMR.
+ */
+@Serializable
+data class ConfirmedDealRecord(
+    /** `seller` | `buyer`: who posted the offer. */
+    val poster: String,
+    val takeAmountAtomic: String,
+    val currency: String,
+    val centsPerXmr: String,
+    val maxFiatCents: String,
+)
+
+/**
+ * Web runtime.ts `ConfirmedTrade`, as this device confirmed it at take. Lien and owed-fee figures are
+ * each side's own only (absent: none; present: positive). [toString] never shows the address.
+ */
+@Serializable
+data class ConfirmedTradeRecord(
+    val v: Int = LocalEscrowStore.CONFIRMED_VERSION,
+    /** Normalised trade code. */
+    val code: String,
+    /** `buyer` | `seller`: this device's side (the taker of a sell ad buys). */
+    val role: String,
+    /** The buyer's payout or the seller's refund address: the full address of the wallet picked on the quote. */
+    val ownAddress: String,
+    val deal: ConfirmedDealRecord,
+    val lienRecoveryAtomic: String? = null,
+    val sellerLienRecoveryAtomic: String? = null,
+    val buyerFeeOwedAtomic: String? = null,
+    val sellerFeeOwedAtomic: String? = null,
+) {
+    override fun toString(): String = "ConfirmedTradeRecord(code=$code, role=$role, deal=$deal)"
+}
+
 /** Store refusals. */
 class LocalEscrowException(val code: String) : Exception(code) {
     companion object {
@@ -87,6 +132,8 @@ class LocalEscrowException(val code: String) : Exception(code) {
         const val AMOUNT_DIFFERS = "amount-differs"
         /** "I've paid" recorded on a seller's record. */
         const val NOT_BUYER = "not-buyer"
+        /** A confirmed trade is already stored for the code with other figures: never replaced. */
+        const val CONFIRMED_DIFFERS = "confirmed-differs"
     }
 }
 
@@ -110,6 +157,30 @@ class LocalEscrowStore(
         val code = normalizeTradeCode(record.code)
         if (code == null || code != record.code || !wellFormed(record)) throw LocalEscrowException(LocalEscrowException.BAD_RECORD)
         lock.withLock { withContext(ioDispatcher) { writeLocked(record) } }
+    }
+
+    /**
+     * Stores what the user confirmed for [record]'s trade (web confirmed.ts `storeConfirmed`, before the
+     * room opens). Write-once: the same record again is a no-op; a different one for the same trade is
+     * refused (CONFIRMED_DIFFERS) and nothing is written. Throws BAD_RECORD, CONFIRMED_DIFFERS or UNAVAILABLE.
+     */
+    suspend fun putConfirmed(record: ConfirmedTradeRecord) {
+        val code = normalizeTradeCode(record.code)
+        if (code == null || code != record.code || !validConfirmed(record)) throw LocalEscrowException(LocalEscrowException.BAD_RECORD)
+        lock.withLock {
+            withContext(ioDispatcher) {
+                val existing = readConfirmedLocked(code)
+                if (existing == record) return@withContext
+                if (existing != null) throw LocalEscrowException(LocalEscrowException.CONFIRMED_DIFFERS)
+                vaultCall { vault.write(confirmedKeyOf(code), JSON.encodeToString(ConfirmedTradeRecord.serializer(), record)) }
+            }
+        }
+    }
+
+    /** The confirmed trade for [tradeCode], or null when none (or malformed, or stored under another code). Throws UNAVAILABLE. */
+    suspend fun readConfirmed(tradeCode: String): ConfirmedTradeRecord? {
+        val code = normalizeTradeCode(tradeCode) ?: return null
+        return withContext(ioDispatcher) { readConfirmedLocked(code) }
     }
 
     /**
@@ -157,6 +228,13 @@ class LocalEscrowStore(
         return r
     }
 
+    private fun readConfirmedLocked(code: String): ConfirmedTradeRecord? {
+        val raw = vaultCall { vault.read(confirmedKeyOf(code)) } ?: return null
+        val r = runCatching { JSON.decodeFromString(ConfirmedTradeRecord.serializer(), raw) }.getOrNull() ?: return null
+        if (r.v != CONFIRMED_VERSION || r.code != code || !validConfirmed(r)) return null
+        return r
+    }
+
     private fun writeLocked(record: LocalEscrowRecord) {
         vaultCall { vault.write(keyOf(record.code), JSON.encodeToString(LocalEscrowRecord.serializer(), record)) }
     }
@@ -174,6 +252,8 @@ class LocalEscrowStore(
     companion object {
         const val RECORD_VERSION = 1
         const val KEY_PREFIX = "escrow_record/v1/"
+        const val CONFIRMED_VERSION = 1
+        const val CONFIRMED_KEY_PREFIX = "escrow_confirmed/v1/"
         private const val ROLE_BUYER = "buyer"
         private const val ROLE_SELLER = "seller"
         /** Web payoutPins.ts / ui/addressEnd MAX_ADDRESS_LENGTH. */
@@ -182,6 +262,29 @@ class LocalEscrowStore(
         private val JSON = Json { ignoreUnknownKeys = false }
 
         fun keyOf(normalizedCode: String): String = KEY_PREFIX + normalizedCode
+
+        fun confirmedKeyOf(normalizedCode: String): String = CONFIRMED_KEY_PREFIX + normalizedCode
+
+        private val POSITIVE = Regex("^[1-9][0-9]{0,29}$")
+        private val CURRENCY = Regex("^[A-Z]{3}$")
+
+        /**
+         * Web runtime.ts `validConfirmed`: a role and a poster, an own address, a currency, positive
+         * figures, and each lien / owed-fee figure positive and only on its own side.
+         */
+        fun validConfirmed(r: ConfirmedTradeRecord): Boolean {
+            val d = r.deal
+            fun own(figure: String?, side: String) = figure == null || (r.role == side && POSITIVE.matches(figure))
+            return (r.role == ROLE_BUYER || r.role == ROLE_SELLER) &&
+                address(r.ownAddress) &&
+                (d.poster == ROLE_BUYER || d.poster == ROLE_SELLER) &&
+                CURRENCY.matches(d.currency) &&
+                listOf(d.takeAmountAtomic, d.centsPerXmr, d.maxFiatCents).all { POSITIVE.matches(it) } &&
+                own(r.lienRecoveryAtomic, ROLE_BUYER) &&
+                own(r.sellerLienRecoveryAtomic, ROLE_SELLER) &&
+                own(r.buyerFeeOwedAtomic, ROLE_BUYER) &&
+                own(r.sellerFeeOwedAtomic, ROLE_SELLER)
+        }
 
         private fun address(a: String) = a.isNotEmpty() && a.length <= MAX_ADDRESS && a.trim() == a
 

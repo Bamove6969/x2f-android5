@@ -294,7 +294,7 @@ class X2fApiEndpointsTest {
         assertEquals(mapOf("status" to "paused"), bodyOf(last)!!.mapValues { it.value.jsonPrimitive.content })
 
         val take = api(body = """{"code":"AB12-CD34","centsPerXmr":"2500000","fiatCents":"25000","maxFiatCents":"200000"}""")
-            .offers.take("o1", TakeOfferRequest("1000000000000", "w1", "2500000", "25000", "interac", "CAD"))
+            .offers.take("o1", TakeOfferRequest(amountAtomic = "1000000000000", walletId = "w1", centsPerXmr = "2500000", fiatCents = "25000", methodId = "interac", currency = "CAD"))
         assertEquals("/v1/offers/o1/take", last.url.encodedPath)
         assertEquals(setOf("amountAtomic", "walletId", "centsPerXmr", "fiatCents", "methodId", "currency"), bodyOf(last)!!.keys)
         assertEquals("AB12-CD34", take.code)
@@ -426,7 +426,7 @@ class X2fApiEndpointsTest {
         val banned = expectError { api(HttpStatusCode.Forbidden, """{"error":"banned","kind":"trade","reasonCode":"fraud","until":null}""").offers.mine() }
         assertEquals(X2fApiError.Banned("trade", "fraud", null), banned.error)
 
-        val min = expectError { api(HttpStatusCode.Conflict, """{"error":"below-min-trade","minAtomic":"1000"}""").offers.take("o", TakeOfferRequest("1", "w", "1", "1", "m", "CAD")) }
+        val min = expectError { api(HttpStatusCode.Conflict, """{"error":"below-min-trade","minAtomic":"1000"}""").offers.take("o", TakeOfferRequest(amountAtomic = "1", walletId = "w", centsPerXmr = "1", fiatCents = "1", methodId = "m", currency = "CAD")) }
         assertEquals(X2fApiError.BelowMinTrade("1000"), min.error)
     }
 
