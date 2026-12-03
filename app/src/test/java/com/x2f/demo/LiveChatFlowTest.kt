@@ -554,6 +554,19 @@ class LiveChatFlowTest {
     }
 
     @Test
+    fun aSharedLineTheServerFilesInALane_isNotOpened_andTheServersToNeverMarksItPrivate() {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        synchronized(envelopes) { store("seller", sealVector("seller-unicode"), to = "buyer") }
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "the line") { vm.state.value.messages.size == 1 }
+        val m = vm.state.value.messages.single()
+        assertNull(m.text)
+        assertFalse(m.privateLane)
+        assertFalse(tradeRoomUiOf(vm.state.value).messages.single().privateLane)
+    }
+
+    @Test
     fun aForgedKeyRecord_isASecurityFailure_andNothingIsRead() {
         keyRecord = keyRecordVector("signed-by-stranger")
         synchronized(envelopes) { store("seller", sealVector("seller-unicode")) }

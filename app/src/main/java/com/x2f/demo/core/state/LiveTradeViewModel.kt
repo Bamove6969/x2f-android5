@@ -649,7 +649,8 @@ class LiveTradeViewModel(
                         mine = env.senderRole == myRole,
                         at = env.at,
                         text = line?.text,
-                        privateLane = line?.privateLane ?: (env.to != null),
+                        // Only a line opened with the verified lane key is private; the server's `to` never marks one.
+                        privateLane = line?.privateLane == true,
                         mode = line?.mode,
                     )
                 }
