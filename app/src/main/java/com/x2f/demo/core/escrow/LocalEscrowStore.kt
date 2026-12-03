@@ -1,5 +1,6 @@
 package com.x2f.demo.core.escrow
 
+import com.x2f.demo.core.security.requireJsonTextDepth
 import com.x2f.demo.core.security.KeystoreVault
 import com.x2f.demo.core.security.normalizeTradeCode
 import kotlinx.coroutines.CancellationException
@@ -222,7 +223,7 @@ class LocalEscrowStore(
 
     private fun readLocked(code: String): LocalEscrowRecord? {
         val raw = vaultCall { vault.read(keyOf(code)) } ?: return null
-        val r = runCatching { JSON.decodeFromString(LocalEscrowRecord.serializer(), raw) }.getOrNull() ?: return null
+        val r = runCatching { requireJsonTextDepth(raw); JSON.decodeFromString(LocalEscrowRecord.serializer(), raw) }.getOrNull() ?: return null
         // The record counts only for exactly the trade asked about (a record copied under another key is none).
         if (r.v != RECORD_VERSION || r.code != code || !wellFormed(r)) return null
         return r
@@ -230,7 +231,7 @@ class LocalEscrowStore(
 
     private fun readConfirmedLocked(code: String): ConfirmedTradeRecord? {
         val raw = vaultCall { vault.read(confirmedKeyOf(code)) } ?: return null
-        val r = runCatching { JSON.decodeFromString(ConfirmedTradeRecord.serializer(), raw) }.getOrNull() ?: return null
+        val r = runCatching { requireJsonTextDepth(raw); JSON.decodeFromString(ConfirmedTradeRecord.serializer(), raw) }.getOrNull() ?: return null
         if (r.v != CONFIRMED_VERSION || r.code != code || !validConfirmed(r)) return null
         return r
     }

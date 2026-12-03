@@ -1,17 +1,18 @@
 package com.x2f.demo.core.network
 
 import io.ktor.client.HttpClient
-import io.ktor.client.call.body
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
-import io.ktor.serialization.kotlinx.json.json
+import com.x2f.demo.core.security.requireJsonTextDepth
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -60,9 +61,6 @@ class X2fApiClient(
     }
 
     private val configure: HttpClientConfig<*>.() -> Unit = {
-        install(ContentNegotiation) {
-            json(jsonConfig)
-        }
         install(HttpTimeout) {
             requestTimeoutMillis = 8_000
             connectTimeoutMillis = 5_000
@@ -72,29 +70,41 @@ class X2fApiClient(
 
     private val client = if (engine != null) HttpClient(engine, configure) else HttpClient(OkHttp, configure)
 
+    /**
+     * Every body is read as text, checked by [requireJsonTextDepth] and only then parsed: kotlinx reads
+     * deep arrays recursively, so a hostile body could otherwise throw StackOverflowError.
+     */
+    private suspend fun <T> decode(response: HttpResponse, deserializer: DeserializationStrategy<T>): T {
+        val text = response.bodyAsText()
+        requireJsonTextDepth(text)
+        return jsonConfig.decodeFromString(deserializer, text)
+    }
+
     private fun normalizedBase(): String = baseUrlProvider().trim().trimEnd('/')
 
     suspend fun checkHealth(): Result<ApiHealthResponse> = runCatching {
         val url = "${normalizedBase()}/health"
         val response = client.get(url) {
+            header(HttpHeaders.Accept, "application/json")
             sessionCookieProvider(url)?.let { header(HttpHeaders.Cookie, it) }
         }
         if (!response.status.isSuccess()) {
             error("HTTP ${response.status.value} from $url")
         }
-        runCatching { response.body<ApiHealthResponse>() }
+        runCatching { decode(response, ApiHealthResponse.serializer()) }
             .getOrElse { ApiHealthResponse(ok = true, status = "HTTP ${response.status.value}") }
     }
 
     suspend fun fetchOffers(): Result<List<ApiOfferDto>> = runCatching {
         val url = "${normalizedBase()}/v1/offers"
         val response = client.get(url) {
+            header(HttpHeaders.Accept, "application/json")
             sessionCookieProvider(url)?.let { header(HttpHeaders.Cookie, it) }
         }
         if (!response.status.isSuccess()) {
             error("HTTP ${response.status.value} from $url")
         }
-        response.body<ApiOffersEnvelope>().offers
+        decode(response, ApiOffersEnvelope.serializer()).offers
     }
 
     fun close() {

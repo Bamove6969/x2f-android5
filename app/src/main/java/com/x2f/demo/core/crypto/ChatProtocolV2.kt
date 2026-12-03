@@ -3,6 +3,7 @@ package com.x2f.demo.core.crypto
 import com.x2f.demo.core.security.canonicalJson
 import com.x2f.demo.core.security.jsNumber
 import com.x2f.demo.core.security.normalizeTradeCode
+import com.x2f.demo.core.security.requireJsonTextDepth
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -489,6 +490,7 @@ object ChatProtocolV2 {
     /** parsePlaintext: strict UTF-8, exactly `{type, payload}`, a decodable payload, and canonical text only. */
     fun parsePlaintext(padded: ByteArray): Pair<String, JsonElement> {
         val text = strictUtf8(unpad(padded))
+        requireJsonTextDepth(text)
         val parsed = Json.parseToJsonElement(text) as? JsonObject ?: error("bad inner shape")
         if (parsed.keys != setOf("type", "payload")) error("bad inner shape")
         val type = parsed["type"].stringOrNull() ?: error("bad inner shape")
