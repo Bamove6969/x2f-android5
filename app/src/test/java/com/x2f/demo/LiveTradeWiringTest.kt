@@ -1,5 +1,7 @@
 package com.x2f.demo
 
+import com.x2f.demo.core.escrow.ConfirmedDealRecord
+import com.x2f.demo.core.escrow.ConfirmedTradeRecord
 import com.x2f.demo.core.escrow.LocalEscrowException
 import com.x2f.demo.core.escrow.LocalEscrowRecord
 import com.x2f.demo.core.escrow.LocalEscrowStore
@@ -75,7 +77,10 @@ class LiveTradeWiringTest {
         val map = HashMap<String, String>()
         var failReads = false
         var failWrites = false
-        override fun read(key: String): String? = if (failReads) throw IllegalStateException("keystore busy") else map[key]
+        /** Entries present but undecryptable (a regenerated Keystore key): read gives null, contains true. */
+        val lost = HashSet<String>()
+        override fun read(key: String): String? = if (failReads) throw IllegalStateException("keystore busy") else if (key in lost) null else map[key]
+        override fun contains(key: String): Boolean = if (failReads) throw IllegalStateException("keystore busy") else map.containsKey(key)
         override fun write(key: String, value: String) {
             if (failWrites) throw IllegalStateException("keystore busy")
             map[key] = value
@@ -130,6 +135,106 @@ class LiveTradeWiringTest {
         assertNull(store.read(OTHER))
         vault.map[LocalEscrowStore.KEY_PREFIX + OTHER] = """{"v":1,"code":"$OTHER","role":"mod","escrowAddress":"e","ownAddress":"o"}"""
         assertNull(store.read(OTHER))
+    }
+
+    /** Every way an entry can exist under [key] and still not read back: each is set, then [check] runs. */
+    private fun forEachUnreadableEntry(key: String, wellFormed: String, foreign: String, check: (String) -> Unit) {
+        val cases = mapOf(
+            "undecryptable" to wellFormed,
+            "not json" to "not json",
+            "too deep" to "[".repeat(200) + "]".repeat(200),
+            // `v` is a default, so not encoded: a stored v other than 1 is another version.
+            "another version" to "{\"v\":2," + wellFormed.removePrefix("{"),
+            "another trade's" to foreign,
+            "malformed" to wellFormed.replace("\"role\":\"buyer\"", "\"role\":\"mod\""),
+        )
+        for ((what, text) in cases) {
+            vault.map.clear()
+            vault.lost.clear()
+            vault.map[key] = text
+            if (what == "undecryptable") vault.lost += key
+            check(what)
+            assertEquals("$what: the entry is never overwritten", text, vault.map[key])
+            assertEquals(setOf(key), vault.map.keys)
+        }
+    }
+
+    @Test
+    fun store_putIfAbsent_anEntryThatDoesNotReadBack_isBadRecord_neverOverwritten() {
+        val key = LocalEscrowStore.KEY_PREFIX + CODE
+        run { store.put(record()) }
+        val wellFormed = vault.map.getValue(key)
+        run { store.put(record().copy(code = OTHER)) }
+        val foreign = vault.map.getValue(LocalEscrowStore.KEY_PREFIX + OTHER)
+        assertTrue(wellFormed.startsWith("{") && !wellFormed.contains("\"v\"") && wellFormed.contains("\"role\":\"buyer\""))
+        forEachUnreadableEntry(key, wellFormed, foreign) { what ->
+            try {
+                run { store.putIfAbsent(record(cents = "777")) }
+                fail("$what: expected bad-record")
+            } catch (e: LocalEscrowException) {
+                assertEquals(what, LocalEscrowException.BAD_RECORD, e.code)
+            }
+            // Readers still see none (the room fails closed on none).
+            assertNull(what, run { store.read(CODE) })
+        }
+        // Absent: written; present and readable: returned unchanged.
+        vault.map.clear()
+        vault.lost.clear()
+        assertNull(run { store.putIfAbsent(record()) })
+        assertEquals(record(), run { store.putIfAbsent(record(cents = "777")) })
+    }
+
+    @Test
+    fun store_updates_onAnEntryThatDoesNotReadBack_areBadRecord_neverWritten() {
+        val key = LocalEscrowStore.KEY_PREFIX + CODE
+        run { store.put(record()) }
+        val wellFormed = vault.map.getValue(key)
+        run { store.put(record().copy(code = OTHER)) }
+        val foreign = vault.map.getValue(LocalEscrowStore.KEY_PREFIX + OTHER)
+        forEachUnreadableEntry(key, wellFormed, foreign) { what ->
+            for (op in listOf<suspend () -> Unit>({ store.recordPaid(CODE, "12345") }, { store.recordRulingWinner(CODE, "seller") })) {
+                try {
+                    run(op)
+                    fail("$what: expected bad-record")
+                } catch (e: LocalEscrowException) {
+                    assertEquals(what, LocalEscrowException.BAD_RECORD, e.code)
+                }
+            }
+        }
+        // No entry at all is still NO_RECORD.
+        vault.map.clear()
+        vault.lost.clear()
+        assertRefused(LocalEscrowException.NO_RECORD) { store.recordPaid(CODE, "12345") }
+    }
+
+    private fun confirmed(code: String = CODE, take: String = "1000000000000") = ConfirmedTradeRecord(
+        code = code,
+        role = "buyer",
+        ownAddress = OWN,
+        deal = ConfirmedDealRecord(poster = "seller", takeAmountAtomic = take, currency = "EUR", centsPerXmr = "15000", maxFiatCents = "20000"),
+    )
+
+    @Test
+    fun store_putConfirmed_anEntryThatDoesNotReadBack_isBadRecord_neverOverwritten() {
+        val key = LocalEscrowStore.confirmedKeyOf(CODE)
+        run { store.putConfirmed(confirmed()) }
+        val wellFormed = vault.map.getValue(key)
+        run { store.putConfirmed(confirmed(code = OTHER)) }
+        val foreign = vault.map.getValue(LocalEscrowStore.confirmedKeyOf(OTHER))
+        forEachUnreadableEntry(key, wellFormed, foreign) { what ->
+            try {
+                run { store.putConfirmed(confirmed(take = "2000000000000")) }
+                fail("$what: expected bad-record")
+            } catch (e: LocalEscrowException) {
+                assertEquals(what, LocalEscrowException.BAD_RECORD, e.code)
+            }
+            assertNull(what, run { store.readConfirmed(CODE) })
+        }
+        vault.map.clear()
+        vault.lost.clear()
+        run { store.putConfirmed(confirmed()) }
+        run { store.putConfirmed(confirmed()) }
+        assertRefused(LocalEscrowException.CONFIRMED_DIFFERS) { store.putConfirmed(confirmed(take = "2000000000000")) }
     }
 
     @Test

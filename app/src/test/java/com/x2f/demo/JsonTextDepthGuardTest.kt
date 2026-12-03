@@ -88,6 +88,7 @@ class JsonTextDepthGuardTest {
         for (text in listOf(DEEP, DEEP_FIELD)) {
             val vault = object : LocalEscrowVault {
                 override fun read(key: String): String? = text
+                override fun contains(key: String): Boolean = true
                 override fun write(key: String, value: String) = Unit
             }
             val store = LocalEscrowStore(vault, Dispatchers.Unconfined)
