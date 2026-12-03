@@ -253,6 +253,7 @@ class LiveEscrowRuntime(private val deps: EscrowRuntimeDeps, private val scope: 
      */
     suspend fun open(code: String, confirmed: ConfirmedTradeRecord?): TradeEscrowRun? = lock.withLock {
         val c = normalizeTradeCode(code) ?: return null
+        if (shut) return null
         runs[c]?.let { prev ->
             if (!prev.halted) return prev
             prev.awaitStopped()
@@ -264,7 +265,7 @@ class LiveEscrowRuntime(private val deps: EscrowRuntimeDeps, private val scope: 
         } catch (_: Exception) {
             null
         } ?: return null
-        if (rec.code != c) return null
+        if (rec.code != c || shut) return null
         val parent = scope.coroutineContext[Job]
         TradeEscrowRun(
             c, rec, deps,
@@ -273,6 +274,7 @@ class LiveEscrowRuntime(private val deps: EscrowRuntimeDeps, private val scope: 
         ).also {
             runs[c] = it
             it.start()
+            if (shut) it.beginHalt() // a shutdown that raced this open: the new run halts too
         }
     }
 
@@ -285,8 +287,11 @@ class LiveEscrowRuntime(private val deps: EscrowRuntimeDeps, private val scope: 
         runs[c]?.beginHalt()
     }
 
-    /** Begins halting every run (the graph's close); see [closeAll] to wait for them. */
+    @Volatile private var shut = false
+
+    /** Begins halting every run (the graph's close) and refuses any later [open]; see [closeAll] to wait for them. */
     fun shutdown() {
+        shut = true
         runs.values.forEach { it.beginHalt() }
     }
 
@@ -386,13 +391,26 @@ class TradeEscrowRun internal constructor(
             halted = true
             haltScope.launch(NonCancellable) {
                 try {
-                    signals?.stop()
-                    channel?.stop()
+                    // Taken under the lock [adopt] installs under: whatever was adopted is stopped here.
+                    val (sig, ch) = synchronized(haltSync) { signals to channel }
+                    sig?.stop()
+                    ch?.stop()
                 } finally {
                     scope.cancel()
                 }
             }.also { haltJob = it }
         }
+    }
+
+    /**
+     * Runs [install] (assign a started part to this run and start it) unless a halt has begun, under the halt's
+     * lock: the halt job reads [channel] / [signals] only after taking that lock, so a part is either never
+     * started or found and stopped by the halt. False when halted (the caller closes what it built).
+     */
+    private inline fun adopt(install: () -> Unit): Boolean = synchronized(haltSync) {
+        if (halted) return false
+        install()
+        true
     }
 
     /** [beginHalt] and wait until the stop finished. */
@@ -579,8 +597,9 @@ class TradeEscrowRun internal constructor(
             sendFrame = transport::send,
             listener = listener,
         )
-        signalsSession = sending
-        signals = SignalsChannel(sending, transport, listener).also { it.start(scope) }
+        val ch2 = SignalsChannel(sending, transport, listener)
+        // Adopted and started only if no halt began (atomically with beginHalt): else nothing started, transport closed.
+        if (!adopt { signalsSession = sending; signals = ch2; ch2.start(scope) }) transport.close()
     }
 
     private fun startParty(a: VerifiedAttestation, identity: ChatIdentity) {
@@ -603,8 +622,9 @@ class TradeEscrowRun internal constructor(
             },
             resendMs = deps.partyResendMs,
         )
-        channel = c
-        c.start(scope)
+        // Adopted and started only if no halt began (atomically with beginHalt): a halt that begins afterwards finds
+        // [channel] and stops it; one that began before never sees a party start (its wallet is never opened).
+        if (!adopt { channel = c; c.start(scope) }) transport.close()
     }
 
     /** ready(): the derived address is checked against the attestation and the confirmed trade, written once, and only then shown. */

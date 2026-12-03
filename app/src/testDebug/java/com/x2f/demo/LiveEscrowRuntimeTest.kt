@@ -246,6 +246,8 @@ class LiveEscrowRuntimeTest {
             code = code, role = role.wire, ownAddress = own,
             deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), maxFiat.toString()),
         )
+        /** Called as each transport of this device opens (after it opened). */
+        @Volatile var onOpen: ((String) -> Unit)? = null
         var runtime = newRuntime()
 
         fun newRuntime() = LiveEscrowRuntime(
@@ -255,7 +257,7 @@ class LiveEscrowRuntimeTest {
                 localStore = LocalEscrowStore(vault),
                 pins = pins,
                 engine = { engine },
-                transports = EscrowTransportFactory { channel, r, _, _ -> relay.open(channel, r) },
+                transports = EscrowTransportFactory { channel, r, _, _ -> relay.open(channel, r).also { onOpen?.invoke(channel) } },
                 modSigningPublicHex = modKey.signPublic,
                 feeWallets = fees,
                 pollMs = 40,
@@ -669,6 +671,45 @@ class LiveEscrowRuntimeTest {
         until("ready after reopen") { b2.status.value.escrowAddress != null }
         assertEquals(s.status.value.escrowAddress, b2.status.value.escrowAddress)
         assertEquals(1, buyer.engine.maxLive.get())
+    }
+
+    /** Reviewer probe: a close that lands while a run is building its party (as the escrow transport opens). */
+    private fun closeWhileStartingNeverLeaksAWallet(dispatcher: kotlinx.coroutines.CoroutineDispatcher) = runBlocking {
+        val buyer = Device(ChatRole.BUYER, dispatcher)
+        val seller = Device(ChatRole.SELLER)
+        setUp(buyer, seller)
+        buyer.runtime.closeAll()
+        assertEquals(0, buyer.engine.live.get())
+        val escrowChannel = ChatProtocolV2.channelFor(code, "escrow")
+        // The halt begins AND finishes inside the window (after the transport opened, before the party is installed).
+        buyer.onOpen = { ch -> if (ch == escrowChannel) runBlocking { buyer.runtime.closeAll() } }
+        repeat(10) { i ->
+            val r = buyer.runtime.open(code)!!
+            until("probe run $i halted") { r.halted }
+            r.halt()
+            assertEquals("no wallet open after probe run $i", 0, buyer.engine.live.get())
+        }
+        buyer.onOpen = null
+        // And the trade still runs afterwards, on one wallet.
+        val b = buyer.runtime.open(code)!!
+        until("ready again") { b.status.value.escrowAddress != null }
+        buyer.runtime.closeAll()
+        assertEquals("leaked wallets", 0, buyer.engine.live.get())
+        assertTrue("wallets open at once: ${buyer.engine.maxLive.get()}", buyer.engine.maxLive.get() <= 1)
+    }
+
+    @Test
+    fun aCloseWhileTheRunStartsNeverLeaksAWalletOnAWorkerDispatcher() = closeWhileStartingNeverLeaksAWallet(Dispatchers.Default)
+
+    @Test
+    fun aCloseWhileTheRunStartsNeverLeaksAWalletOnAnImmediateDispatcher() = closeWhileStartingNeverLeaksAWallet(Dispatchers.Unconfined)
+
+    @Test
+    fun afterShutdownNoRunOpens() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        LocalEscrowStore(buyer.vault).putConfirmed(buyer.confirmed)
+        buyer.runtime.shutdown()
+        assertNull(buyer.runtime.open(code))
     }
 
     @Test
