@@ -45,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
+import java.util.UUID
 
 /*
  * The live trade room for one trade code: REST state (apps/api/src/trades/routes.ts), the trade's
@@ -259,6 +260,11 @@ data class LiveTradeUiState(
     val promptPayoutConfirmation: Boolean = false,
     /** The payout address the prompt asks about, as a glance ("4AdUnd…k3Fzq9Xs"); null when no prompt. */
     val payoutToConfirmGlance: String? = null,
+    /**
+     * Opaque token of the prompt on screen: the tap sends it back ([LiveTradeViewModel.confirmPayout]),
+     * as the web sends back the address it rendered. A new one is made whenever the prompted address changes.
+     */
+    val payoutPromptToken: String? = null,
     /** This device's own fiat total for "I've paid" (what Mark Paid sends), when known. */
     val deviceFiatCents: String? = null,
     /** Why "I've paid" is locked (web `payBlock`), or null when it may be sent. */
@@ -340,6 +346,9 @@ class LiveTradeViewModel(
     /** The full address the payout prompt currently shows (only its glance reaches the UI state). */
     @Volatile private var promptedPayout: String? = null
 
+    /** The token of the prompt for [promptedPayout]; renewed whenever that address changes. */
+    @Volatile private var promptToken: String? = null
+
     private class VerifiedStatement(val ruling: VerifiedRuling, val served: RulingStatementEnvelopeDto)
 
     init {
@@ -382,9 +391,9 @@ class LiveTradeViewModel(
         scope.launch { release(confirmFinish) }
     }
 
-    /** "Yes, it's my wallet" on the payout prompt. */
-    fun onConfirmPayout() {
-        scope.launch { confirmPayout() }
+    /** "Yes, it's my wallet" on the payout prompt; [promptToken] is the [LiveTradeUiState.payoutPromptToken] it showed. */
+    fun onConfirmPayout(promptToken: String) {
+        scope.launch { confirmPayout(promptToken) }
     }
 
     // ----- Loading --------------------------------------------------------------------------
@@ -473,12 +482,17 @@ class LiveTradeViewModel(
             is Plan.NeedsConfirmation -> ReleaseGate.Ready(plan.outcome, needsConfirmation = true)
         }
         val prompt = payoutUnconfirmed(trade, facts)
-        promptedPayout = if (prompt) facts?.ownPayoutAddress else null
+        val next = if (prompt) facts?.ownPayoutAddress else null
+        if (next != promptedPayout || (next != null && promptToken == null)) {
+            promptToken = next?.let { UUID.randomUUID().toString() }
+        }
+        promptedPayout = next
         _state.update {
             it.copy(
                 ruling = ruling,
                 promptPayoutConfirmation = prompt,
                 payoutToConfirmGlance = promptedPayout?.let(PayoutPinStore::glance),
+                payoutPromptToken = promptToken,
                 deviceFiatCents = facts?.deviceFiatCents,
                 markPaidBlock = markPaidBlock(trade, facts),
                 releaseGate = gate,
@@ -691,13 +705,14 @@ class LiveTradeViewModel(
 
     /**
      * The buyer confirmed on this device that the prompted payout address is their own wallet (web
-     * runtime.ts `confirm-payout`): pins exactly the address the prompt showed, reads it back, and
+     * runtime.ts `confirm-payout`): pins exactly the address the prompt showed ([promptToken] is the
+     * token of the prompt the user tapped; a stale one is `payout-changed`), reads it back, and
      * re-runs the escrow view (prompt, "I've paid" block, release gate). Nothing is sent to the API.
      * Idempotent: an address already pinned (here or on another trade) is Done with nothing written.
      * Refused when there is no prompt (so never under a verified seller ruling that does not pay the
      * buyer) or when the device's address changed since the prompt.
      */
-    suspend fun confirmPayout(): LiveActionResult = action(LiveTradeAction.CONFIRM_PAYOUT) {
+    suspend fun confirmPayout(promptToken: String): LiveActionResult = action(LiveTradeAction.CONFIRM_PAYOUT) {
         val pins = payoutPins ?: return@action LiveActionResult.Refused("no-pin-store")
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
         if (trade.role != ROLE_BUYER) return@action LiveActionResult.Refused("not-buyer")
@@ -709,7 +724,8 @@ class LiveTradeViewModel(
             return@action LiveActionResult.Done
         }
         val shown = promptedPayout ?: return@action LiveActionResult.Refused("no-payout-prompt")
-        if (shown != address) {
+        // The tap must be on the prompt now current, for the address the device holds now.
+        if (promptToken != this.promptToken || shown != address) {
             refreshEscrowView()
             return@action LiveActionResult.Refused("payout-changed")
         }

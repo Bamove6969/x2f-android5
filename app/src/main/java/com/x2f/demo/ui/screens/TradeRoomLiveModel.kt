@@ -84,6 +84,8 @@ data class TradeRoomUi(
     val payoutPrompt: Boolean,
     /** The address the prompt asks about, as "4AdUnd…k3Fzq9Xs"; null when [payoutPrompt] is false. */
     val payoutGlance: String?,
+    /** The token of the prompt shown, sent back on the tap; null when [payoutPrompt] is false. */
+    val payoutPromptToken: String?,
     /** The confirm button accepts a tap: nothing is running and the session is fine. */
     val confirmPayoutEnabled: Boolean,
     /** The hold-to-sign button accepts a hold: [release] is Ready, nothing is running, the session is fine. */
@@ -135,7 +137,8 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         release = release,
         payoutPrompt = payoutPromptOf(s),
         payoutGlance = if (payoutPromptOf(s)) s.payoutToConfirmGlance else null,
-        confirmPayoutEnabled = payoutPromptOf(s) && s.payoutToConfirmGlance != null && s.busy == null && !sessionBlocked,
+        payoutPromptToken = if (payoutPromptOf(s)) s.payoutPromptToken else null,
+        confirmPayoutEnabled = payoutPromptOf(s) && s.payoutToConfirmGlance != null && s.payoutPromptToken != null && s.busy == null && !sessionBlocked,
         releaseEnabled = release is TradeRoomReleaseUi.Ready && s.busy == null && !sessionBlocked,
         showMarkPaid = showMarkPaid,
         markPaidEnabled = showMarkPaid && s.canMarkPaid && s.busy == null,

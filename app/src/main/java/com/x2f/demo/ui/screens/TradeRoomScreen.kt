@@ -566,7 +566,8 @@ fun TradeRoomLiveContent(
     onRelease: (confirmFinish: Boolean) -> Unit,
     onSendChat: (String) -> Unit,
     onRefresh: () -> Unit,
-    onConfirmPayout: () -> Unit,
+    /** Gets the [TradeRoomUi.payoutPromptToken] of the prompt the user tapped. */
+    onConfirmPayout: (promptToken: String) -> Unit,
     onOpenDispute: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -688,7 +689,10 @@ fun TradeRoomLiveContent(
             is TradeRoomRulingUi.Unverified -> LiveStatusCard(title = "RULING · NOT VERIFIED", headline = "Ruling refused on this device", detail = r.detail, tint = x2f.danger)
         }
 
-        if (ui.payoutPrompt) {
+        // Never a confirm card without the address it asks about.
+        val payoutGlance = ui.payoutGlance
+        val payoutToken = ui.payoutPromptToken
+        if (ui.payoutPrompt && payoutGlance != null && payoutToken != null) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = x2f.caution.copy(alpha = 0.13f),
@@ -698,7 +702,7 @@ fun TradeRoomLiveContent(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Copy from web PayoutConfirm.tsx (COPY-UNSIGNED there too).
                     Text(
-                        text = "Is this your wallet ${ui.payoutGlance.orEmpty()}?",
+                        text = "Is this your wallet $payoutGlance?",
                         color = x2f.caution,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
@@ -715,7 +719,7 @@ fun TradeRoomLiveContent(
                         fontSize = 13.sp,
                     )
                     OutlinedButton(
-                        onClick = onConfirmPayout,
+                        onClick = { onConfirmPayout(payoutToken) },
                         enabled = ui.confirmPayoutEnabled,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, x2f.caution.copy(alpha = 0.6f)),
@@ -1017,7 +1021,7 @@ private fun TradeRoomLivePreview() {
             onRelease = {},
             onSendChat = {},
             onRefresh = {},
-            onConfirmPayout = {},
+            onConfirmPayout = { _ -> },
             onOpenDispute = {},
         )
     }

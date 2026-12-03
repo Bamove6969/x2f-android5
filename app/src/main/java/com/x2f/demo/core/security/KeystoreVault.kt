@@ -13,7 +13,7 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * Hardware-backed Android Keystore (AES-256-GCM) vault for sensitive local state:
  * the cookie jar (session, device and approval cookies, via `KeystoreCookiePersistence`),
- * pinned Monero payout subaddress, and server endpoint config.
+ * the buyer's pinned payout addresses (one entry per address, via `PayoutPinStore`), and server endpoint config.
  * Never writes plaintext secrets to SharedPreferences or disk.
  */
 class KeystoreVault(context: Context) {
@@ -101,6 +101,5 @@ class KeystoreVault(context: Context) {
         const val KEY_SERVER_URL = "server_url"
         /** The server URL a request last went to (X2fActiveBaseUrl); differs from [KEY_SERVER_URL] while editing. */
         const val KEY_ACTIVE_SERVER_URL = "active_server_url"
-        const val KEY_PINNED_PAYOUT = "pinned_payout_subaddress"
     }
 }

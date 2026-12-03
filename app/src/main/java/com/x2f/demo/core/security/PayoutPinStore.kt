@@ -24,10 +24,12 @@ import java.security.MessageDigest
  * Losing the store only means the device asks again (fail closed). A new device starts with no pins.
  *
  * Stored through [KeystoreVault] (Android Keystore AES-256-GCM) in place of the web's IndexedDB
- * AES-256-GCM key. KeystoreVault has no additional-data input, so where the web binds the address in
- * as AES-GCM additional data, here each record sits under a key derived from a hash of its address
- * ([keyOf]) and carries the address itself; it counts only when that address is the one asked about.
- * A record copied under another address's key is therefore no pin, as on the web.
+ * AES-256-GCM key. Unlike the web, the binding is NOT cryptographic: KeystoreVault encrypts every
+ * entry under one key shared by the whole vault, with no per-entry additional data, so a ciphertext
+ * moved to another vault key still decrypts. Where the web binds the address in as AES-GCM additional
+ * data, here each record sits under a key derived from a hash of its address ([keyOf]) and carries the
+ * address itself in the encrypted record; it counts only when that field is the address asked about.
+ * That field check is the only thing that makes a record copied under another address's key no pin.
  */
 
 /** The narrow vault seam the pin store needs (a fake in unit tests). Values are encrypted at rest. */

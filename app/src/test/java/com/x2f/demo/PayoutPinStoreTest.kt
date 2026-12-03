@@ -24,6 +24,8 @@ class PayoutPinStoreTest {
         var writes = 0
         var failReads = false
         var failWrites = false
+        /** The write "succeeds" but nothing is kept (exercises the read-back). */
+        var dropWrites = false
 
         override fun read(key: String): String? {
             if (failReads) throw IllegalStateException("keystore unavailable")
@@ -33,7 +35,7 @@ class PayoutPinStoreTest {
         override fun write(key: String, value: String) {
             if (failWrites) throw IllegalStateException("keystore unavailable")
             writes++
-            entries[key] = value
+            if (!dropWrites) entries[key] = value
         }
     }
 
