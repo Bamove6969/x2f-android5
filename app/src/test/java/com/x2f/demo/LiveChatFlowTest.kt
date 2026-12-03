@@ -108,6 +108,9 @@ class LiveChatFlowTest {
     private val issuedAt = "2026-12-01T12:00:00.000Z"
     private val now = ModAttestation.isoMs(issuedAt)!! + 60_000
 
+    /** The chat clock when set; [now] otherwise. */
+    @Volatile private var clockMs: Long? = null
+
     // ----- fake API ------------------------------------------------------------------------------
 
     private class Env(val id: Long, val senderRole: String, val envelope: JsonElement, val to: String? = null)
@@ -372,7 +375,7 @@ class LiveChatFlowTest {
         config = LiveTradeConfig(modKey, FeeWallets("feeWalletPlaceholder", "payrollWalletPlaceholder")),
         connector = { _, _ -> awaitCancellation() },
         chatVault = chatVault,
-        chatClock = { now },
+        chatClock = { clockMs ?: now },
         chatSeed = { seed?.unhex() ?: ChatSodium.randomBytes(32) },
     ).also { graphs += it }
 
@@ -1331,6 +1334,31 @@ class LiveChatFlowTest {
         await(vm, "ready") { vm.state.value.chatProblem == null }
         assertTrue(postedGrants().isEmpty())
         assertFalse(vm.state.value.chatSystemCalled)
+    }
+
+    @Test
+    fun fallbackGrant_aGrantThisDeviceCannotMake_isLeftForTheNextRead_notASecurityFailure() {
+        // The session is set up (its attestation checked) on today's clock, outside a dispute.
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        disputeOpen = false
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null }
+        // The dispute opens with the moderator's notice, on a clock no grant can carry (year 10000: not an ISO time).
+        clockMs = 253_402_300_800_000L
+        disputeOpen = true
+        viewNotice = notice("seller")
+        requests.clear()
+        vm.refresh()
+        await(vm, "re-read") { count(HttpMethod.Get, "/v1/chats/$chat/envelopes") >= 1 }
+        assertTrue(postedGrants().isEmpty())
+        assertNull(vm.state.value.chatProblem)
+        // Back on today's clock: the next read grants.
+        clockMs = null
+        requests.clear()
+        vm.refresh()
+        await(vm, "granted") { postedGrants().size == 1 }
+        assertNull(vm.state.value.chatProblem)
     }
 
     @Test

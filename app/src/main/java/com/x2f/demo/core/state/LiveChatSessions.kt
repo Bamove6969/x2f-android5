@@ -474,9 +474,10 @@ class ApiLiveChatSessionSource(
         var accepted = false
         var mineFiled = false
         for (g in view.grants) {
+            // web: any failure to verify (not only a protocol refusal) skips the grant.
             val v = try {
                 ChatPrivateLanes.verifyChatGrant(g.grant, s.channel, s.participants)
-            } catch (_: ChatProtocolException) {
+            } catch (_: Exception) {
                 continue
             }
             if (v.by == s.role) mineFiled = true else theirs = v
@@ -496,7 +497,13 @@ class ApiLiveChatSessionSource(
         if (!byProxy && notice == null) return systemCalled
         // `new Date(now).toISOString()`: always with milliseconds.
         val disputeAt = ISO_MS.format(java.time.Instant.ofEpochMilli(nowMs))
-        val grant = ChatPrivateLanes.makeChatGrant(s.channel, s.role, s.tk, disputeAt, s.identity, s.participants)
+        // Best effort, like the post: a grant this device cannot make is tried again on the next read,
+        // never a `security` failure of the session (refresh maps a ChatProtocolException to that).
+        val grant = try {
+            ChatPrivateLanes.makeChatGrant(s.channel, s.role, s.tk, disputeAt, s.identity, s.participants)
+        } catch (_: Exception) {
+            return systemCalled
+        }
         try {
             api.postGrant(chat, grant)
         } catch (e: CancellationException) {
