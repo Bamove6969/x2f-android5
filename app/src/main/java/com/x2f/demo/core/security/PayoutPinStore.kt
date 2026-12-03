@@ -128,7 +128,7 @@ class PayoutPinStore(
 
     /** A record is a pin only in this version and for exactly the address asked about (the web's AAD check). */
     private fun decode(address: String, raw: String): PinRecord? {
-        val r = runCatching { JSON.decodeFromString(PinRecord.serializer(), raw) }.getOrNull() ?: return null
+        val r = runCatching { requireJsonTextDepth(raw); JSON.decodeFromString(PinRecord.serializer(), raw) }.getOrNull() ?: return null
         if (r.v != RECORD_VERSION || r.address != address) return null
         return r
     }

@@ -1,5 +1,6 @@
 package com.x2f.demo.core.state
 
+import com.x2f.demo.core.security.requireJsonTextDepth
 import com.x2f.demo.core.crypto.ChatIdentity
 import com.x2f.demo.core.crypto.ChatParticipants
 import com.x2f.demo.core.crypto.ChatProtocolException
@@ -167,6 +168,7 @@ class LiveChatStateStore(private val vault: LiveChatVault) {
     fun load(channel: String): Stored {
         val raw = vault.read(key(channel)) ?: return Stored(ChatState.new(channel), emptyMap(), resyncRequired = true)
         return try {
+            requireJsonTextDepth(raw)
             val r = json.decodeFromString(Record.serializer(), raw)
             check(r.channel == channel && r.nextSeq in 0..ChatProtocolV2.MAX_SAFE_INTEGER) { "bad saved chat state" }
             val seen = r.seen.mapKeys { (k, _) -> ChatRole.of(k) ?: error("bad saved chat state") }

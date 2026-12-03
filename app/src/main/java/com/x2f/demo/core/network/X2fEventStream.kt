@@ -1,5 +1,6 @@
 package com.x2f.demo.core.network
 
+import com.x2f.demo.core.security.requireJsonTextDepth
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -71,7 +72,7 @@ sealed interface X2fLiveEvent {
 
         /** Decodes one `data:` payload. Never throws: anything unexpected becomes [Unknown]. */
         fun decode(data: String): X2fLiveEvent {
-            val obj: JsonObject = runCatching { json.parseToJsonElement(data).jsonObject }
+            val obj: JsonObject = runCatching { requireJsonTextDepth(data); json.parseToJsonElement(data).jsonObject }
                 .getOrElse { return Unknown(null, data) }
             fun str(key: String): String? = (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
             val type = str("type")
@@ -605,6 +606,7 @@ class X2fEventStream(
         }
         if (text.length > MAX_ERROR_BODY_CHARS) return null
         return runCatching {
+            requireJsonTextDepth(text.toString())
             (errorJson.parseToJsonElement(text.toString()).jsonObject["error"] as? JsonPrimitive)
                 ?.takeIf { it.isString }?.contentOrNull
         }.getOrNull()
