@@ -909,6 +909,7 @@ class LiveEscrowRuntimeTest {
         assertEquals("instructions-mismatch", (refused as? EscrowRunRefused)?.reason)
         assertNull(buyer.record()!!.acceptedAtomic)
         assertFalse(buyer.record()!!.paidSeen)
+        assertTrue(buyer.record()!!.securedSeen) // stored although the tap was refused
         delay(300)
         assertNull(seller.record()!!.paidPending)
         assertNull(s.status.value.amountAtomic)
@@ -917,6 +918,50 @@ class LiveEscrowRuntimeTest {
         b.act(EscrowRunAction.Paid(maxFiat))
         assertEquals(take.toString(), buyer.record()!!.acceptedAtomic)
         until("seller got the buyer's signed amount") { seller.record()?.paidPending != null }
+    }
+
+    @Test
+    fun aTickSettlesNothingWhileTheInstructionsAreNotTheAttestedOnes() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        // Paid on the attested instructions while nothing is in escrow yet: the buyer's auto release intent is
+        // stored, with no outcome and no bound amount (nothing to settle with an empty balance).
+        state = "secured"
+        releasable = true
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        b.act(EscrowRunAction.Paid(maxFiat))
+        state = "paid"
+        paidAt = iso
+        until("auto release intent") { buyer.record()?.intent?.kind == "release" }
+        val before = buyer.record()!!.intent!!
+        assertNull(before.outcome)
+        assertNull(buyer.record()!!.releaseBoundAtomic)
+        // The server now shows other payment instructions; then the funds arrive and unlock.
+        instructionsJson = JsonPrimitive("Pay to IBAN XX99 ATTACKER").toString()
+        until("mismatch seen") { b.tick(); b.status.value.instructionsMismatch }
+        ledger.fund(BigInteger.valueOf(funds))
+        ledger.mine(12)
+        mining()
+        until("buyer's wallet sees the funds") { b.status.value.receivedAtomic == BigInteger.valueOf(funds) }
+        repeat(10) {
+            b.tick()
+            delay(60)
+        }
+        // Nothing was handed to the party: no outcome, no bound amount, still the stored intent, no signing.
+        val r = buyer.record()!!
+        assertEquals(before, r.intent)
+        assertNull(r.releaseBoundAtomic)
+        assertEquals("view-mismatch", b.status.value.refusal)
+        assertFalse(b.status.value.handedOff)
+        assertTrue(b.status.value.phase == EscrowRunPhase.READY)
+        assertTrue(ledger.txs.isEmpty())
+        // Control: with the attested text again, the very same tick builds the release (the outcome is bound).
+        instructionsJson = JsonPrimitive(goldenInstructions).toString()
+        until("release outcome once the text is right") {
+            b.tick()
+            buyer.record()!!.intent?.outcome != null && buyer.record()!!.releaseBoundAtomic == take.toString()
+        }
     }
 
     private fun signedRuling(escrow: String, winner: String, to: List<Payout>, key: ChatIdentity): JsonObject {

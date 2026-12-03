@@ -1210,8 +1210,17 @@ class TradeEscrowRun internal constructor(
                 if (payoutUnconfirmed() || !pinned) throw EscrowRunRefused("payout-not-confirmed")
                 val v = view ?: throw EscrowRunRefused("not-loaded")
                 if (v.state != "secured" && v.state != "paid") throw EscrowRunRefused("not-secured")
-                // Re-verify R1: saved with the tap, or at the next tick's save.
-                if (!current().securedSeen) mutate { it.copy(securedSeen = true) }
+                // Re-verify R1: saved at once, so it holds across a restart even when this tap is refused below.
+                if (!current().securedSeen) {
+                    mutate { it.copy(securedSeen = true) }
+                    try {
+                        persist()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Kept in memory; the next tick's save stores it (web: "saved with the tap, or at the next tick's save").
+                    }
+                }
                 if (!viewMatches(v)) throw EscrowRunRefused("view-mismatch")
                 // Nor on payment instructions (or a method) that are not the attested ones (Task 34 review I1): the
                 // buyer may have paid someone else, so the tap is not taken on this device.

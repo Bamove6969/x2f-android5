@@ -104,7 +104,7 @@ class TradeRoomLiveModelTest {
         val locked = tradeRoomUiOf(state { it.copy(markPaidBlock = "payout-not-confirmed") })
         assertTrue(locked.showMarkPaid)
         assertFalse(locked.markPaidEnabled)
-        assertEquals("Confirm your payout address first.", locked.markPaidBlockedText)
+        assertEquals("Confirm your payout wallet on this device first. Don't send any money until you have.", locked.markPaidBlockedText)
 
         val busy = tradeRoomUiOf(state { it.copy(markPaidBlock = null, busy = LiveTradeAction.RELEASE) })
         assertFalse(busy.markPaidEnabled)

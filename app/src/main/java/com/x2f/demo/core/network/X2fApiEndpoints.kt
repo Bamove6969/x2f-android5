@@ -498,6 +498,14 @@ data class TradeViewDto(
     /** Web adapters.ts `securedSeen`: the escrow has been secured per the view (`securedAt` set). */
     val securedSeen: Boolean get() = securedAt != null
 
+    /** Leaves out the payment instructions (the seller's payment details) and the counterparty: never in logs. */
+    override fun toString(): String =
+        "TradeViewDto(code=$code, role=$role, state=$state, methodId=$methodId, instructions=${when {
+            instructionsMalformed -> "malformed"
+            paymentInstructions != null -> "present"
+            else -> "none"
+        }})"
+
     companion object {
         /** Web adapters.ts MAX_INSTRUCTIONS_CHARS: the most a trade can lock, in code points (migration 490). */
         const val MAX_INSTRUCTIONS_CHARS = 1000

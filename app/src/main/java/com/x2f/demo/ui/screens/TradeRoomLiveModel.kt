@@ -1,5 +1,7 @@
 package com.x2f.demo.ui.screens
 
+import com.x2f.demo.core.state.paySecured
+
 import com.x2f.demo.core.network.X2fStreamState
 import com.x2f.demo.core.security.EscrowOutcome
 import com.x2f.demo.core.state.LiveChatMessage
@@ -230,7 +232,7 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         releaseEnabled = release is TradeRoomReleaseUi.Ready && s.busy == null && !sessionBlocked,
         showMarkPaid = showMarkPaid,
         markPaidEnabled = showMarkPaid && s.canMarkPaid && s.busy == null,
-        markPaidBlockedText = if (showMarkPaid) s.markPaidBlock?.let(::markPaidBlockText) else null,
+        markPaidBlockedText = if (showMarkPaid) s.markPaidBlock?.let { markPaidBlockText(it, s.escrowRun) } else null,
         busyLabel = s.busy?.let(::busyLabelOf),
         errorText = s.lastError?.let(::errorTextOf),
         lastTxHash = s.lastTxHash,
@@ -242,8 +244,13 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         chatSystemLine = if (s.chatSystemCalled && s.chatProblem == null) SYSTEM_CALLED else null,
         returnedDraft = s.returnedDraft,
         escrowParty = escrowUiOf(s.escrowRun),
-        paymentInstructions = s.escrowRun?.takeIf { !it.instructionsMismatch }?.paymentInstructions,
-        instructionsWarning = if (s.escrowRun?.instructionsMismatch == true) INSTRUCTIONS_MISMATCH_TEXT else null,
+        // Owner Q12 (web paySecured): the payment details only once the escrow is secured or paid, as the server says.
+        paymentInstructions = s.escrowRun?.takeIf { !it.instructionsMismatch && paySecured(trade?.state) }?.paymentInstructions,
+        instructionsWarning = if (s.escrowRun?.instructionsMismatch == true) {
+            if (trade?.role == ROLE_SELLER) INSTRUCTIONS_MISMATCH_SELLER_TEXT else INSTRUCTIONS_MISMATCH_TEXT
+        } else {
+            null
+        },
     )
 }
 
@@ -257,6 +264,32 @@ internal const val PAYMENT_INSTRUCTIONS_LABEL = "Payment instructions"
  */
 internal const val INSTRUCTIONS_MISMATCH_TEXT =
     "The trade's details on the server don't match what you agreed to. Don't send any money. Open a dispute if this doesn't clear."
+
+/** The seller's words for the same refusal (web screens/trade/release/view.ts, `view-mismatch`). */
+internal const val INSTRUCTIONS_MISMATCH_SELLER_TEXT =
+    "The trade details from X2F don\u2019t match what you confirmed on this device. Nothing is signed while they differ."
+
+/** Web PaidFlowSheet.tsx `refusalText`: the escrow's refusals that block paying, in the buyer's words; null for none. */
+internal fun payRefusalText(refusal: String?): String? = when (refusal) {
+    null, "amount-out-of-range", "amount-unknown" -> null
+    "amount-changed" -> "The trade's amount changed on the server after you paid. Your device settles only the amount you paid. Open a dispute if this doesn't clear."
+    "view-mismatch" -> INSTRUCTIONS_MISMATCH_TEXT
+    "attempts-exhausted" -> "Your device couldn't settle this trade. Open a dispute."
+    "release-unbuildable" -> "This trade is too small to pay out after network fees. Contact support."
+    "payout-not-confirmed" -> PAYOUT_NOT_CONFIRMED_TEXT
+    else -> "Your device can't settle this trade as the server shows it. Don't send any money. Open a dispute if this doesn't clear."
+}
+
+internal const val PAYOUT_NOT_CONFIRMED_TEXT = "Confirm your payout wallet on this device first. Don't send any money until you have."
+
+/** Web SetupStatus.tsx `errorSentence` + PaidFlowSheet.tsx `stoppedText`. */
+internal fun payStoppedText(error: String?, retryable: Boolean): String {
+    val sentence = when (error) {
+        "escrow-failed" -> if (retryable) "Escrow setup stopped. Check your connection and try again." else "The escrow can't be set up on this device."
+        else -> null
+    }
+    return "${sentence ?: "The escrow stopped on this device."} Don't send any money until it runs again."
+}
 
 /**
  * The ViewModel's prompt flag, never widened. Defensively also never shown under a verified seller
@@ -342,14 +375,18 @@ internal fun rulingRefusalText(reason: String): String = when (reason) {
     else -> "The ruling failed verification on this device ($reason). It is not acted on."
 }
 
-internal fun markPaidBlockText(reason: String): String = when (reason) {
-    "payout-not-confirmed" -> "Confirm your payout address first."
+/** Why "I've paid" is locked, in words: web PaidFlowSheet.tsx `payBlockText` for its codes ([run]'s refusal and error). */
+internal fun markPaidBlockText(reason: String, run: com.x2f.demo.core.state.EscrowRunView? = null): String = when (reason) {
+    "escrow-stopped" -> payStoppedText(run?.error, run?.retryable ?: false)
+    "escrow-refused" -> payRefusalText(run?.refusal ?: if (run?.instructionsMismatch == true) "view-mismatch" else null)
+        ?: "Your device can't settle this trade as the server shows it. Don't send any money."
+    "payout-not-confirmed" -> PAYOUT_NOT_CONFIRMED_TEXT
+    "not-secured" -> "Opens once the escrow is secured."
+    "escrow-not-ready" -> "Your device is still checking the escrow. Keep this page open, and don't send any money yet."
+    "no-amount" -> "Your device can't confirm the trade amount. Don't send any money yet. Ask in the chat, or open a dispute if it doesn't clear."
+    "amount-differs" -> "Your device is checking the new total. Don't send any money yet."
+    "total-wrong" -> "The trade's total on the server doesn't match your trade. Don't send any money. Ask in the chat, or open a dispute if it doesn't clear."
     "no-local-escrow" -> "This device holds no escrow for this trade."
-    "not-secured" -> "Wait until the escrow is secured."
-    "no-amount" -> "This device does not know the total you agreed to pay."
-    "amount-differs", "total-wrong" -> "The server's total differs from the one on this device."
-    // Web payBlockText `escrow-refused` (refusalText `view-mismatch`).
-    "escrow-refused" -> INSTRUCTIONS_MISMATCH_TEXT
     "not-buyer" -> "Only the buyer marks paid."
     "not-loaded" -> "Loading the trade."
     else -> "\"I've paid\" is locked ($reason)."
