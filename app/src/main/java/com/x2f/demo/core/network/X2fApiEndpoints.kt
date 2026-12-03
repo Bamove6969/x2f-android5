@@ -18,6 +18,7 @@ import io.ktor.http.appendPathSegments
 import io.ktor.http.content.TextContent
 import io.ktor.http.isSuccess
 import com.x2f.demo.core.security.SessionProofCodec
+import com.x2f.demo.core.security.requireJsonTextDepth
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
@@ -272,6 +273,7 @@ class X2fTransport(private val client: HttpClient, private val site: X2fSite, va
     /** The contract's `{ error, ...extra }` body, or null for anything else. */
     fun decodeErrorBody(text: String): ApiErrorBody? {
         val obj = try {
+            requireJsonTextDepth(text)
             json.parseToJsonElement(text) as? JsonObject
         } catch (_: SerializationException) {
             null
@@ -286,8 +288,11 @@ class X2fTransport(private val client: HttpClient, private val site: X2fSite, va
 
     fun <B> encode(serializer: KSerializer<B>, value: B): JsonElement = json.encodeToJsonElement(serializer, value)
 
-    fun <T> decode(deserializer: DeserializationStrategy<T>, answer: X2fRawAnswer): T =
-        json.decodeFromString(deserializer, answer.text)
+    /** Hostile nesting is a SerializationException here, never a StackOverflowError ([requireJsonTextDepth]). */
+    fun <T> decode(deserializer: DeserializationStrategy<T>, answer: X2fRawAnswer): T {
+        requireJsonTextDepth(answer.text)
+        return json.decodeFromString(deserializer, answer.text)
+    }
 
     suspend fun <T> get(segments: List<String>, out: DeserializationStrategy<T>, query: List<Pair<String, String?>> = emptyList()): T =
         decode(out, exchange(HttpMethod.Get, segments, query))
