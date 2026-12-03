@@ -267,6 +267,28 @@ object ChatSodium {
         }
     }
 
+    /** `crypto_box_easy(m, n, pk, sk)`: XSalsa20-Poly1305 under [boxBeforeNm] (the escrow envelope's key slots). */
+    fun boxEasy(message: ByteArray, nonce: ByteArray, recipientPublic: ByteArray, senderSecret: ByteArray): ByteArray {
+        require(nonce.size == XCHACHA_NONCE_BYTES) { "box nonce must be 24 bytes" }
+        val k = boxBeforeNm(recipientPublic, senderSecret)
+        try {
+            return secretboxEasy(message, nonce, k)
+        } finally {
+            k.fill(0)
+        }
+    }
+
+    /** `crypto_box_open_easy`; [ChatSodiumException] for any box this pair does not open (or a low-order key). */
+    fun boxOpenEasy(boxed: ByteArray, nonce: ByteArray, senderPublic: ByteArray, recipientSecret: ByteArray): ByteArray {
+        require(nonce.size == XCHACHA_NONCE_BYTES) { "box nonce must be 24 bytes" }
+        val k = boxBeforeNm(senderPublic, recipientSecret)
+        try {
+            return secretboxOpenEasy(boxed, nonce, k)
+        } finally {
+            k.fill(0)
+        }
+    }
+
     /**
      * `crypto_box_seal` to [recipientPublic]: epk || crypto_box_easy(m, BLAKE2b-24(epk || pk), pk, esk).
      * The ephemeral key is always fresh randomness.
