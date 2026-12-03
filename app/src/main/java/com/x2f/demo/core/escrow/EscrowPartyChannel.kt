@@ -96,7 +96,10 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
         if (stopped) CompletableDeferred<String?>().also { it.completeExceptionally(PartyError(PartyError.STOPPED)) } else party.settle(o)
     }
 
-    /** party.ts funds(): answers after the relay ended too; refuses after a party error or [stop]. */
+    /**
+     * party.ts funds(): answers after the relay ended too (the wallet stays open until [stop]: review M1);
+     * refuses after a [PartyError] (which closed the wallet) or [stop].
+     */
     suspend fun funds(): Funds = mutex.withLock { notStopped(); party.funds() }
 
     /** party.ts landed(). */
