@@ -64,8 +64,10 @@ sealed interface TradeRoomReleaseUi {
 /**
  * Why the chat has no session on this device ([LiveTradeUiState.chatProblem]), as one plain line.
  * [danger]: a check failed (never "try again"); otherwise a state to wait out or a closed chat.
+ * [status]: a state to wait out, shown as the web's plain status line (ChatPanel's `role="status"`
+ * box: "Securing this chat…", OTHER_DEVICE), never as a caution notice.
  */
-data class TradeRoomChatNotice(val code: String, val text: String, val danger: Boolean)
+data class TradeRoomChatNotice(val code: String, val text: String, val danger: Boolean, val status: Boolean = false)
 
 data class TradeRoomChatLine(val id: String, val header: String, val body: String, val mine: Boolean, val unreadable: Boolean)
 
@@ -317,10 +319,10 @@ internal const val CHAT_CANT_OPEN = "Couldn't open the chat. Check your connecti
 internal fun chatNoticeOf(code: String): TradeRoomChatNotice = when (code) {
     LiveChatProblem.SECURITY -> TradeRoomChatNotice(code, "Security check failed. Don't share payment details in this chat.", danger = true)
     LiveChatProblem.REFUSED -> TradeRoomChatNotice(code, "This chat couldn't be secured.", danger = true)
-    LiveChatProblem.PENDING -> TradeRoomChatNotice(code, "Securing this chat…", danger = false)
-    LiveChatProblem.OTHER_DEVICE -> TradeRoomChatNotice(code, CHAT_OTHER_DEVICE, danger = false)
+    LiveChatProblem.PENDING -> TradeRoomChatNotice(code, "Securing this chat…", danger = false, status = true)
+    LiveChatProblem.OTHER_DEVICE -> TradeRoomChatNotice(code, CHAT_OTHER_DEVICE, danger = false, status = true)
     // A 410 purge erased this device's copy; the web shows it as a 404 does.
-    LiveChatProblem.PURGED, "not-found" -> TradeRoomChatNotice(code, CHAT_CLOSED, danger = false)
+    LiveChatProblem.PURGED, LiveChatProblem.NOT_FOUND -> TradeRoomChatNotice(code, CHAT_CLOSED, danger = false)
     LiveChatProblem.UNCONFIGURED -> TradeRoomChatNotice(code, "Chat isn't available in this version of the app.", danger = false)
     else -> TradeRoomChatNotice(code, CHAT_CANT_OPEN, danger = false)
 }

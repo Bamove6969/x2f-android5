@@ -70,6 +70,7 @@ class LiveTradeStartTest {
         val map = linkedMapOf<String, String>()
         var failWrites = false
         override fun read(key: String): String? = map[key]
+        override fun contains(key: String): Boolean = map.containsKey(key)
         override fun write(key: String, value: String) {
             if (failWrites) error("disk")
             map[key] = value

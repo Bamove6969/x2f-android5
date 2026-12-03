@@ -76,6 +76,7 @@ class EscrowAddressCheckTest {
     private class FakeVault : LocalEscrowVault {
         val values = mutableMapOf<String, String>()
         override fun read(key: String): String? = values[key]
+        override fun contains(key: String): Boolean = values.containsKey(key)
         override fun write(key: String, value: String) {
             values[key] = value
         }
@@ -148,6 +149,7 @@ class EscrowAddressCheckTest {
         val values = java.util.concurrent.ConcurrentHashMap<String, String>()
         val writes = java.util.concurrent.atomic.AtomicInteger()
         override fun read(key: String): String? = values[key].also { Thread.sleep(100) }
+        override fun contains(key: String): Boolean = values.containsKey(key)
         override fun write(key: String, value: String) {
             writes.incrementAndGet()
             values[key] = value

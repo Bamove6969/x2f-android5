@@ -49,6 +49,9 @@ interface LocalEscrowVault {
     /** The value under [key]; null when missing or permanently undecryptable; throws on a transient failure. */
     fun read(key: String): String?
 
+    /** Whether an entry exists under [key], decryptable or not. */
+    fun contains(key: String): Boolean
+
     fun write(key: String, value: String)
 }
 
@@ -57,6 +60,7 @@ fun KeystoreVault.asLocalEscrowVault(): LocalEscrowVault {
     val vault = this
     return object : LocalEscrowVault {
         override fun read(key: String): String? = vault.getSecretOrThrow(key)
+        override fun contains(key: String): Boolean = vault.contains(key)
         override fun write(key: String, value: String) = vault.putSecret(key, value)
         override fun toString(): String = "KeystoreLocalEscrowVault"
     }
@@ -163,14 +167,17 @@ class LocalEscrowStore(
     /**
      * Writes [record] only when its trade has no record yet, read and write under the store's lock (so two
      * writers never both see "none"): returns null when [record] was written, else the record already
-     * stored, unchanged (EscrowAddressCheck.commit judges it). Throws BAD_RECORD or UNAVAILABLE.
+     * stored, unchanged (EscrowAddressCheck.commit judges it). An entry that exists but cannot be read back
+     * (undecryptable, unparseable, another version or code, malformed) is BAD_RECORD and is never
+     * overwritten: it may hold the escrow address and paid / ruling marks this device committed to.
+     * Throws BAD_RECORD or UNAVAILABLE.
      */
     suspend fun putIfAbsent(record: LocalEscrowRecord): LocalEscrowRecord? {
         val code = normalizeTradeCode(record.code)
         if (code == null || code != record.code || !wellFormed(record)) throw LocalEscrowException(LocalEscrowException.BAD_RECORD)
         return lock.withLock {
             withContext(ioDispatcher) {
-                readLocked(code) ?: run {
+                readStrictLocked(code) ?: run {
                     writeLocked(record)
                     null
                 }
@@ -181,14 +188,16 @@ class LocalEscrowStore(
     /**
      * Stores what the user confirmed for [record]'s trade (web confirmed.ts `storeConfirmed`, before the
      * room opens). Write-once: the same record again is a no-op; a different one for the same trade is
-     * refused (CONFIRMED_DIFFERS) and nothing is written. Throws BAD_RECORD, CONFIRMED_DIFFERS or UNAVAILABLE.
+     * refused (CONFIRMED_DIFFERS) and nothing is written. An entry that exists but cannot be read back is
+     * BAD_RECORD, never overwritten (write-once holds for figures this device can no longer compare).
+     * Throws BAD_RECORD, CONFIRMED_DIFFERS or UNAVAILABLE.
      */
     suspend fun putConfirmed(record: ConfirmedTradeRecord) {
         val code = normalizeTradeCode(record.code)
         if (code == null || code != record.code || !validConfirmed(record)) throw LocalEscrowException(LocalEscrowException.BAD_RECORD)
         lock.withLock {
             withContext(ioDispatcher) {
-                val existing = readConfirmedLocked(code)
+                val existing = readConfirmedStrictLocked(code)
                 if (existing == record) return@withContext
                 if (existing != null) throw LocalEscrowException(LocalEscrowException.CONFIRMED_DIFFERS)
                 vaultCall { vault.write(confirmedKeyOf(code), JSON.encodeToString(ConfirmedTradeRecord.serializer(), record)) }
@@ -205,7 +214,7 @@ class LocalEscrowStore(
     /**
      * Web `escrow.markPaid` (`paidSeen = true`): the buyer's own "I've paid" only (a seller learns of paid
      * from the buyer's signed trade.paid, never from its own tap), and only with the total this device
-     * fixed, when it fixed one. Idempotent. Throws NO_RECORD, NOT_BUYER, AMOUNT_DIFFERS or UNAVAILABLE.
+     * fixed, when it fixed one. Idempotent. Throws NO_RECORD, BAD_RECORD, NOT_BUYER, AMOUNT_DIFFERS or UNAVAILABLE.
      */
     suspend fun recordPaid(tradeCode: String, fiatCents: String) = update(tradeCode) { r ->
         if (r.role != ROLE_BUYER) throw LocalEscrowException(LocalEscrowException.NOT_BUYER)
@@ -228,31 +237,56 @@ class LocalEscrowStore(
 
     override fun toString(): String = "LocalEscrowStore"
 
-    /** Read, change ([change] returns null for "nothing to write") and write under one lock. */
+    /**
+     * Read, change ([change] returns null for "nothing to write") and write under one lock. A missing record
+     * is NO_RECORD; one that exists but cannot be read back is BAD_RECORD (neither is ever written).
+     */
     private suspend fun update(tradeCode: String, change: (LocalEscrowRecord) -> LocalEscrowRecord?) {
         val code = normalizeTradeCode(tradeCode) ?: throw LocalEscrowException(LocalEscrowException.NO_RECORD)
         lock.withLock {
             withContext(ioDispatcher) {
-                val r = readLocked(code) ?: throw LocalEscrowException(LocalEscrowException.NO_RECORD)
+                val r = readStrictLocked(code) ?: throw LocalEscrowException(LocalEscrowException.NO_RECORD)
                 change(r)?.let { writeLocked(it) }
             }
         }
     }
 
-    private fun readLocked(code: String): LocalEscrowRecord? {
-        val raw = vaultCall { vault.read(keyOf(code)) } ?: return null
-        val r = runCatching { requireJsonTextDepth(raw); JSON.decodeFromString(LocalEscrowRecord.serializer(), raw) }.getOrNull() ?: return null
+    /** For readers: a record that cannot be read back counts as none (the room fails closed on none). */
+    private fun readLocked(code: String): LocalEscrowRecord? = try {
+        readStrictLocked(code)
+    } catch (e: LocalEscrowException) {
+        if (e.code == LocalEscrowException.BAD_RECORD) null else throw e
+    }
+
+    /**
+     * For writers (LiveChatRecordStore.load, SignalsStateStore.load): null only when no entry exists; an
+     * entry that is present but undecryptable, unparseable, of another version or code, or malformed is
+     * BAD_RECORD, so a writer never mistakes it for "none" and overwrites it.
+     */
+    private fun readStrictLocked(code: String): LocalEscrowRecord? {
+        val key = keyOf(code)
+        val raw = vaultCall { vault.read(key) } ?: return if (vaultCall { vault.contains(key) }) throw badRecord() else null
+        val r = runCatching { requireJsonTextDepth(raw); JSON.decodeFromString(LocalEscrowRecord.serializer(), raw) }.getOrNull() ?: throw badRecord()
         // The record counts only for exactly the trade asked about (a record copied under another key is none).
-        if (r.v != RECORD_VERSION || r.code != code || !wellFormed(r)) return null
+        if (r.v != RECORD_VERSION || r.code != code || !wellFormed(r)) throw badRecord()
         return r
     }
 
-    private fun readConfirmedLocked(code: String): ConfirmedTradeRecord? {
-        val raw = vaultCall { vault.read(confirmedKeyOf(code)) } ?: return null
-        val r = runCatching { requireJsonTextDepth(raw); JSON.decodeFromString(ConfirmedTradeRecord.serializer(), raw) }.getOrNull() ?: return null
-        if (r.v != CONFIRMED_VERSION || r.code != code || !validConfirmed(r)) return null
+    private fun readConfirmedLocked(code: String): ConfirmedTradeRecord? = try {
+        readConfirmedStrictLocked(code)
+    } catch (e: LocalEscrowException) {
+        if (e.code == LocalEscrowException.BAD_RECORD) null else throw e
+    }
+
+    private fun readConfirmedStrictLocked(code: String): ConfirmedTradeRecord? {
+        val key = confirmedKeyOf(code)
+        val raw = vaultCall { vault.read(key) } ?: return if (vaultCall { vault.contains(key) }) throw badRecord() else null
+        val r = runCatching { requireJsonTextDepth(raw); JSON.decodeFromString(ConfirmedTradeRecord.serializer(), raw) }.getOrNull() ?: throw badRecord()
+        if (r.v != CONFIRMED_VERSION || r.code != code || !validConfirmed(r)) throw badRecord()
         return r
     }
+
+    private fun badRecord() = LocalEscrowException(LocalEscrowException.BAD_RECORD)
 
     private fun writeLocked(record: LocalEscrowRecord) {
         vaultCall { vault.write(keyOf(record.code), JSON.encodeToString(LocalEscrowRecord.serializer(), record)) }

@@ -339,6 +339,15 @@ class TradeRoomLiveModelTest {
             assertEquals(code, want.second, notice.danger)
             assertFalse(code, ui.canSendChat)
             assertEquals(notice, chatNoticeOf(code))
+            // Web ChatPanel: waiting and another device are its plain status line; the rest are alerts.
+            assertEquals(code, code == LiveChatProblem.PENDING || code == LiveChatProblem.OTHER_DEVICE, notice.status)
+        }
+    }
+
+    @Test fun only_a_load_failure_is_kept_off_screen_once_the_chat_has_loaded() {
+        for (code in listOf(LiveChatProblem.NETWORK, "rate-limited", "server-error")) assertTrue(code, LiveChatProblem.isLoadFailure(code))
+        for (code in listOf(null, LiveChatProblem.SECURITY, LiveChatProblem.REFUSED, LiveChatProblem.PENDING, LiveChatProblem.OTHER_DEVICE, LiveChatProblem.PURGED, LiveChatProblem.NOT_FOUND, LiveChatProblem.UNCONFIGURED)) {
+            assertFalse("$code", LiveChatProblem.isLoadFailure(code))
         }
     }
 
