@@ -123,6 +123,25 @@ interface LiveChatCodec {
     suspend fun open(chat: String, envelope: ChatEnvelopeDto): String?
 
     /**
+     * [envelope] as a line: its text, whether it is this trader's private moderator lane, and for the
+     * moderator's private mode switch its `on`; [LiveChatOpen.NotYet] when it may open on a later read
+     * (the cursor stops before it); null when this device cannot open or verify it. Default: [open].
+     */
+    suspend fun openLine(chat: String, envelope: ChatEnvelopeDto): LiveChatOpen? = open(chat, envelope)?.let { LiveChatOpen.Line(it) }
+
+    /**
+     * The envelope to post for [text]: in this trader's private moderator lane while the moderator's
+     * private mode is on, else the shared chat. [expectPrivate] is the lane the draft was written in (null:
+     * whichever is current); when it is not the current one nothing is sealed (`mode-changed`). Default: a
+     * codec with no lanes seals the shared line, and never one meant for the moderator alone.
+     */
+    suspend fun sealLine(chat: String, text: String, expectPrivate: Boolean?): JsonObject =
+        if (expectPrivate == true) throw LiveChatUnavailableException(ProtocolLiveChatCodec.MODE_CHANGED) else seal(chat, text)
+
+    /** The moderator's private mode with this trader is on (a dispute open, the verified lane key held). */
+    suspend fun privateMode(chat: String): Boolean = false
+
+    /**
      * Called once before each read of [chat]: re-reads the chat's session from the API (which device
      * holds the role, whether a dispute is open) and sets it up on first use. Default: a codec with no
      * session to refresh, under which no moderator line is accepted.
@@ -134,7 +153,7 @@ interface LiveChatCodec {
      * [highestOwnSeq] is the highest verified seq it saw from this device's role (null for none). Codecs
      * whose seals need it ([ProtocolLiveChatCodec.resynced]) refuse to seal until then.
      */
-    suspend fun resynced(chat: String, highestOwnSeq: Long?) {}
+    suspend fun resynced(chat: String, highestOwnSeq: Long?, highestOwnLaneSeq: Long? = null) {}
 
     /**
      * The API answered 410 `chat-purged` for [chat] (web engine.ts `purging`): erase everything this
@@ -148,7 +167,16 @@ interface LiveChatCodec {
  * moderator line is accepted only while a dispute is open), [problem] why this device has no chat
  * session now ([LiveChatProblem]), or null.
  */
-data class LiveChatStatus(val modMayPost: Boolean = false, val problem: String? = null)
+data class LiveChatStatus(val modMayPost: Boolean = false, val problem: String? = null, val systemCalled: Boolean = false)
+
+/** What [LiveChatCodec.openLine] makes of one envelope. */
+sealed interface LiveChatOpen {
+    /** A verified line: [privateLane] for this trader's own moderator lane; [mode] for the moderator's private mode switch (text ''). */
+    data class Line(val text: String, val privateLane: Boolean = false, val mode: Boolean? = null) : LiveChatOpen
+
+    /** Not openable yet (a private lane line before this device holds the lane key): read again later. */
+    data object NotYet : LiveChatOpen
+}
 
 /** X2F's fee and payroll wallets, from the build config: never from the API. */
 data class FeeWallets(val feeWallet: String, val payrollWallet: String) {
@@ -262,11 +290,16 @@ data class LiveChatMessage(
     val mine: Boolean,
     val at: String,
     val text: String?,
-    /** True for the caller's private moderator lane (`to` set). */
+    /** True for the caller's private moderator lane (a verified v3 line under the lane key). */
     val privateLane: Boolean,
+    /** The moderator switched private mode on (true) or off (false) with this trader: a system line, [text] ''. */
+    val mode: Boolean? = null,
 )
 
 enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE, CONFIRM_PAYOUT }
+
+/** A draft handed back to the composer; [token] tells one return from the next. */
+data class ReturnedDraft(val text: String, val private: Boolean, val token: Long)
 
 /** Whether Release can go ahead now, by the same check [LiveTradeViewModel.release] runs. */
 sealed interface ReleaseGate {
@@ -286,6 +319,18 @@ data class LiveTradeUiState(
      * the last settled value stays (web ChatPanel keeps its last snapshot on a failed re-sync).
      */
     val chatProblem: String? = null,
+    /**
+     * The moderator's private mode with this trader is on (web snapshot `privateMode`): what is typed now
+     * goes to the moderator alone, and the composer says so.
+     */
+    val chatPrivateMode: Boolean = false,
+    /** The dispute was opened by the system, by a notice the attested moderator signed (web snapshot `systemCalled`). */
+    val chatSystemCalled: Boolean = false,
+    /**
+     * A draft the chat did not send because the moderator's private mode changed while it was typed
+     * (`mode-changed`): the composer puts it back. A new [ReturnedDraft] each time.
+     */
+    val returnedDraft: ReturnedDraft? = null,
     val stream: X2fStreamState = X2fStreamState.Idle,
     val sessionProblem: LiveSessionProblem? = null,
     val ruling: RulingCheck = RulingCheck.None,
@@ -371,6 +416,9 @@ class LiveTradeViewModel(
     private val actionLock = Mutex()
     private var lastEnvelopeId: String? = null
 
+    /** [ReturnedDraft.token]s: a new one for every draft handed back, so a cleared one never comes back under an old token. */
+    private val returnedDraftTokens = java.util.concurrent.atomic.AtomicLong()
+
     /** The chat this room has re-read cold and resynced the codec for (guarded by [chatLock]). */
     private var resyncedChat: String? = null
 
@@ -427,8 +475,17 @@ class LiveTradeViewModel(
         scope.launch { markPaid() }
     }
 
-    fun onSendChat(text: String) {
-        scope.launch { sendChat(text) }
+    /** [expectPrivate]: the lane the draft was started in (the composer's private tint then); null for whichever is current. */
+    fun onSendChat(text: String, expectPrivate: Boolean? = null) {
+        scope.launch { sendChat(text, expectPrivate) }
+    }
+
+    /**
+     * The composer took back the [LiveTradeUiState.returnedDraft] with [token]: it is cleared, so it is
+     * never put back twice (a rotation, a return to the room). A newer one is kept.
+     */
+    fun onReturnedDraftTaken(token: Long) {
+        _state.update { s -> if (s.returnedDraft?.token == token) s.copy(returnedDraft = null) else s }
     }
 
     /** [confirmFinish]: the user explicitly confirmed finishing a release this device did not start. */
@@ -501,7 +558,14 @@ class LiveTradeViewModel(
      * How a read went: it reached the chat's end, the highest verified seq seen from this device's role,
      * and why nothing was read ([LiveChatStatus.problem]), or null.
      */
-    private class ChatRead(val complete: Boolean, val highestOwnSeq: Long?, val problem: String? = null)
+    private class ChatRead(
+        val complete: Boolean,
+        val highestOwnSeq: Long?,
+        val problem: String? = null,
+        val highestOwnLaneSeq: Long? = null,
+        /** A private lane line waited for the lane key ([LiveChatOpen.NotYet]): the next refresh reads the lane. */
+        val laneWanted: Boolean = false,
+    )
 
     /**
      * Reads envelopes past the cursor ([cold]: from the chat's first envelope) and opens each through the
@@ -511,6 +575,39 @@ class LiveTradeViewModel(
      * shows once a dispute opens). Lines are kept by id, in the server's order.
      */
     private suspend fun readChatLocked(chat: String, cold: Boolean): ChatRead {
+        val first = readPagesLocked(chat, cold)
+        // A lane line came before this device held the lane key: one more read, whose refresh reads the
+        // lane (web engine.ts reads it at once, inside the same sync); the cursor stopped before that line.
+        val read = if (first.problem == null && first.laneWanted) {
+            val again = readPagesLocked(chat, cold = false)
+            ChatRead(
+                complete = first.complete && again.complete,
+                highestOwnSeq = maxOfNullable(first.highestOwnSeq, again.highestOwnSeq),
+                problem = again.problem,
+                highestOwnLaneSeq = maxOfNullable(first.highestOwnLaneSeq, again.highestOwnLaneSeq),
+                laneWanted = again.laneWanted,
+            )
+        } else {
+            first
+        }
+        if (read.problem == null) {
+            val on = try {
+                chatCodec.privateMode(chat)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            _state.update { it.copy(chatPrivateMode = on) }
+        } else {
+            _state.update { it.copy(chatPrivateMode = false) }
+        }
+        return read
+    }
+
+    private fun maxOfNullable(a: Long?, b: Long?): Long? = if (a == null) b else if (b == null) a else maxOf(a, b)
+
+    private suspend fun readPagesLocked(chat: String, cold: Boolean): ChatRead {
         val status = chatCodec.refresh(chat)
         // The refresh met a purge and the codec erased the chat: what this room held for it goes too.
         if (status.problem == LiveChatProblem.PURGED) return purgedLocked(chat, erased = true)
@@ -521,12 +618,15 @@ class LiveTradeViewModel(
         // As the web (engine.ts syncLocked): no session, no read. Envelopes read now could not be opened,
         // and moving the cursor past them would leave them unreadable once the session comes up.
         status.problem?.let { return ChatRead(false, null, it) }
+        _state.update { it.copy(chatSystemCalled = status.systemCalled) }
         val myRole = _state.value.trade?.role
         val channel = runCatching { ChatProtocolV2.chatChannel(chat) }.getOrNull()
         var after = if (cold) null else lastEnvelopeId
         var cursor = after
         var held = false
+        var laneWanted = false
         var highestOwn: Long? = null
+        var highestOwnLane: Long? = null
         val maxPages = if (cold) MAX_COLD_PAGES else MAX_ENVELOPE_PAGES
         var pages = 0
         while (pages++ < maxPages) {
@@ -536,17 +636,22 @@ class LiveTradeViewModel(
                 if (LiveChatProblem.isPurged(e)) return purgedLocked(chat, erased = false)
                 throw e
             }
-            if (page.envelopes.isEmpty()) return ChatRead(true, highestOwn).also { lastEnvelopeId = cursor }
+            if (page.envelopes.isEmpty()) return ChatRead(true, highestOwn, null, highestOwnLane, laneWanted).also { lastEnvelopeId = cursor }
             val decoded = ArrayList<LiveChatMessage>(page.envelopes.size)
             for (env in page.envelopes) {
-                val text = try {
-                    chatCodec.open(chat, env)
+                val opened = try {
+                    chatCodec.openLine(chat, env)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     null
                 }
-                if (env.senderRole == ROLE_MOD && text == null) {
+                val line = opened as? LiveChatOpen.Line
+                if (opened == LiveChatOpen.NotYet) {
+                    // web LaneNotYet: no line, and the cursor stops before it until the lane key is held.
+                    held = true
+                    laneWanted = true
+                } else if (env.senderRole == ROLE_MOD && line == null) {
                     if (!status.modMayPost) held = true
                 } else {
                     decoded += LiveChatMessage(
@@ -554,14 +659,20 @@ class LiveTradeViewModel(
                         senderRole = env.senderRole,
                         mine = env.senderRole == myRole,
                         at = env.at,
-                        text = text,
-                        privateLane = env.to != null,
+                        text = line?.text,
+                        // Only a line opened with the verified lane key is private; the server's `to` never marks one.
+                        privateLane = line?.privateLane == true,
+                        mode = line?.mode,
                     )
                 }
-                // Only a line that opened (its signature verified) counts toward this device's own seq.
-                if (text != null && env.to == null && myRole != null && env.senderRole == myRole && channel != null) {
-                    runCatching { ChatProtocolV2.checkChatEnvelopeV2(env.envelope, channel).seq }.getOrNull()?.let { seq ->
-                        highestOwn = maxOf(highestOwn ?: seq, seq)
+                // Only a line that opened (its signature verified) counts toward this device's own seq, in its own lane.
+                if (line != null && myRole != null && env.senderRole == myRole && channel != null) {
+                    if (line.privateLane) {
+                        ChatProtocolV2.seqOf((env.envelope as? JsonObject)?.get("seq"))?.let { seq -> highestOwnLane = maxOf(highestOwnLane ?: seq, seq) }
+                    } else {
+                        runCatching { ChatProtocolV2.checkChatEnvelopeV2(env.envelope, channel).seq }.getOrNull()?.let { seq ->
+                            highestOwn = maxOf(highestOwn ?: seq, seq)
+                        }
                     }
                 }
                 if (!held) cursor = env.id
@@ -569,9 +680,9 @@ class LiveTradeViewModel(
             after = page.envelopes.last().id
             lastEnvelopeId = cursor
             _state.update { s -> s.copy(messages = mergeMessages(s.messages, decoded)) }
-            if (!page.more) return ChatRead(true, highestOwn)
+            if (!page.more) return ChatRead(true, highestOwn, null, highestOwnLane, laneWanted)
         }
-        return ChatRead(false, highestOwn)
+        return ChatRead(false, highestOwn, null, highestOwnLane, laneWanted)
     }
 
     /**
@@ -615,7 +726,7 @@ class LiveTradeViewModel(
         val read = readChatLocked(chat, cold = true)
         read.problem?.let { return it }
         if (!read.complete) return "chat-too-long"
-        chatCodec.resynced(chat, read.highestOwnSeq)
+        chatCodec.resynced(chat, read.highestOwnSeq, read.highestOwnLaneSeq)
         resyncedChat = chat
         return null
     }
@@ -789,15 +900,24 @@ class LiveTradeViewModel(
      * Before the first send on the chat in this room, and again whenever the codec says its state was
      * reset, the chat is re-read cold and [LiveChatCodec.resynced] called. A post the API refuses as
      * `stale-seq` is sealed again once, after reading what is new (web engine.ts `post`).
+     *
+     * Private moderator lanes (web engine.ts `send`): the line goes to the moderator alone (v3, this
+     * trader's lane) while the moderator's private mode is on, as the read just before sealing finds it,
+     * else to the shared chat. [expectPrivate] is the lane the draft was started in: when the mode is no
+     * longer that one, nothing is sealed or sent (`mode-changed`) and the draft is handed back
+     * ([LiveTradeUiState.returnedDraft]), so a private draft never reaches the other trader.
      */
-    suspend fun sendChat(text: String): LiveActionResult = action(LiveTradeAction.SEND_CHAT) {
+    suspend fun sendChat(text: String, expectPrivate: Boolean? = null): LiveActionResult = action(LiveTradeAction.SEND_CHAT) {
         if (text.isBlank()) return@action LiveActionResult.Refused("empty")
         if (_state.value.trade == null) return@action LiveActionResult.Refused("not-loaded")
         val chat = chatLock.withLock { chatIdLocked() }
         for (attempt in 0..1) {
             val envelope = try {
-                sealResynced(chat, text)
+                sealResynced(chat, text, expectPrivate)
             } catch (e: LiveChatUnavailableException) {
+                if (e.reason == ProtocolLiveChatCodec.MODE_CHANGED) {
+                    _state.update { it.copy(returnedDraft = ReturnedDraft(text, expectPrivate == true, returnedDraftTokens.incrementAndGet())) }
+                }
                 return@action LiveActionResult.Refused(e.reason)
             }
             try {
@@ -820,16 +940,24 @@ class LiveTradeViewModel(
         LiveActionResult.Done
     }
 
-    /** Seals under [chatLock], resyncing first when this room has not yet (or the codec's state was reset). */
-    private suspend fun sealResynced(chat: String, text: String): JsonObject = chatLock.withLock {
-        if (resyncedChat != chat) resyncLocked(chat)?.let { throw LiveChatUnavailableException(it) }
+    /**
+     * Seals under [chatLock], resyncing first when this room has not yet (or the codec's state was reset).
+     * With [expectPrivate] (a draft from the composer), what is new is read first, as the web's send syncs
+     * first, so the lane is chosen by the moderator's latest private mode.
+     */
+    private suspend fun sealResynced(chat: String, text: String, expectPrivate: Boolean?): JsonObject = chatLock.withLock {
+        if (resyncedChat != chat) {
+            resyncLocked(chat)?.let { throw LiveChatUnavailableException(it) }
+        } else if (expectPrivate != null) {
+            readChatLocked(chat, cold = false).problem?.let { throw LiveChatUnavailableException(it) }
+        }
         try {
-            chatCodec.seal(chat, text)
+            chatCodec.sealLine(chat, text, expectPrivate)
         } catch (e: LiveChatUnavailableException) {
             if (e.reason != ProtocolLiveChatCodec.RESYNC_REQUIRED) throw e
             resyncedChat = null
             resyncLocked(chat)?.let { throw LiveChatUnavailableException(it) }
-            chatCodec.seal(chat, text)
+            chatCodec.sealLine(chat, text, expectPrivate)
         }
     }
 

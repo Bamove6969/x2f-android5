@@ -23,6 +23,7 @@ import com.x2f.demo.ui.screens.chatNoticeOf
 import com.x2f.demo.ui.screens.formatFiat
 import com.x2f.demo.ui.screens.formatXmr
 import com.x2f.demo.ui.screens.previewLiveTradeState
+import com.x2f.demo.ui.screens.restoredDraft
 import com.x2f.demo.ui.screens.tradeRoomUiOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -227,7 +228,9 @@ class TradeRoomLiveModelTest {
         assertEquals("seller · t1", ui.messages[0].header)
         assertEquals("hi", ui.messages[0].body)
         assertFalse(ui.messages[0].unreadable)
-        assertEquals("you · private · t2", ui.messages[1].header)
+        // The server's `to` alone never marks a line private: only a verified lane line is (see the lane tests).
+        assertEquals("you · t2", ui.messages[1].header)
+        assertFalse(ui.messages[1].privateLane)
         assertTrue(ui.messages[1].unreadable)
         assertTrue(ui.messages[1].mine)
     }
@@ -362,5 +365,14 @@ class TradeRoomLiveModelTest {
         )
         assertEquals(listOf("hi"), ui.messages.map { it.body })
         assertEquals("This chat has been closed.", ui.chatNotice!!.text)
+    }
+
+    @Test
+    fun aReturnedDraft_comesBackFirst_andWhatWasTypedSinceIsKeptAfterIt() {
+        assertEquals("secret", restoredDraft("secret", ""))
+        assertEquals("secret and more", restoredDraft("secret", "and more"))
+        assertEquals("secret and more", restoredDraft("secret ", "and more"))
+        assertEquals("secret and more", restoredDraft("secret", " and more"))
+        assertEquals("more", restoredDraft("", "more"))
     }
 }

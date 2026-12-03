@@ -69,7 +69,20 @@ sealed interface TradeRoomReleaseUi {
  */
 data class TradeRoomChatNotice(val code: String, val text: String, val danger: Boolean, val status: Boolean = false)
 
-data class TradeRoomChatLine(val id: String, val header: String, val body: String, val mine: Boolean, val unreadable: Boolean)
+/**
+ * One chat line. [privateLane]: a line of this trader's private moderator lane (web ChatPanel's private
+ * colour and [PRIVATE_MARKER]). [system]: the moderator's private mode switch, a system line whose
+ * [body] is [PRIVATE_MODE_ON] or [PRIVATE_MODE_OFF], not a bubble.
+ */
+data class TradeRoomChatLine(
+    val id: String,
+    val header: String,
+    val body: String,
+    val mine: Boolean,
+    val unreadable: Boolean,
+    val privateLane: Boolean = false,
+    val system: Boolean = false,
+)
 
 data class TradeRoomUi(
     val code: String,
@@ -109,6 +122,12 @@ data class TradeRoomUi(
     /** Why the chat cannot be used on this device now, or null. */
     val chatNotice: TradeRoomChatNotice?,
     val canSendChat: Boolean,
+    /** The moderator's private mode is on: the composer is tinted, marked, and says [PRIVATE_PLACEHOLDER]. */
+    val chatPrivateMode: Boolean = false,
+    /** "A moderator has been called by the system." (web ChatPanel's T2 line), or null. */
+    val chatSystemLine: String? = null,
+    /** A draft handed back after `mode-changed`, for the composer to put back. */
+    val returnedDraft: com.x2f.demo.core.state.ReturnedDraft? = null,
 )
 
 private const val ROLE_BUYER = "buyer"
@@ -161,6 +180,9 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         chatNotice = s.chatProblem?.let(::chatNoticeOf),
         // As the web ChatPanel: the composer only while the chat is ready on this device.
         canSendChat = trade != null && !sessionBlocked && s.busy == null && s.chatProblem == null,
+        chatPrivateMode = s.chatPrivateMode && s.chatProblem == null,
+        chatSystemLine = if (s.chatSystemCalled && s.chatProblem == null) SYSTEM_CALLED else null,
+        returnedDraft = s.returnedDraft,
     )
 }
 
@@ -307,6 +329,7 @@ private fun errorTextOf(code: String): String = when (code) {
     "busy" -> "Another action is still running."
     "payout-not-saved" -> "Not saved on this device. Try again."
     "payout-changed" -> "The payout address changed since it was shown. Check it again."
+    "mode-changed" -> MODE_CHANGED_TEXT
     else -> code
 }
 
@@ -327,18 +350,34 @@ internal fun chatNoticeOf(code: String): TradeRoomChatNotice = when (code) {
     else -> TradeRoomChatNotice(code, CHAT_CANT_OPEN, danger = false)
 }
 
-private fun chatLineOf(m: LiveChatMessage) = TradeRoomChatLine(
-    id = m.id,
-    header = buildString {
-        append(if (m.mine) "you" else m.senderRole)
-        if (m.privateLane) append(" · private")
-        append(" · ")
-        append(m.at)
-    },
-    body = m.text ?: "Could not decrypt this message on this device.",
-    mine = m.mine,
-    unreadable = m.text == null,
-)
+// COPY-UNSIGNED on the web (apps/web/src/chat/ChatPanel.tsx, owner 27 Nov): its words, as they are.
+/** The marker on a private line and on the private composer. */
+internal const val PRIVATE_MARKER = "Private · only you and the moderator see this"
+internal const val PRIVATE_MODE_ON = "The moderator started a private conversation with you. Only you and the moderator see these messages."
+internal const val PRIVATE_MODE_OFF = "The moderator ended the private conversation. Messages are seen by both traders again."
+internal const val PRIVATE_PLACEHOLDER = "Private message to the moderator"
+internal const val MODE_CHANGED_TEXT = "Not sent: the moderator's private conversation changed while you were typing. Check who will see it, then send again."
+internal const val SYSTEM_CALLED = "A moderator has been called by the system."
+
+private fun chatLineOf(m: LiveChatMessage): TradeRoomChatLine {
+    // The moderator's signed private mode switch: a system line, never a bubble (only ever a verified lane line).
+    if (m.mode != null && m.privateLane && m.text != null) {
+        return TradeRoomChatLine(m.id, header = m.at, body = if (m.mode) PRIVATE_MODE_ON else PRIVATE_MODE_OFF, mine = false, unreadable = false, privateLane = true, system = true)
+    }
+    val private = m.privateLane && m.text != null
+    return TradeRoomChatLine(
+        id = m.id,
+        header = buildString {
+            append(if (m.mine) "you" else m.senderRole)
+            append(" · ")
+            append(m.at)
+        },
+        body = m.text ?: "Could not decrypt this message on this device.",
+        mine = m.mine,
+        unreadable = m.text == null,
+        privateLane = private,
+    )
+}
 
 /** Atomic units (1e-12 XMR) as an XMR decimal, at least 4 places; null when not a number. */
 internal fun formatXmr(atomic: String): String? {

@@ -1,0 +1,2020 @@
+{
+ "about": "Golden vectors for the Android private moderator lanes (envelope v3, lane records) and the dispute statements a trader checks, from the real web code at Bamove6969/X2F origin/main. Fixed test keys only (SHA-256 of public labels): never real keys.",
+ "chat": {
+  "code": "ABCD-EFGH-JKMN-PQRS",
+  "channel": "RY0K-S6ZH-WXH5-SPYS",
+  "otherChannel": "6CWD-59JH-JKAX-77T4",
+  "tk": "fe1cf079859165cf335e21005c322cb60582f7507767162f76ba45187d2f4439",
+  "pk": {
+   "buyer": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+   "seller": "a4d2aa283780280ea08d9b7cfdb8485e08b2e3fd854b403b22f1b34c5dbf9dcb"
+  },
+  "pkh": {
+   "buyer": "1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736",
+   "seller": "bc097777941ea11c369b079fbb1ce91a0b8684af1b5412ddbfe88a270af805be"
+  }
+ },
+ "participants": {
+  "buyer": {
+   "signPublic": "cf83bd043741b69a808b04339c1e5a61de48596dea392925bca830ad6579be54",
+   "boxPublic": "a920a998980dde74530473ef9ce87ec56388db557699ebe54f362d37d1fa5846"
+  },
+  "seller": {
+   "signPublic": "b6dd9a5e3122e4a2e0e0156951adaead5783bc352285e9ba6e894e7a17a631e1",
+   "boxPublic": "47714aca01cf40399c8728c409d66de8af764621230b09043e994cb3f760f76b"
+  },
+  "mod": {
+   "signPublic": "45173751745c17ffde08a0d71213b2d438d80453c798a34350488c7e37f3bad9",
+   "boxPublic": "f68b67fed749ab4e1ddcb0304e45cbbee71a48bd74f1e289fc0a545c4f537650"
+  }
+ },
+ "pkh": [
+  {
+   "pk": "0000000000000000000000000000000000000000000000000000000000000000",
+   "pkh": "e7b3539d9dbfd16dc99696ec788c9a1985dbaa5c48fef62eb3426f74dfa842e0"
+  },
+  {
+   "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+   "pkh": "1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736"
+  },
+  {
+   "pk": "a4d2aa283780280ea08d9b7cfdb8485e08b2e3fd854b403b22f1b34c5dbf9dcb",
+   "pkh": "bc097777941ea11c369b079fbb1ce91a0b8684af1b5412ddbfe88a270af805be"
+  },
+  {
+   "pk": "fe1cf079859165cf335e21005c322cb60582f7507767162f76ba45187d2f4439",
+   "pkh": "886dad8b8f5cc8cf7b89a807162a63674ad008d5acab42487cd77cc47ad19e71"
+  }
+ ],
+ "laneRecord": {
+  "keys": [
+   "v",
+   "chat",
+   "to",
+   "pkh",
+   "wrap",
+   "sig"
+  ],
+  "fixed": [
+   {
+    "to": "buyer",
+    "esk": "631109516783a8b800b6fa80cb58bbcf530f86fc4fb23dab6538de90935f58c5",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"c8b5d148c7432957069c807c5e7e3800e3f1477345ac8c695ccac0f36edda961573ed6a0f93d921059e8e75190b93eeb4840c2dc14d8410d9eb477350e900400\"}",
+    "signedMessage": "x2f/chat-private-lane/v1\u0000{\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"to\":\"buyer\",\"v\":1,\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\"}"
+   },
+   {
+    "to": "seller",
+    "esk": "36589e662284b566a8f73f38d39d20dd97f467cd2acf2da072efa6b6640c1206",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"seller\",\"pkh\":\"bc097777941ea11c369b079fbb1ce91a0b8684af1b5412ddbfe88a270af805be\",\"wrap\":\"Utjk466qWA3TXjvcsp5nml4bP5qGn1BmvGU6qljWGRwYTfWnMnE1QoJsDPv7A8y53z1OREDR2ohX+4MQWE3qRB6Oi7RQIYgQiCmq73ABc4s=\",\"sig\":\"94884a8c7883cbbf9a2517a91cb23ef5628612fb6c9e31d2c2a70908eecfc3eaa02c8e9012715e54cd9c70b9a4aa8028ffffbfbcf1941c54f8d7d9418b667400\"}",
+    "signedMessage": "x2f/chat-private-lane/v1\u0000{\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"pkh\":\"bc097777941ea11c369b079fbb1ce91a0b8684af1b5412ddbfe88a270af805be\",\"to\":\"seller\",\"v\":1,\"wrap\":\"Utjk466qWA3TXjvcsp5nml4bP5qGn1BmvGU6qljWGRwYTfWnMnE1QoJsDPv7A8y53z1OREDR2ohX+4MQWE3qRB6Oi7RQIYgQiCmq73ABc4s=\"}"
+   }
+  ],
+  "cases": [
+   {
+    "name": "web-made-buyer",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"kF3xEzsGxxb9OQP2wyr9WCHrGPUWgKaamKNAzHapfGSYSAi1qbWMPwgbTxIBlW+KzcM770QXN0HZS2H3MZPl8WCRpmhqd4NLB1+ZMvTL970=\",\"sig\":\"e34f7489f1a9d864223b6c6d15611684cd5e6f794e7e8e2082e8d083041609c362a37f9a209c4b4eb98bfb038f2dad25b02d45af88cffeb07bc65bd7fd39dc01\"}",
+    "expect": {
+     "ok": true,
+     "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+     "pkh": "1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736"
+    }
+   },
+   {
+    "name": "web-made-seller",
+    "reader": "seller",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"seller\",\"pkh\":\"bc097777941ea11c369b079fbb1ce91a0b8684af1b5412ddbfe88a270af805be\",\"wrap\":\"zLXDj2ZfjIg3f9o6zhP95lqbOH/6FERhgz7rUmk1Pj2Fbl9hccIuZZvuUYBIJr506sihqzk1niIVshQ7FED1XntZ2iZLc9Zw6NhDJ0/Oehs=\",\"sig\":\"4232e6c5bc1dbdedbb66bb10ab683fbf77f1aca2fab739a20e7751313d212c652119cb194b33c08adfd681484ecfe7f9c0f22645c4cd39fb4cb56bb098bca003\"}",
+    "expect": {
+     "ok": true,
+     "pk": "a4d2aa283780280ea08d9b7cfdb8485e08b2e3fd854b403b22f1b34c5dbf9dcb",
+     "pkh": "bc097777941ea11c369b079fbb1ce91a0b8684af1b5412ddbfe88a270af805be"
+    }
+   },
+   {
+    "name": "fixed-buyer",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"c8b5d148c7432957069c807c5e7e3800e3f1477345ac8c695ccac0f36edda961573ed6a0f93d921059e8e75190b93eeb4840c2dc14d8410d9eb477350e900400\"}",
+    "expect": {
+     "ok": true,
+     "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+     "pkh": "1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736"
+    }
+   },
+   {
+    "name": "fixed-seller",
+    "reader": "seller",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"seller\",\"pkh\":\"bc097777941ea11c369b079fbb1ce91a0b8684af1b5412ddbfe88a270af805be\",\"wrap\":\"Utjk466qWA3TXjvcsp5nml4bP5qGn1BmvGU6qljWGRwYTfWnMnE1QoJsDPv7A8y53z1OREDR2ohX+4MQWE3qRB6Oi7RQIYgQiCmq73ABc4s=\",\"sig\":\"94884a8c7883cbbf9a2517a91cb23ef5628612fb6c9e31d2c2a70908eecfc3eaa02c8e9012715e54cd9c70b9a4aa8028ffffbfbcf1941c54f8d7d9418b667400\"}",
+    "expect": {
+     "ok": true,
+     "pk": "a4d2aa283780280ea08d9b7cfdb8485e08b2e3fd854b403b22f1b34c5dbf9dcb",
+     "pkh": "bc097777941ea11c369b079fbb1ce91a0b8684af1b5412ddbfe88a270af805be"
+    }
+   },
+   {
+    "name": "other-traders-record",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"seller\",\"pkh\":\"bc097777941ea11c369b079fbb1ce91a0b8684af1b5412ddbfe88a270af805be\",\"wrap\":\"Utjk466qWA3TXjvcsp5nml4bP5qGn1BmvGU6qljWGRwYTfWnMnE1QoJsDPv7A8y53z1OREDR2ohX+4MQWE3qRB6Oi7RQIYgQiCmq73ABc4s=\",\"sig\":\"94884a8c7883cbbf9a2517a91cb23ef5628612fb6c9e31d2c2a70908eecfc3eaa02c8e9012715e54cd9c70b9a4aa8028ffffbfbcf1941c54f8d7d9418b667400\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "to-switched-unsigned",
+    "reader": "seller",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"seller\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"c8b5d148c7432957069c807c5e7e3800e3f1477345ac8c695ccac0f36edda961573ed6a0f93d921059e8e75190b93eeb4840c2dc14d8410d9eb477350e900400\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "sig-flipped",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"c8b5d149c7432957069c807c5e7e3800e3f1477345ac8c695ccac0f36edda961573ed6a0f93d921059e8e75190b93eeb4840c2dc14d8410d9eb477350e900400\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "signed-by-buyer",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"5eebb10b1ff5d89a1dced9b4e0070c0d873e14f559b725e441c08dd06a330a51251c38438a873107b3dc6b44048daccc09d3aaebcdb0a15ebd149400b9bb5409\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "signed-by-seller",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"96334157fffa9a11e37434cef904ec774d6dc6afd345c9c1e1c9e82f7bf3f45b515e248c12add96638fb892f03ff71cded7409900f2876b19a2e802499775a0d\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "signed-by-stranger",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"75bc34ef9b279eae59bd84ee87a95d797ed3b2b0e85741843131f150bec7addfdc5f927a19162a7a0bece10e8a8958b0cd1debeac6c7cd5a590189a411f8ab01\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "key-record-domain",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"a0a3ac8c583025e1ff5342397e91b56a47fa8bd9444c204b6dfa55f32d3b225433b3546776d46a89de933751d92202092f9dd2e7ca8b814dc281995b0e2ad70b\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "other-chat",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"6CWD-59JH-JKAX-77T4\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"3933837035c0e2fefbdb35ea0399e07d89064878de12ce61ee1597a8cfbbba92e6066522f56db0946ac602b7b3daa100ca0561245b4015e260f193b6c4b9ba05\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "wrap-of-other-key",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"aqmR7n+h7UuNzehMst/yjW9afSmwmJskibhY2CB+E3Fy9hjL9sH4m75xkoSjncb6JuzGZAbX1ia2No8f4D9C5BZxHasXOmZ14z3WLqdJcXM=\",\"sig\":\"fd92a300c8a036c4ed374bff2049eb06952eb31fecc7a74e24391a67eb2466e262062adde61558b0f485d5b98abd231fa580116876fa42d3e472f427da6f2406\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "wrap-of-tk-with-tkh",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"xSbNgQoP6LzagQ8fNNzK+NEpwjVIMtDQLCbigtC7jWuchWGQdfohqmeTdVm1f4cwaiiCmX0O4+Ebdeo8mNOFowY1okuxzrUaxmR2UipMQgA=\",\"sig\":\"db8bb6d3b227278632c0a5c606fd033e1d4f7d0e8f40d87aa7eccbe3218e35892d62d146b663c373d83259a9e68434808fab42a3a34c73b08e6ef2bbc693610f\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "wrap-for-other-trader",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"Utjk466qWA3TXjvcsp5nml4bP5qGn1BmvGU6qljWGRwYTfWnMnE1QoJsDPv7A8y53z1OREDR2ohX+4MQWE3qRB6Oi7RQIYgQiCmq73ABc4s=\",\"sig\":\"d4c63ffb485ec588a38a04e9bf94db09573a2676afb4ed48c263f9774901a240ecffe4db47aba5cbd66d51730b1432f6754497860e715c8c44d3512698d2be00\"}",
+    "expect": {
+     "ok": false,
+     "code": "not-for-me"
+    }
+   },
+   {
+    "name": "wrap-truncated",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEA==\",\"sig\":\"fccfb54a7ce6c86053660c1689795bed55d8be52522383f8515a133a14edd0040fa9c20fd948d3b55c99389f7280d6c7177c6613e770d8c438fd29c66b047706\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "wrap-tampered",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33efUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"baeb80a7b46475fa931413240d3222cef30d2e134fed3766ec4edb4de1fa06b107fc1992824e0d128c8262f1d4c9eb8d2b009a94db122c8a55a0276959a3af0f\"}",
+    "expect": {
+     "ok": false,
+     "code": "not-for-me"
+    }
+   },
+   {
+    "name": "wrap-not-canonical-b64",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo\",\"sig\":\"34e28a037ac1d28eb57a611cda709c42f58df70c99f4b66a5623b0ceae47b5d3dd04fb35b6d7a10155ec71f87e9ce7c372af287b38ae8da0422ec3d268024f05\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "pkh-uppercase",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1A4D2AE45EBD21EB5D3CA5C870793A9ED3078CE6780AA2E3206911C456F6A736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"0f28a15865d6318b0a0c5ede09fb87b724c464c4914e4f59d5bdb7b676fbd8a4b7f57d4c2c15a425d6d7ee83bc1e29cf905512bd1f4906f68c8c442d2639c102\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "pkh-short",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"8790a2021f871a9dca12409a0af731776292d3df7af1eb972c09d807101de60dcccf0da984cf1f3559e291f0b4bb0a2397f7fe1ca63c6dc7b0247e08bd054b00\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "v2",
+    "reader": "buyer",
+    "recordJson": "{\"v\":2,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"00e6a40273ae9cdfef508310427d2729878d6b49dc4e63616596cb62280c5f6dc39a1bf9cb37f860f5deb659b6057e4130c03bae5ee19f2c1975762478af2301\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "v-string",
+    "reader": "buyer",
+    "recordJson": "{\"v\":\"1\",\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"22d87e23b3e929827622778427dc9482a46d24f5a3cbb958ed8bf7f5d83f312333f8a8629bd1f8f4840b349181d71fad7524a6b5507f7cdbbab5f06b800b6f00\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "to-mod",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"mod\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"c9e0089e3dd5a5f50e5c7bd9aaefa7fb28a1fea2f4db4e490fc2aaa0c645fa186e0b3dc16376f5674844bf73e68191ce1f58e8e643f3b70177d3c87c802c850a\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "extra-key",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"c8b5d148c7432957069c807c5e7e3800e3f1477345ac8c695ccac0f36edda961573ed6a0f93d921059e8e75190b93eeb4840c2dc14d8410d9eb477350e900400\",\"extra\":1}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "missing-pkh",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"c8b5d148c7432957069c807c5e7e3800e3f1477345ac8c695ccac0f36edda961573ed6a0f93d921059e8e75190b93eeb4840c2dc14d8410d9eb477350e900400\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "sig-uppercase",
+    "reader": "buyer",
+    "recordJson": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"C8B5D148C7432957069C807C5E7E3800E3F1477345AC8C695CCAC0F36EDDA961573ED6A0F93D921059E8E75190B93EEB4840C2DC14D8410D9EB477350E900400\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "not-an-object",
+    "reader": "buyer",
+    "recordJson": "[{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"to\":\"buyer\",\"pkh\":\"1a4d2ae45ebd21eb5d3ca5c870793a9ed3078ce6780aa2e3206911c456f6a736\",\"wrap\":\"GaWImqelzeoqFuHBVIoeBua/xx/bqVlr/CVM0c1uoXJlSYiC8JelPO4FOdznRXiZ33eeUd5W1dXbJ/QkBDTzrLjdJvZKJhJcJtMQw64TEIo=\",\"sig\":\"c8b5d148c7432957069c807c5e7e3800e3f1477345ac8c695ccac0f36edda961573ed6a0f93d921059e8e75190b93eeb4840c2dc14d8410d9eb477350e900400\"}]",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "null",
+    "reader": "buyer",
+    "recordJson": "null",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   }
+  ]
+ },
+ "v3": {
+  "keys": [
+   "v",
+   "trade",
+   "from",
+   "to",
+   "seq",
+   "nonce",
+   "ct",
+   "sig"
+  ],
+  "laneSeal": [
+   {
+    "name": "buyer-first",
+    "role": "buyer",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "text": "only for the moderator",
+    "nonce": "29a3f2e525fe97773c0f97dbb22f29676cccc6fa96dea3ef",
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"buyer\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"KaPy5SX+l3c8D5fbsi8pZ2zMxvqW3qPv\",\"ct\":\"d153pYS7Iieu5FTBd9KrdeRnUANPNV/l/73JEyAOtc+JCNuu0cAWxa3qhOHf7V7DbOqtD79GtiN1wz5s7eLNgKxYj8AUEKvmRlGattv4HR6AFNLWY2ApLBy53xg+JXUAV8sgtvKd+I0qcXrts+EXL2JpXeJDw6pmKqGEmllUE1WUjgQwCvCZ5VKRLyo95ntoSftiiE/Ql/4GRKbUZkDofvpkk+xmV7DQUjYiamqJvUlQ9Iy/p6MnjvudNLQqO/FS7XDQjeGhTr+YhEgrFYJU76TfDPjnL+YkSBC3qsEcogFFz3TpuogvXgqHczW4r+QiPfZS8Q5qiDPmx6Bd8m6OtyBH7xRlFDaETR6ICQ3QcNE=\",\"sig\":\"14c93cb1b512bf58687332cf767a9a8fe21aa1743131a018956850e3a1bd1d80351a12215e8eca187cde3282fd251e48ad4cc144a58b7088783bbb7b0c0d0e07\"}",
+    "laneAfter": {
+     "nextSeq": 1,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    }
+   },
+   {
+    "name": "seller-unicode",
+    "role": "seller",
+    "laneBefore": {
+     "nextSeq": 3,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {
+       "seller": 2,
+       "mod": 5
+      }
+     }
+    },
+    "text": "Grüße 🔒 \"private\" \\ é́",
+    "nonce": "8cafe8c11ad31ccaaf9a9f69cbbbc547665ee0f9539bdbb5",
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"seller\",\"to\":\"seller\",\"seq\":3,\"nonce\":\"jK/owRrTHMqvmp9py7vFR2Ze4PlTm9u1\",\"ct\":\"AjyeujikxrNvw2Gj/eUuFM+QIjSx1eZtwG9A1nFIXLWol8sMFhcGUX64RWj2th3tegJmSi7gZ5KrZI5hzpYWLW0IeDHnTdDN4ow3c4EMtY3XqZ4e8VSpoaoQ+ygfCsJxY3RFbXvA9B/53RfFSqY8mxIMr067cC0cb9+n6SzyeaxlfYSMW4F+Bn8CE0DWWCBgGVZOK6fPDwsKniiE9mvq5dth2Zwkneu2Z8hfbBBmCy0eLrt1TXUvuI1wkvNqH9z1bM/1+KUx6dHsm+n2EvxLEx8HWSp7BuBopxokJ1JsFdu6X5DO8L7tK1XJ/JEFiZEjV7Y7PxXlDncUljnnTk3QXMWWT2hRgjb8SBZanRZUzFU=\",\"sig\":\"f281a393e3431d836b174afcf464f7a8de479b717e30d0dbdffdfb5a670b8a962bee189987b64ecabe5cc4825c81336a2304cc255e0ab362162f8615cbed1d09\"}",
+    "laneAfter": {
+     "nextSeq": 4,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {
+       "seller": 2,
+       "mod": 5
+      }
+     }
+    }
+   },
+   {
+    "name": "buyer-seen-own-ahead",
+    "role": "buyer",
+    "laneBefore": {
+     "nextSeq": 1,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {
+       "buyer": 6
+      }
+     }
+    },
+    "text": "seq from the lane guard",
+    "nonce": "a4e48edebfc2a996d30c195354aa61acecd78e1fb7e2b6b9",
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"buyer\",\"to\":\"buyer\",\"seq\":7,\"nonce\":\"pOSO3r/CqZbTDBlTVKphrOzXjh+34ra5\",\"ct\":\"Z3zOZgn8Ex5/sh9663EyegBRnOAQEhdB4znjZkk/u4rEn4WdHL/rdBJxt0bPITMsLiB/HNEE2Yasc2juzqWxDix9OSkBZG8ooGp7xTpb9VdgVnii6TUOiPZej+XAAhqNHZGAonIjJMWvbUbvAAK6oGZdoXdFANTJKcIMHzRaMdrWRJtjWlkC0bi+dGQuOCN0tzFPG8Ysl14wNzs6UsCnOCAj9lxvrle2YZq3Rkk+C+TASNWR2xh3YHj5Ok/3FciyFh/cvv5ndBZz9mPCghtf2x0pEgq4+NhflSAbXsUGUSyc/nPHxzEkxAILP9sOby2agfDuk8PSyerB+8GwCiJtqkfMKLl5DlTZZrBYMTZpUWM=\",\"sig\":\"72e2a8104dcd53eda6ea84816fd3b08017f89e2101d91f4a35e84899b35a7541434e5efcd05afe8275749d98d15073a7015a851a54286e0db5e804e754779503\"}",
+    "laneAfter": {
+     "nextSeq": 8,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {
+       "buyer": 6
+      }
+     }
+    }
+   },
+   {
+    "name": "buyer-bucket-edge-256",
+    "role": "buyer",
+    "laneBefore": {
+     "nextSeq": 2,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "text": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "nonce": "95b9b6c2839f3892fad020e8cffbcda2c565d0fe0d9ad665",
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"buyer\",\"to\":\"buyer\",\"seq\":2,\"nonce\":\"lbm2woOfOJL60CDoz/vNosVl0P4NmtZl\",\"ct\":\"HtB+W8APKeoxQCRu3Yztvf6pMCJoAZj2003gXmkSgh5uY2q/1fJtZ9eGHyKUFwZCeIhta1N2OfodDorfqPfK87VPHlsmezbxn6lvvh3JRHYu9W2TJiFMsoGGWbUhhhbb6AMRF1amUftBy7yj8m93AFcUYm/nr8ehtE/LNsFd/ZxxLc/vHtNUcMNxzYFnGpajn+ufS7u46oJRbKr6LEcd/n/BeQhE7ZnLDfTIjzWw/JxNqjiBA/4T+KgxK7u/Yf0dSKbcfZ0pM6Apwyz+Ld66m42vqe7HrnM6SqwiO0j0KlGz5TR0msfxs8/tEqbCYk7alIt1GsVyN+a20TGDfFIUbFQTaBR1+P9Jf/fMN21t+8bjzyNyRx6XFplFk7R5X0UAv5sQIvzszhw7OhsiokLiU2dkF3akFqCkj42f/aYkKfep6CfFJUvKnKlOgbtak701+KZ1X1MKbmG7KIpEdSmZJR26Yq8FXFMgnKohVHko3+r4B/Bxb4UuNLQ8thUPmPXFO0RpSlHKCV446ySHShlpJlic5p+ZI80iquxZTUL2PXirzfJmFp3cdUja7Ic7JCfD5BUozT06+8GQO3vtx5sx3w4yN8kUlLWbH/JqKjdx/aN5OgsfxZUrYj3wgxKtUefDmxKSUIsfbViql3LEdk9EUXxV0ugX4OHUZPJ18Tbrh69JGyeAXLk/7mLSPnxmpPZM8MfCmzBwkKRdGtcZk1T3be3x5JLN7YkQkw3E4uSDV2zlrnKbhPmhkiwRcRhGgEe0ivi114r6QfZXEzna9FHIakDlV+lcRUpumXhW9/4LUgukT/oIn1aS8jW5uKpr2dB0CwJHxbP8z4P7NFR9LWE6AuIsrs35FWJ87xjoccUsUYwAaRnAvdm0YblCo6jR/sAfTLwp9kvlNgXr1uDcezGvvuRodDtAdMJE19lvnpxcWYv4HOnamRZiWLVlxwYaD0if1kkt/SHXG8+5IkPGXUQPORTuEQrGW5n7RsdydTSrmnHWF5Q3nA1i5HiILugGnK9CTeqFOMBFlwEkZNDvfP3VA9+T6P/hPZL9s6QdBuW1Zv66wn/vAJhVWy2qk9g/Sg1lZr1d1dl73wLML8yDf+iwPq+OZlORILeaW/ZKrdHfb5U7pEwsehdBD/okPplVCtBXLsYaeZKez40Px6KXdL/pDcXb69GMx+bZZakqbkFJHVWZziwVDoJW3Q1B8sLzZSx29lMxOPPi5Dn9KpXIbDOE+z4J13eOKOm68qHbP2uiwiWYqG9V9V7wJyNM5FrySGKkZw1lAYmMR3Afo4ubgnqeU2vr4FJWo39QMy6wmTi/crh4eqCBYrFXUMzuvfPSFCvSd+5L8QnCVtfy6s80Ded2X4v9e04elpT+Fp9fT8nn5DU=\",\"sig\":\"9edf98a531d90f0ab67cb847ec4747bdc2a4e20fcef37aa324d1997641d779e2a6661973df7c75f1fce16ef748c76d36c3db3022442190e9daac460488e0420b\"}",
+    "laneAfter": {
+     "nextSeq": 3,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    }
+   },
+   {
+    "name": "seller-max-2000",
+    "role": "seller",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+    "nonce": "c74f057d5746e8b6b1582b5b57bc9fb7f6bd8f175b983ba8",
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"seller\",\"to\":\"seller\",\"seq\":0,\"nonce\":\"x08FfVdG6LaxWCtbV7yft/a9jxdbmDuo\",\"ct\":\"wB3A+8pgmgv4DD/PVP+VC+fuEp+vor2N0QwPEpliMdRwdTrCliYSaHiFqKx6/pqXcZEYELG65k1bJmjK5zsyyfBVRACUUfGKa4byXfF9GsNp/UN2701jZXNcr/LbG3GGfGdG+h8dc+j5tZ55y/z6+NqXW1NDaHKp5pBoPykFoNnCO6Uwdw0yDZYdNfOvzQ2s7UoLBk17K0dfOmaPfFHHFjhZTxTXKxgNbON4lTiEQpDXbAvmpxuqu/0tXv7frtiR+iEXXgfW+g/SIelCF/wH7G2JKsTNoK69vSTvtJcMmJLONG9Zq1XOrESJlZIcbGkj+XxmRmKsMvNFAN60qSSZEaka74Kgx2N01NYwmbWpzIYUBnNCHV/o+dNpNaTGS2qwmPQk4G0HPOWp+kPYQPQZ7FX0ObTM4UlVDUnWqpBcm0uBertBKPmaZMumi1SVpUvcVLl4NWLA5ShF4oHv1OLdjdR5eORhEKDaa7QIBtNqkOb2tnJ45931/oPfrabgA55hqJ6I52BfbuTDmgEo/eIzabJmbqaWIPVOEUiWhrOU3h1dGE/TLSSZlCkO02ThRrntdxLSdvrADZyz3ZrIvlwc+MoDDTxAd9sTDpX71gInJle2QD3aDVDbFsvKDhhcUnj2NlvmrklLJ8eCXXrdmCOw59S9EomNn9hqkicMysc63EeAhgtlKRVGMOd2hlJgEQc7yhGu+CTDup8bQPsqwwdurEco85NtsjMeLRzarpHA1djghXJ7pWGBEY5VU4LpMiQYgpDQi+PWE7i6B+b6O4MChk5BE+BSds4yBNPeyNx3UZVoDM9jinZLizOEU0gbrnK2b3S0346P/6DMRzmNqT8rWRUffgn0Co2kDfw0ugV/+xIkCl4kSRFCHBEOvVdZb/Bl4U0dVHON7iBtojefvNvqvMaB47xEWs2UN58/RuBLkr8V348KSAIuf+7GwATwNopAkwriCdryc2cB5hk3h49+7cdW6Bv85FMMwP2GP+rbuJ9Hob6m7FL5R808zM0tjhHbBiUQy3wp9LlXlPyrd2CxlUdmwkTb1iFgzxf7VDd692R/7SI36M+I/HhpdToI8XyJ/g9qtr1Q1rnX6C+phbdIRRUnGwFQ625r4cIdOeIqUsYy8FcflKj2J+sR14j1KuCff6Jsc+HiJn7G13xIW0OF73IyujVNf3BQZO93YYM3kkFEWZOW8PXXB9hDzbNze67xbjK9uptyn90ZLrK//qAV4XC/GGEw9I3aBRBK+0ZE+8uVLnIft26+slybQCC+yDAaJbo3gfVyVauKWfRzevEv96OZKiDMwfw2wTXTSSYjkbGN2xpiVzlSnIhB4X7TXlP/TSooqhnuzYftef2+TqoLGNsYeddfwrKik8y+ppuokyf1SNrbsiNU9MCXq69ybPwvLeOw/uzvKk7gp1Ci4L13T3pcDXNFbAWPdFpFlWlmuBgesB7r/LT3dA0A/hBQCBlYuYwBC5rWjegGqw5asIKNw0DPTF0uKEHI8TLMuyrB224/R3Hn1MtkVyumwDDA7nwW0+nOrunlzm5o62JZ2NqoFd8KQM/mdQXvkQsfJaGpFRe0AmC69FKu5C6W/V3kK+q6G3fJ2ko+usD3MUTgrJjLxO3oSoPmX2LMg/8TA7ys+r9cJ6ElQDbZ9rUmbWHE0vSAcfu9jXoQxglEJPnzKDTw64/2vUvcOTEK7RcB1qG5THatL0YSLPCQc30EZAH/I14fGrQmYBTNeaLQbwIkQLkiIRxmsC1dqA0wsEPTI2+NbRLO2lyfhYvl4iKd9jpgO2HeXUY49fmLIdMa1nLAj87jbJeoSampdV4i47d9XZFU+EEgMsAc0wJndGR8P8PGzDq7MbWAmdvzQFuq9sSv3Xs33zR+Bvn9k0Cdeff57C+RX5n7A25BUOPcvI7iHFQ2z+qIm81w4+7NKMJ/qBFUsLpS3plPr6phiHfYZmeNyyDTnCPJ0pmSrvk7qjDpYZXGSjETPizRwxNB8Jl2oB43dXZu1B2RMkHWYvXBnfcG+2UcGP5OPo7YEQA1jJA0yUyT4Ub/NxVxUnssV4Znk7EZoQgAdZjOmvBvy47CeU4pi9mn7Lx/Pq4BD4E2FrXZbtkoA6jCGT6hH9cbgdsB0AAbbYdomiTH7QqdnkL9TEu+HeN315iFW2nUD9lewl15DQX77HNgRIPe3x8IjVGFZ8wLMx932oeinL3x2Aoi5GIvs/C0x/MYBWtfHZgXN41c3wDvvpQjUNVrQ7sm2097HwXHlVtanZHcPRuIC5ywca0cUBa5TdRm/QtGcLBDylc4vukm5iDzp/is4xk9D79ANH6CMwmEqP6n3TWcH8FTUNHrFI55wMmQZk1eGZzkd/Mq5egPcuD6mbQxMnIuOX4nByDKtNhQQwfYrxzMkDZzV1O8EYx5YxARFm7vvOwSAr+PpmVgnDMUJuOjDiduFfRlZuQxYcADYiicE6FY11z/eJuOnw2af3iIlRwW2UDEBh99wNkipTb4plobAlv1+MWkxNz8mXM8cdw+7Mq9lPg+c0A7nf4aZyZwuaeTfJMQehfTvhMvygUi/ocjkTfsu8UOuG4CqruKJXtXi3EpH6J/8M6AcDiwKV+ZPYD9vzSl5H/dOG4Bfo6lueaHs02kmlR1rvRpLKAaXuZLsvgxjDc0uJsDWLbAV4llT6sDRx8XN0jIlwSZuZqQvsZwjZIiUpL96MUtzQEKI4WBhHAxECIYGG2KPlvXFNmbYjR+LR0SPv5td69U4u6952wjzqPCcAavzEGI4hfr0DFQBz2W5RPb26Hd09uXlIVfTd9+gfDNfebeL9xjP+0yhHKcMuAWNFZCpuVSNTqvAUcRdJjlYHzQzXX0WB5ZAmis7l/uunvN4VYCVwbp4PkykttzWRpb+vClgFr2yXnz3oC5+8ypdV7Osr9vtpFS7JWUOKDsQEtGVjtWugao+aw5V/ehnVI5U9I3kgLVoWtmefE1I566IR5gwCWDXPjFy3gOYFAfpM7ryZD07mJV73ELXC0iGp4QdGHTDJxIr859MV7U/XKuaCGBMPYTtIyefjtL5YiVkAKIj+hjT23z4JSgJhgUd+VKiuNdw2Wp4Wscq6qDcRMOLfADUrFZwTLtQA9xp+J8G9llIUopL3ciQ+PbFIIDYPrc4qbhfruCcgzKUxgi2bCRNDNnBvRMedle3Y/Z63IDRbRenWT6N9bAWXwLxRRS0e//nXFIAOOTrLEHgLwDUSNTAqXDsx++XmIONiVUG2UyufNgrkifOX54+KmLmeDTpn/TruZdBmDKMiNRI3nnVAgOWahL23bDIAdchvAt7biB1Wcpzp/oDB7Q5ZMKSyyORLCYB2bGJl5F3y5aVVDLUDA3fbOtDuF/fNi+7p5Sxfnu8DXMYi8v7Rq9WK7gffyHI+qsi99Ul6eHn3vJi94RJP3Tmeh+hE8uO3fHOlktDYZTBaXvH9oAJAWJorrl4Z/BhbXNJypAE4xb4iUeh05wkv8a8/rqkTPr05ElxIFY/MtIb89IFk5eDU4+dELmZGYlPpX6o8/8FuLweh4jd6VRLIKv6vys30fpFsCIv/QinzkL72zXp49SMgCgMd85EdJb3t9xz9oe3NR2OSVV1aCJGoMx4h3L7+sLyaoTw0Kmd1jk94byywlggi6W2IDauBcb0ascvQ0LhCSXHFYuBrgMYjxv1RT0T5QXkpOkobF404SPt8l5uTv5KNPm1sIcbGOhpQBCWtoeu2nl1i7AqMDXd2nwnUlfyKRL+eHwiMLNX61Q3cPL6NswPrrPUflppU6/sh1DYP7evhmA0Mh8PGOedS0ZAUI+6yv4qa00BL3+RqwWJHLhuv79Y1p3VbUXiSEfj363eMPZ8oR9SuyaKp9HkSUqFAAkUKlbPIBQudpED8d//soipaNwjNo72Dh/TV59pUE50G1yFbBKohv71xRTgg/m7pMEBmFT6uQTRDWgEMexwe1FDeAgXzro2actgVjK4tJAXttYaJWg02UE27pv8jNFI3bKV+3PS7mWgppNX1/lxyKGuj52PWhEGtwbG4nqm+2l5JU3sQkKaK3jOvT3kRXiy0cgbyZWkuNr4GWynWpn/finEWD4gptXaSANiWn0qNu2e1j4qcAkOPZMi050mMoeiZ6edVgf5Nji6Cn5mSh+LcIUc4cb1O7x+peDxWUM6j4bCB1bC+17yEAXv8jp6czn5IwWHW0JpbozBZgaxWQLsQ2hVdaq9SszFTMPADAMHevUzHBFY4hFu14W0QtLjNOX+KcDAJVDZZ3Zw7ylPf/JpcGw/JbzdIF4t6DeY8fTsDwIR4q5fIYfaKjTXMq9cf+GkEER/OaFYWWFQ27wX5FSgk6nLq8saqwRdctrQTq6EfuzhMYkj5YeCEuumtFAKinlE3EZyLz2/Y26ksLIvf/BxfF4IfWSaAofB7vwb7hKuNkCM7zomeMrkAMlifocSuRP4xlIk742GZ5Zg3cOQtYV4+RpSXN78oq/pW4RvrECn6rF0QNbU7aA+9wdciVQ9XqhMl9NqEs4x7S8iXVE/JsBs5lgPg1m2rabkx1nO9AhLOXtkbjC9P+D6mbVj/iLZeB/P8VyG1mLw47CJ87M6a8EhfbAOzHJ3PBqIPSchrRLI4HqkQBNPhwEowBwyktqq76g1e/q2MRTxGHRR9hAbPcDBww/GDGcbyXcVwrouKs44YItfked9CPnyCaibxsSHyDutG8iXLA305blEPedmyMXJ6utqX2/UmHNS+hMn6EBVh3mUMrkImpYh3lcGnYFe4iuErF1BAFz5ZKUZNx0y91qOBqBYX+ZzOf5E0RgRN60S0BCTxlw9if5apzeDb3fz21Jb1oyQa2NPTs+AXwWBHwJ4X/AxK7msjFY+ldEGWXn79fcp43TS7uE6bkDTNCePSfe7xCgMrvCfmRMb0Z+svWDGkoReE+ynM81e6y1Kk0X+JWs8fxhfQV6MoWzTaclZJ0nw7N+ohuTW9VpiFcMkbEZOSzp3S/8DVdCtRMCk9BZwpCcFvlQbuBpRUEX/8qtYH2k/a6k78sa8nppkoe83RcUZx10HwUE3VIsTo7t6w+5mR4H3lTA6mNjqhEY+SMn24g5Eq0SHammphs4JINARkee52bAWCBOC0AsIBcx2dyLooWOAQKKaQnfV+OVWAY3kFy/TYK0Yw+vcqtqQMX4rHFo8GG31F4AAsxi83oyIk5krxGU1KnNZrhLiKfVtQd4H3XFPRCvXCUz859QZvYpIcNCekhCv94qUuiexF3KL0geFR/4YnncdAKPOlg5U4tc87Fjo0f1W9q3rZiclYlXS/r/O7Nbzjhc0Fx13M/j+AdhDlDxgfGZa33qHcIsitdgcgCjP5Rp5hu1WP9406iibiYlGmzEpG5QUYXaeB1hr243kDyqXgOiwWe7xd64zJ2BRCZ5NnP76rxE8d44FbgV6Eob+WTXqxbCqXv8azC2p3CuSQ1MW1xaSVhEnVjpKpYjtEEYEJiGXX1Ps38wP0w=\",\"sig\":\"9ccb2055c21f69bfdaee198e8d6e81c983e4acfca2cac896a692dbba8807cc423ec473afd7fea2a2c1dce0f8f0101d0bc62852d3fee501da7477787ad92ad301\"}",
+    "laneAfter": {
+     "nextSeq": 1,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    }
+   }
+  ],
+  "laneSealRefusals": [
+   {
+    "name": "empty",
+    "text": "   ",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "code": "bad-text"
+   },
+   {
+    "name": "hidden-char",
+    "text": "a\u0000b",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "code": "bad-text"
+   },
+   {
+    "name": "too-long",
+    "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "code": "too-large"
+   },
+   {
+    "name": "bad-lane-state",
+    "text": "ok",
+    "laneBefore": {
+     "nextSeq": -1,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "code": "bad-state"
+   },
+   {
+    "name": "lane-state-other-channel",
+    "text": "ok",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "6CWD-59JH-JKAX-77T4",
+      "seen": {}
+     }
+    },
+    "code": "bad-state"
+   },
+   {
+    "name": "seq-exhausted",
+    "text": "ok",
+    "laneBefore": {
+     "nextSeq": 9007199254740991,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "code": "bad-state"
+   }
+  ],
+  "modSealExact": [
+   {
+    "name": "mod-text",
+    "to": "buyer",
+    "seq": 0,
+    "type": "chat.msg",
+    "payload": {
+     "text": "Only you can read this."
+    },
+    "nonce": "52e446f614add48468401dfe1f440dde74340c513cf959a0",
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"24c04107d6deb80987903d99f626150b083716d2369c0647cfae43e7d9b84fe69668738d355b9e4adbdad28446dda90bdb63e4dff034b9269147d2d87d061500\"}"
+   },
+   {
+    "name": "mod-on",
+    "to": "buyer",
+    "seq": 1,
+    "type": "chat.mode",
+    "payload": {
+     "on": true
+    },
+    "nonce": "4c3c058ebe27b8e53805843f3e03fbbeee00dd4a5eacfec3",
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":1,\"nonce\":\"TDwFjr4nuOU4BYQ/PgP7vu4A3UperP7D\",\"ct\":\"zkAQXTwMdcdTdd2YVbEvzCCZvbOspEnHelC0pcrH7eZ45fTHAzedottIUfoCghIu/OP9zzAorJOMzz3CKbzBBokvZRNB8L2BY6w4c5cek58Y9CPh9xxidx8P0VT5r4SYxzcl5qF06/iaIxclR6ndSsZD0P6LmGUCLmjbwd1nqQabxfPoeCxmu76t1lH/Y37QOr6laAItgz9y6JWzjyqzCBgbxhquh0KvjP6Yx4YIUi5ULIQWhV6eAIWlwJcd8Wdl3dLn/OTpAsu2yO4ZCahWXjCtXU187Qp6rb09pJB/h+Rcln5umlMk+iJqjvr9ZdL8S1eYwVT1ANC4PeBdkCvlNoXgeaSDe3gOrxgO0BgZKMU=\",\"sig\":\"a628a97a6c5805d6344aa7496a6f71612c4bb0b81910f0ce6b72b66ad40c032c1b36d3626e98c0f25feb0a53971a6295aec1a059e2aef5cc975574e502420109\"}"
+   },
+   {
+    "name": "mod-seller-text",
+    "to": "seller",
+    "seq": 0,
+    "type": "chat.msg",
+    "payload": {
+     "text": "For the seller only."
+    },
+    "nonce": "9ed5b99f143fedb91b10830a0ac66edf6f623ee506b36557",
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"seller\",\"seq\":0,\"nonce\":\"ntW5nxQ/7bkbEIMKCsZu329iPuUGs2VX\",\"ct\":\"8uv0vTFYGKKWDrfZag+KeoyuH1jSgGPB8ASwBhO7GXTTGSA7RoKK/yV9Xq1Q8O4MTYHxUFsAQf3fGkhDhKy1byWlVnEAZrF3uYb5OibVEUpq1uJzCzfXMWelZCnMvPulnEhWgoArEZJz4EqZlOr1eyzczm57ssqFI+Zh0ASHYNcbH1sjiCSe57c1zkBQQIIoSsK6912Ry5G45U6wpOJ3J0D+goqYqU+7fnPvDcnCEvTr1NZ1gb67iiGcAjj28FmoPFwVIEugorAwHhZ4PEQfeKbgOHEj+BY12TQzetQ2EdKNLq64wzBf8i/yvT1x/9kR+3oxlhLk6Go1aQJ78aXY3uHx0xw+0EGpV9fzdeUwZBk=\",\"sig\":\"297dcfdfc5f9df98725055b4b4fcb4bcae5b40c9bff5ff96344728e2518d44c7817b700abd50e92ba10c151a8ab2142eb562b48aec5eead8cc814e99d5d1440d\"}"
+   }
+  ],
+  "open": [
+   {
+    "name": "mod-text",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"24c04107d6deb80987903d99f626150b083716d2369c0647cfae43e7d9b84fe69668738d355b9e4adbdad28446dda90bdb63e4dff034b9269147d2d87d061500\"}",
+    "expect": {
+     "ok": true,
+     "from": "mod",
+     "seq": 0,
+     "to": "buyer",
+     "text": "Only you can read this.",
+     "mode": null,
+     "laneAfter": {
+      "nextSeq": 0,
+      "guard": {
+       "trade": "RY0K-S6ZH-WXH5-SPYS",
+       "seen": {
+        "mod": 0
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "mod-mode-on",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":1,\"nonce\":\"TDwFjr4nuOU4BYQ/PgP7vu4A3UperP7D\",\"ct\":\"zkAQXTwMdcdTdd2YVbEvzCCZvbOspEnHelC0pcrH7eZ45fTHAzedottIUfoCghIu/OP9zzAorJOMzz3CKbzBBokvZRNB8L2BY6w4c5cek58Y9CPh9xxidx8P0VT5r4SYxzcl5qF06/iaIxclR6ndSsZD0P6LmGUCLmjbwd1nqQabxfPoeCxmu76t1lH/Y37QOr6laAItgz9y6JWzjyqzCBgbxhquh0KvjP6Yx4YIUi5ULIQWhV6eAIWlwJcd8Wdl3dLn/OTpAsu2yO4ZCahWXjCtXU187Qp6rb09pJB/h+Rcln5umlMk+iJqjvr9ZdL8S1eYwVT1ANC4PeBdkCvlNoXgeaSDe3gOrxgO0BgZKMU=\",\"sig\":\"a628a97a6c5805d6344aa7496a6f71612c4bb0b81910f0ce6b72b66ad40c032c1b36d3626e98c0f25feb0a53971a6295aec1a059e2aef5cc975574e502420109\"}",
+    "expect": {
+     "ok": true,
+     "from": "mod",
+     "seq": 1,
+     "to": "buyer",
+     "text": "",
+     "mode": true,
+     "laneAfter": {
+      "nextSeq": 0,
+      "guard": {
+       "trade": "RY0K-S6ZH-WXH5-SPYS",
+       "seen": {
+        "mod": 1
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "mod-mode-off",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":2,\"nonce\":\"sDJtkqTpmXkICoNku4Vp0cagmWBLj7PO\",\"ct\":\"kax2ytyPMHpsJ+ftwRyShcDc9iv0qI7SivWfxS4Nbd06rCYlj7PlXJtnG9yNIXerjvhUbnrdpqTrnXcllW1WqaoePVsExWJoGtMN9JLWB2LikxBrvg82RNd0O9jFGago2UdMugePHg4MoA9Ubdu1kSrm6ZODcfxeyPhCOFVfsd/oC1sc8byqPiCyftauXsb5aXizIdpqpYu0lcsZsod1PDyuRZ4pYEiT/FIumx/5//NHcB5S52r1B7/EtC3CJnlJUrcotZqiyJPSSxSALNeGwtjK5QjvVxjp2tARRf1DGmIqgLjiUSwKJVCYL9I7IvfxNkj4gJW0qJSVYRAxlio8RLkzcUSmFyG/hkA6MScKl7U=\",\"sig\":\"f639b42e9ab855189c12e5aa714e09b536593ae2de6eba1ec1efceb77c0a4a5876890f2de8928d27f3c06a9fc9faf6093fe22da982c3bc76b982e3d320bece09\"}",
+    "expect": {
+     "ok": true,
+     "from": "mod",
+     "seq": 2,
+     "to": "buyer",
+     "text": "",
+     "mode": false,
+     "laneAfter": {
+      "nextSeq": 0,
+      "guard": {
+       "trade": "RY0K-S6ZH-WXH5-SPYS",
+       "seen": {
+        "mod": 2
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "web-random-mod-text",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":7,\"nonce\":\"HycpNcwlVO9+VomTkwoqkN56RXrsthj0\",\"ct\":\"RuV53MYWDYMwu1LqSyrQ9NGy4YPNXISW3zMDmcJHAtfOP2qE7Iz5yRcp/btj3VjfQZMsMsWxerFyCpVBNsEZHxAhUd33pbAfPIarAdKuT4wS2Gz7sjNznmH4X0dbEh+c+Mf0xbjF2Db6rUwS4/Xd4yPPoLoqtpLjHY6JJzAp0u/0b/hdfivHG62Wjj0OM+y/MnaMAQDDeCtys6xvQsEA2mcyUuXLoAtAuXR/or8DEDkM1D6zY6Yrdmpin4VXOylIbh/1mDE5AVZaHOgJNPPqDL36Rx3qiZc0TKbjCyzIlVlqEFgd4a0bEFl5zR8ZDIu0Nb5kTjXe7cfc+wATzsNxDObhEw0dMk6c6FXV8KwRxAY=\",\"sig\":\"0d170002e1b8fa7e3e12835dc8b0432e7f66b7cab3bf8c75b57eaf317eeae7ba66d501a1323cd465a602bae27ea56f87b87662f4749f00e734468e3d4b76a003\"}",
+    "expect": {
+     "ok": true,
+     "from": "mod",
+     "seq": 7,
+     "to": "buyer",
+     "text": "random nonce from the moderation process",
+     "mode": null,
+     "laneAfter": {
+      "nextSeq": 0,
+      "guard": {
+       "trade": "RY0K-S6ZH-WXH5-SPYS",
+       "seen": {
+        "mod": 7
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "own-line",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"buyer\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"KaPy5SX+l3c8D5fbsi8pZ2zMxvqW3qPv\",\"ct\":\"d153pYS7Iieu5FTBd9KrdeRnUANPNV/l/73JEyAOtc+JCNuu0cAWxa3qhOHf7V7DbOqtD79GtiN1wz5s7eLNgKxYj8AUEKvmRlGattv4HR6AFNLWY2ApLBy53xg+JXUAV8sgtvKd+I0qcXrts+EXL2JpXeJDw6pmKqGEmllUE1WUjgQwCvCZ5VKRLyo95ntoSftiiE/Ql/4GRKbUZkDofvpkk+xmV7DQUjYiamqJvUlQ9Iy/p6MnjvudNLQqO/FS7XDQjeGhTr+YhEgrFYJU76TfDPjnL+YkSBC3qsEcogFFz3TpuogvXgqHczW4r+QiPfZS8Q5qiDPmx6Bd8m6OtyBH7xRlFDaETR6ICQ3QcNE=\",\"sig\":\"14c93cb1b512bf58687332cf767a9a8fe21aa1743131a018956850e3a1bd1d80351a12215e8eca187cde3282fd251e48ad4cc144a58b7088783bbb7b0c0d0e07\"}",
+    "expect": {
+     "ok": true,
+     "from": "buyer",
+     "seq": 0,
+     "to": "buyer",
+     "text": "only for the moderator",
+     "mode": null,
+     "laneAfter": {
+      "nextSeq": 0,
+      "guard": {
+       "trade": "RY0K-S6ZH-WXH5-SPYS",
+       "seen": {
+        "buyer": 0
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "seller-reads-mod",
+    "reader": "seller",
+    "pk": "a4d2aa283780280ea08d9b7cfdb8485e08b2e3fd854b403b22f1b34c5dbf9dcb",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"seller\",\"seq\":0,\"nonce\":\"ntW5nxQ/7bkbEIMKCsZu329iPuUGs2VX\",\"ct\":\"8uv0vTFYGKKWDrfZag+KeoyuH1jSgGPB8ASwBhO7GXTTGSA7RoKK/yV9Xq1Q8O4MTYHxUFsAQf3fGkhDhKy1byWlVnEAZrF3uYb5OibVEUpq1uJzCzfXMWelZCnMvPulnEhWgoArEZJz4EqZlOr1eyzczm57ssqFI+Zh0ASHYNcbH1sjiCSe57c1zkBQQIIoSsK6912Ry5G45U6wpOJ3J0D+goqYqU+7fnPvDcnCEvTr1NZ1gb67iiGcAjj28FmoPFwVIEugorAwHhZ4PEQfeKbgOHEj+BY12TQzetQ2EdKNLq64wzBf8i/yvT1x/9kR+3oxlhLk6Go1aQJ78aXY3uHx0xw+0EGpV9fzdeUwZBk=\",\"sig\":\"297dcfdfc5f9df98725055b4b4fcb4bcae5b40c9bff5ff96344728e2518d44c7817b700abd50e92ba10c151a8ab2142eb562b48aec5eead8cc814e99d5d1440d\"}",
+    "expect": {
+     "ok": true,
+     "from": "mod",
+     "seq": 0,
+     "to": "seller",
+     "text": "For the seller only.",
+     "mode": null,
+     "laneAfter": {
+      "nextSeq": 0,
+      "guard": {
+       "trade": "RY0K-S6ZH-WXH5-SPYS",
+       "seen": {
+        "mod": 0
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "mod-outside-dispute",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": false,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"24c04107d6deb80987903d99f626150b083716d2369c0647cfae43e7d9b84fe69668738d355b9e4adbdad28446dda90bdb63e4dff034b9269147d2d87d061500\"}",
+    "expect": {
+     "ok": false,
+     "code": "mod-not-allowed"
+    }
+   },
+   {
+    "name": "mode-outside-dispute",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": false,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":1,\"nonce\":\"TDwFjr4nuOU4BYQ/PgP7vu4A3UperP7D\",\"ct\":\"zkAQXTwMdcdTdd2YVbEvzCCZvbOspEnHelC0pcrH7eZ45fTHAzedottIUfoCghIu/OP9zzAorJOMzz3CKbzBBokvZRNB8L2BY6w4c5cek58Y9CPh9xxidx8P0VT5r4SYxzcl5qF06/iaIxclR6ndSsZD0P6LmGUCLmjbwd1nqQabxfPoeCxmu76t1lH/Y37QOr6laAItgz9y6JWzjyqzCBgbxhquh0KvjP6Yx4YIUi5ULIQWhV6eAIWlwJcd8Wdl3dLn/OTpAsu2yO4ZCahWXjCtXU187Qp6rb09pJB/h+Rcln5umlMk+iJqjvr9ZdL8S1eYwVT1ANC4PeBdkCvlNoXgeaSDe3gOrxgO0BgZKMU=\",\"sig\":\"a628a97a6c5805d6344aa7496a6f71612c4bb0b81910f0ce6b72b66ad40c032c1b36d3626e98c0f25feb0a53971a6295aec1a059e2aef5cc975574e502420109\"}",
+    "expect": {
+     "ok": false,
+     "code": "mod-not-allowed"
+    }
+   },
+   {
+    "name": "own-line-outside-dispute",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": false,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"buyer\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"KaPy5SX+l3c8D5fbsi8pZ2zMxvqW3qPv\",\"ct\":\"d153pYS7Iieu5FTBd9KrdeRnUANPNV/l/73JEyAOtc+JCNuu0cAWxa3qhOHf7V7DbOqtD79GtiN1wz5s7eLNgKxYj8AUEKvmRlGattv4HR6AFNLWY2ApLBy53xg+JXUAV8sgtvKd+I0qcXrts+EXL2JpXeJDw6pmKqGEmllUE1WUjgQwCvCZ5VKRLyo95ntoSftiiE/Ql/4GRKbUZkDofvpkk+xmV7DQUjYiamqJvUlQ9Iy/p6MnjvudNLQqO/FS7XDQjeGhTr+YhEgrFYJU76TfDPjnL+YkSBC3qsEcogFFz3TpuogvXgqHczW4r+QiPfZS8Q5qiDPmx6Bd8m6OtyBH7xRlFDaETR6ICQ3QcNE=\",\"sig\":\"14c93cb1b512bf58687332cf767a9a8fe21aa1743131a018956850e3a1bd1d80351a12215e8eca187cde3282fd251e48ad4cc144a58b7088783bbb7b0c0d0e07\"}",
+    "expect": {
+     "ok": true,
+     "from": "buyer",
+     "seq": 0,
+     "to": "buyer",
+     "text": "only for the moderator",
+     "mode": null,
+     "laneAfter": {
+      "nextSeq": 0,
+      "guard": {
+       "trade": "RY0K-S6ZH-WXH5-SPYS",
+       "seen": {
+        "buyer": 0
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "replay-same-seq",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {
+       "mod": 1
+      }
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":1,\"nonce\":\"TDwFjr4nuOU4BYQ/PgP7vu4A3UperP7D\",\"ct\":\"zkAQXTwMdcdTdd2YVbEvzCCZvbOspEnHelC0pcrH7eZ45fTHAzedottIUfoCghIu/OP9zzAorJOMzz3CKbzBBokvZRNB8L2BY6w4c5cek58Y9CPh9xxidx8P0VT5r4SYxzcl5qF06/iaIxclR6ndSsZD0P6LmGUCLmjbwd1nqQabxfPoeCxmu76t1lH/Y37QOr6laAItgz9y6JWzjyqzCBgbxhquh0KvjP6Yx4YIUi5ULIQWhV6eAIWlwJcd8Wdl3dLn/OTpAsu2yO4ZCahWXjCtXU187Qp6rb09pJB/h+Rcln5umlMk+iJqjvr9ZdL8S1eYwVT1ANC4PeBdkCvlNoXgeaSDe3gOrxgO0BgZKMU=\",\"sig\":\"a628a97a6c5805d6344aa7496a6f71612c4bb0b81910f0ce6b72b66ad40c032c1b36d3626e98c0f25feb0a53971a6295aec1a059e2aef5cc975574e502420109\"}",
+    "expect": {
+     "ok": false,
+     "code": "replay"
+    }
+   },
+   {
+    "name": "replay-older-seq",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {
+       "mod": 3
+      }
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"24c04107d6deb80987903d99f626150b083716d2369c0647cfae43e7d9b84fe69668738d355b9e4adbdad28446dda90bdb63e4dff034b9269147d2d87d061500\"}",
+    "expect": {
+     "ok": false,
+     "code": "replay"
+    }
+   },
+   {
+    "name": "newer-than-seen",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 5,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {
+       "mod": 1,
+       "buyer": 9
+      }
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":2,\"nonce\":\"sDJtkqTpmXkICoNku4Vp0cagmWBLj7PO\",\"ct\":\"kax2ytyPMHpsJ+ftwRyShcDc9iv0qI7SivWfxS4Nbd06rCYlj7PlXJtnG9yNIXerjvhUbnrdpqTrnXcllW1WqaoePVsExWJoGtMN9JLWB2LikxBrvg82RNd0O9jFGago2UdMugePHg4MoA9Ubdu1kSrm6ZODcfxeyPhCOFVfsd/oC1sc8byqPiCyftauXsb5aXizIdpqpYu0lcsZsod1PDyuRZ4pYEiT/FIumx/5//NHcB5S52r1B7/EtC3CJnlJUrcotZqiyJPSSxSALNeGwtjK5QjvVxjp2tARRf1DGmIqgLjiUSwKJVCYL9I7IvfxNkj4gJW0qJSVYRAxlio8RLkzcUSmFyG/hkA6MScKl7U=\",\"sig\":\"f639b42e9ab855189c12e5aa714e09b536593ae2de6eba1ec1efceb77c0a4a5876890f2de8928d27f3c06a9fc9faf6093fe22da982c3bc76b982e3d320bece09\"}",
+    "expect": {
+     "ok": true,
+     "from": "mod",
+     "seq": 2,
+     "to": "buyer",
+     "text": "",
+     "mode": false,
+     "laneAfter": {
+      "nextSeq": 5,
+      "guard": {
+       "trade": "RY0K-S6ZH-WXH5-SPYS",
+       "seen": {
+        "mod": 2,
+        "buyer": 9
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "other-lane-read-by-buyer",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"seller\",\"seq\":0,\"nonce\":\"ntW5nxQ/7bkbEIMKCsZu329iPuUGs2VX\",\"ct\":\"8uv0vTFYGKKWDrfZag+KeoyuH1jSgGPB8ASwBhO7GXTTGSA7RoKK/yV9Xq1Q8O4MTYHxUFsAQf3fGkhDhKy1byWlVnEAZrF3uYb5OibVEUpq1uJzCzfXMWelZCnMvPulnEhWgoArEZJz4EqZlOr1eyzczm57ssqFI+Zh0ASHYNcbH1sjiCSe57c1zkBQQIIoSsK6912Ry5G45U6wpOJ3J0D+goqYqU+7fnPvDcnCEvTr1NZ1gb67iiGcAjj28FmoPFwVIEugorAwHhZ4PEQfeKbgOHEj+BY12TQzetQ2EdKNLq64wzBf8i/yvT1x/9kR+3oxlhLk6Go1aQJ78aXY3uHx0xw+0EGpV9fzdeUwZBk=\",\"sig\":\"297dcfdfc5f9df98725055b4b4fcb4bcae5b40c9bff5ff96344728e2518d44c7817b700abd50e92ba10c151a8ab2142eb562b48aec5eead8cc814e99d5d1440d\"}",
+    "expect": {
+     "ok": false,
+     "code": "not-participant"
+    }
+   },
+   {
+    "name": "other-lane-with-its-key",
+    "reader": "buyer",
+    "pk": "a4d2aa283780280ea08d9b7cfdb8485e08b2e3fd854b403b22f1b34c5dbf9dcb",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"seller\",\"seq\":0,\"nonce\":\"ntW5nxQ/7bkbEIMKCsZu329iPuUGs2VX\",\"ct\":\"8uv0vTFYGKKWDrfZag+KeoyuH1jSgGPB8ASwBhO7GXTTGSA7RoKK/yV9Xq1Q8O4MTYHxUFsAQf3fGkhDhKy1byWlVnEAZrF3uYb5OibVEUpq1uJzCzfXMWelZCnMvPulnEhWgoArEZJz4EqZlOr1eyzczm57ssqFI+Zh0ASHYNcbH1sjiCSe57c1zkBQQIIoSsK6912Ry5G45U6wpOJ3J0D+goqYqU+7fnPvDcnCEvTr1NZ1gb67iiGcAjj28FmoPFwVIEugorAwHhZ4PEQfeKbgOHEj+BY12TQzetQ2EdKNLq64wzBf8i/yvT1x/9kR+3oxlhLk6Go1aQJ78aXY3uHx0xw+0EGpV9fzdeUwZBk=\",\"sig\":\"297dcfdfc5f9df98725055b4b4fcb4bcae5b40c9bff5ff96344728e2518d44c7817b700abd50e92ba10c151a8ab2142eb562b48aec5eead8cc814e99d5d1440d\"}",
+    "expect": {
+     "ok": false,
+     "code": "not-participant"
+    }
+   },
+   {
+    "name": "own-lane-wrong-key",
+    "reader": "buyer",
+    "pk": "a4d2aa283780280ea08d9b7cfdb8485e08b2e3fd854b403b22f1b34c5dbf9dcb",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"24c04107d6deb80987903d99f626150b083716d2369c0647cfae43e7d9b84fe69668738d355b9e4adbdad28446dda90bdb63e4dff034b9269147d2d87d061500\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "own-lane-under-tk",
+    "reader": "buyer",
+    "pk": "fe1cf079859165cf335e21005c322cb60582f7507767162f76ba45187d2f4439",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"24c04107d6deb80987903d99f626150b083716d2369c0647cfae43e7d9b84fe69668738d355b9e4adbdad28446dda90bdb63e4dff034b9269147d2d87d061500\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "to-switched-resigned",
+    "reader": "seller",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"seller\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"4051a3398c753fd44255c1071fdd6ef440e527c3c51d37f62cd8c7ba79c259a567fdef5bfab13ab619f47e5d07547b629b7335540b8c9bc9e5d0ff8e421f7101\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "seq-switched-resigned",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":1,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"1fb0f7bee4a4897c63fc6c5375c834b2f6db817ca8f256ce397ce835e7be10853f173134cd671740a4b478ecd3b845c15001937136dd957a4985f72fcef04d09\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "from-seller-in-buyer-lane",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"seller\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"KaPy5SX+l3c8D5fbsi8pZ2zMxvqW3qPv\",\"ct\":\"d153pYS7Iieu5FTBd9KrdeRnUANPNV/l/73JEyAOtc+JCNuu0cAWxa3qhOHf7V7DbOqtD79GtiN1wz5s7eLNgKxYj8AUEKvmRlGattv4HR6AFNLWY2ApLBy53xg+JXUAV8sgtvKd+I0qcXrts+EXL2JpXeJDw6pmKqGEmllUE1WUjgQwCvCZ5VKRLyo95ntoSftiiE/Ql/4GRKbUZkDofvpkk+xmV7DQUjYiamqJvUlQ9Iy/p6MnjvudNLQqO/FS7XDQjeGhTr+YhEgrFYJU76TfDPjnL+YkSBC3qsEcogFFz3TpuogvXgqHczW4r+QiPfZS8Q5qiDPmx6Bd8m6OtyBH7xRlFDaETR6ICQ3QcNE=\",\"sig\":\"6261d6c123978d8be08ad973e2872bbaf8cc891341a2f4e48464dba3d32b60bfff7c4ddb93fcb63eb0558ba0d1cc2cbb19f52c37d570b518e7ca47e45acacb00\"}",
+    "expect": {
+     "ok": false,
+     "code": "not-participant"
+    }
+   },
+   {
+    "name": "from-buyer-signed-by-mod",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"buyer\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"KaPy5SX+l3c8D5fbsi8pZ2zMxvqW3qPv\",\"ct\":\"d153pYS7Iieu5FTBd9KrdeRnUANPNV/l/73JEyAOtc+JCNuu0cAWxa3qhOHf7V7DbOqtD79GtiN1wz5s7eLNgKxYj8AUEKvmRlGattv4HR6AFNLWY2ApLBy53xg+JXUAV8sgtvKd+I0qcXrts+EXL2JpXeJDw6pmKqGEmllUE1WUjgQwCvCZ5VKRLyo95ntoSftiiE/Ql/4GRKbUZkDofvpkk+xmV7DQUjYiamqJvUlQ9Iy/p6MnjvudNLQqO/FS7XDQjeGhTr+YhEgrFYJU76TfDPjnL+YkSBC3qsEcogFFz3TpuogvXgqHczW4r+QiPfZS8Q5qiDPmx6Bd8m6OtyBH7xRlFDaETR6ICQ3QcNE=\",\"sig\":\"1a94e24854ee7ecc7bfa03f9446ce66c2446490c5eeef5c68661711da612dce99bec127f371afa842957ff96958d5f18e1e4de773b42ce8e3c93db719450f503\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "mod-signed-by-stranger",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"06ddb94a421e9ac3c09adf3bf2813eb506dbfdb7cdb4b8d951b3b741d3912d398e6eb12ddfd9420fa0be1c0bf8fca46bc835d5aafd673b5eea7e798c37625c0d\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "sig-flipped",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"24c04107d6deb80887903d99f626150b083716d2369c0647cfae43e7d9b84fe69668738d355b9e4adbdad28446dda90bdb63e4dff034b9269147d2d87d061500\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "ct-flipped-resigned",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAor1k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"240d59aeb524c4201f672e2b3b7b39bb81d35bdfff7dc1c4e205245895a8e1d8ed0396111659245cbb9bf333bfea1ea7d91d8f5e62097f6cc678c2cc0409a10f\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "nonce-flipped-resigned",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRH9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"4d6e64c564da0553160b91a697955fb1726f54aa95b0a5b975efc1062b5c9d55fd165d5ea7f268af175b20aa7458b7c2e317d8eb99a73b769dcb3e961ddb8003\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "other-trade",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"6CWD-59JH-JKAX-77T4\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"14a2a856547eeba2cc9de3e45d475f11cc2f3b0f10ce63060fd1ceac6df1406e0581bd4098d2c47effd79c58c9ed37603c4334ebda3e604eb5dd0324afec620a\"}",
+    "expect": {
+     "ok": false,
+     "code": "wrong-trade"
+    }
+   },
+   {
+    "name": "v2-as-v3",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":2,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"seq\":0,\"nonce\":\"JreZXHsE7pwsgtk0mQKMaQYjVu9Oza+A\",\"ct\":\"GmswDN+mMJL1AEuIPxGPv0HlVQayNHODqxRMCNA7Ws7qNJ2pB63gRZb0UUfalGV6rQRHQtLZLis+/r1Jlo4IOOJUZ4csZykde2CSL6NsCS4A+ZfepfMWCbsxd6fbgVUJZacSVz2HLkd8PXNWl4u6yxfeC5Zz1WVYt2BDa0Ze6hO3oCgK8VsoAjPEiaFDFrgYuPnYHOjKqS8XqtdXitIT0JeO47I/r8Y7aF+d+fCc8fa+1YzxwXwZC3CTv9tkvekHGdTTBnypjxyHHxWNrWr4dmoJPqzFeQH/ukZNvK/0xQz/Br5gVKBJWPcifnBlbOB4+N81vAIeg8rIJOmsGTXs/NACe7Dxs9Cb26kBk5BeE4U=\",\"sig\":\"728d4a986ff42253178910032bc53abddee562c8402de72daf71d82a5e6d6e9b3f2cb29ac570c77ecc97061f878a0f44f9adb5113c4a04881690430608c03d02\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "v3-with-v2",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":2,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"558f2d145943fd449d524397ffc9b28f185671ec1cc98ad88b99f00f54c556908233ea976b2883cfa7358b1b4c9c5786ebb7d4c4deaa3e17dfd34341edc06a02\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "extra-key",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"24c04107d6deb80987903d99f626150b083716d2369c0647cfae43e7d9b84fe69668738d355b9e4adbdad28446dda90bdb63e4dff034b9269147d2d87d061500\",\"extra\":true}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "missing-to",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"24c04107d6deb80987903d99f626150b083716d2369c0647cfae43e7d9b84fe69668738d355b9e4adbdad28446dda90bdb63e4dff034b9269147d2d87d061500\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "to-mod",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"mod\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"86c7aa8e29e2506582ace7cb6ca6a58bc0b4fbc75f7d203fc679ccd644bbc9078d503c4a79fdbbb9022bdce24555b6f0cbc6c0020087d6b26fe6023ef506ce08\"}",
+    "expect": {
+     "ok": false,
+     "code": "not-participant"
+    }
+   },
+   {
+    "name": "seq-negative",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":-1,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"b9472634c740e136379d6dfb9b630b7904e1a4dd72f8ca3f4a72f76eb19d4380c3f5f9df8a1cc8d80755f73d154c31be0817cb572216d261aa4dbdb15f3d1e04\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "seq-fraction",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":1.5,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"da522ae8b7019b63887e89f3075d3487d0ac2b6c2841043baf698e2a2d521cb83b7c1c9b85a57a78b82aad6534244ca4bc6df3203b46217d80ba73923f0b1800\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "oversized",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"24c04107d6deb80987903d99f626150b083716d2369c0647cfae43e7d9b84fe69668738d355b9e4adbdad28446dda90bdb63e4dff034b9269147d2d87d061500\",\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-message"
+    }
+   },
+   {
+    "name": "trader-mode-refused",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"buyer\",\"to\":\"buyer\",\"seq\":4,\"nonce\":\"W3yOtbpncaPuz+tC97M5mqlaXTHbHC64\",\"ct\":\"H5MD/gA5pAyJrB35P/3cDd6X2VqUadWI+6rlnY95jgXIL4ryqkuBLTDiOqIFk1nq6Ps/2jP6ky+ZWfLjhd5pzRNcjTNHq8ztsUhFRNVXfUzKSgRgtxy/oJijtuT6VFlqQUPZrthwZyU546aWF4bBdoIgIcKI2CX31RlEycBC/4yygYSj8abEOBnVRUrpxMTNm4txC80TqT8l2bBtAudKqifT21cyjinx0W99jVYhoqlMd/yT15senCG9aanS9pM6MezqCVAYMMA57yKijpLLWyvkFhbNI/Jgtn3p9+BnGmOJzF9dm+EYKj84bx3dfaKOdYfFnBpn8Xbu38G0+iqLbQCtR/gy2u1e7m54snDXTuc=\",\"sig\":\"3b5e95adde7e324254e3d5a2d127c13c9ead5b0494961a276f67bae3ac5a01f9b51033cc812f9530223f90fcb3fccd362c724b1795865f08264ad2eadc71b30c\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-message"
+    }
+   },
+   {
+    "name": "mode-extra-key",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":9,\"nonce\":\"NW8v9Awuv/2RUDxz2i1GR6Xg9C1besRg\",\"ct\":\"rnLkQgIbPV7j2U9aBXmxhq9RuxyxJWld7PF+i42A5u00oOVXUgbR+O6DEIO9YoNRE7c1s9SBr44hgf8i1/CXufwduOt6TFjdlh1RvZ+ikTi5ytM/KR1O96YWP18QoOwLTOcCOS2pudfWZ6pQf67yNVHCB0G6j5931y67MJTdo2kpEqsLPsJ9uN5uOoJpGJbuWpyDS9xxGO5dhmTUWequj7E8/EAbB2hhfB4xguxv0lt8ipKiq5eF2SCEi5VPO8YCnRmaYDDEtT1NtGTIv9YDihx5cBcctfQqQh03D4MgzgRpgGleb6IjRNrPyx0gpkFwUkZ1nGN+0ZcYkz1Vbqhf8F3hezLa2FCvd1rhxqr7srE=\",\"sig\":\"090b0174c33b48b8067522945c36f00c906fa07440e2e64378ab19d6ad21d20b69f054491b0c18476cd68b3f519833266aa4f4ba8ba31d765edba6b48504370f\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-message"
+    }
+   },
+   {
+    "name": "mode-not-boolean",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":10,\"nonce\":\"OheylmsAWOCUC69gAmAxJfTW33gYvgJ7\",\"ct\":\"T9S8K61P51GYwv2Az35oDTza4or0DlcdTWxaOpSoZRFRYKflX1p5/pF5GU4C0kVaavlAlDCfk9MveBXjNOjETdmYl/JGefUG73wSgT1xp6r07w8iQ+Vd9XWyuszv1AlcizxQrEBhKtULxv1x/91tadxUkNhBuDV96ig2J/BGyo+NgqSi2FR2canf51JsRg9jFA1HS3gUBcH95MI1p+M7hF4QLwuN/mYUljzoeVlJGCSho9OmKlxZPDTDKdBOv5vrBSfYEV9DEr1YN7swGDiocQWnRz5zwZTBQRnxkqF0qjY9P8rEOa4GJIOmAAcoNNF9ua4HkQqFlmcYidWYA9oKLwRIpOfU2iYX9giosdw0/nM=\",\"sig\":\"1fe403e9a26a2e90d4da952b019012aabf475a67643b09cdf624b9e99d3a712d66a6f5bb2aeffe9e2b027deaf2ce63c4d7c12e686d8e43c59810b58891508203\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-message"
+    }
+   },
+   {
+    "name": "mode-empty",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":11,\"nonce\":\"5hF/D4f061RiD+W4KgpYAiS5FavN+RSd\",\"ct\":\"1Q63V4f8jQEJ2nlPIYikWIa0BfDfRlO7Xl8R0KBluvqYVXpCHYu0Vnk+EH1jTLqeW2/tGyt9TXBq0GdcZ/WVjaKSoX32dQQ3NWxh0/d5fanplKnvX0JEDDybDybF7e9YtdsfPdv4+PSTWCxaJ6NE1ZFklZyi0gX+8eVBmwVpu9otRsgZzUrxNkKvC8+TyxWJf8jB+H9GsSDeTMD4fENE+a/A3ZB4shp57jAm1DDn4ECE4VWOLLr9gn8zPrJcEB56rQrMnq3SJlaO138MblwCZb01KcjTRYQlO01pfvaTZlU+ok77W0CO8EdNOODQOGEj/H1FUQphEvABdmoVsSiZ5LqJf4Y3XkMShOJ5nZKYOJk=\",\"sig\":\"a105d6d4542e91474b82c80bb329a4e7e15466bf36835b4a421efa3ee70afdb2f278aa2ccf50fbe0a1d1944975709bf30f689a502337f3cbda88813f59bf8905\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-message"
+    }
+   },
+   {
+    "name": "text-with-notice",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":12,\"nonce\":\"mhoQSTUndQrygtSznutHbquRJimJD1Ah\",\"ct\":\"4WKCgWKHCVQQD5IZ9G0wQcYIBF7zcIURx9GxSN84dVLP7T0pYVmfc7OrBHtQy8IoKCHXf6+jFcffWSMlHcRUF45o/QPKxa2Z7IxZ+N7Igv/DBSIPmJCs1K2aTbN/ue9lKpKsawDpG/ayNfgoXWE6UC7XGhWZ0HO2dleVFcXYWUEkiyZBAt0XlMxXaZ/kM6YfZpir2ZrqtAOk1qxmCJ4MzZeX26lfxtJa7ihsDq/KxW3L3Fr7aA5XfAc85ALVij09OLNvAPeHG0sHeGfNz8Qxlu/SG30ioreQyzZQ32ahVub9pggCFmhDDpFFqn6nfuA/wX5E4WW8NU1EsR61GVBG7oGOYlY44zReYn6iRUtOyt8=\",\"sig\":\"ac9237a4176dfb266937cf1283cc1cfacbe362fdd2faeca8d7816260f3dad29935ed545a8fba1693396e19f17eb12b6b01d3fc732d9e5ad48866a1ce8f16bc05\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-message"
+    }
+   },
+   {
+    "name": "text-empty",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":13,\"nonce\":\"pbTo4Lif6jo2B5qQWJYmSYfBHbCeeVut\",\"ct\":\"k5+uvyeoWeoqecuZ1KCyB0Ue95u2UzE6+Vm9SBqknoIRKWw8H7bH+d7Erg2tXBL8FpA7OkKRxRhovVDbj0XqW6c+xpNwBIu79i3faXcfSsD52YO5GpXfZFszlOdX5q9pl211He/3LTmsDMTT5bPFkl4vB5YiBL11HdzEdBzPoBAUQILnYXaan0sPkm+Ytfo4pqUDEoOZy3j7PtfFeg4+JotkKRKm+keeltnI2la9qkbiu5wHBXLcYeM8IPQUblqqJixGf9TEkKPHGRXE6kyUUWHfEWj+IAxkn7MdcHzt7ArTxEyeOr2RUEU4uCj88KLPqY2qnsUZSOt8tJjfUbalyK9BI50q+x0fOG8Tw6ie77M=\",\"sig\":\"700f141c1ad4d15b7d75816ef101f59d71004974726989aaf5e748654a4ef2a64789a13cd6946bccce3bfb2aed45a6736ca8b5e7fb31b78fd41c949365cc7c05\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-message"
+    }
+   },
+   {
+    "name": "text-hidden-char",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":14,\"nonce\":\"Q1wL8pyyzMd3+DFj8lchmYVR2kitGUHA\",\"ct\":\"S+2yi3sjNwG2mscRMtPgLFbH2vg9Jk7zoTZxT3p27GYDaMQqPm49kFq0TttJRK4izX+8rzP3krNb3vPILxIiOrD9tK1BP5OKWhRDVbDoziaKGSjjs3i7mn7/NCAHCKsezwTKq8DIAtW0exMgESjIpmTlplq/AHwRo+0ZL0npR/PIt1bHuM+D4xOkuw1DKMn1xJydKKjLRLfvJLahKulal8KUTNNO0dyCPxh6o96U96faoZ4mFYXLBb36++02eL3y9DvibE8qnth/3O6laqtzxB1TnOpA2UX6ulekGHx1Y5R5tWDxXOvDCfStWoR/9iyvvp5SMenuHPMVSRe1gRcP8HsWGMxrB9trFZz/jbQb26M=\",\"sig\":\"dc9466179e89fb18b8864821ab13cc708eac5e930b8fa7d4da3935cf1d63fc0ad5431de92970cc0d19c3eaf74cc23340672da373011033b0205614c9037cb900\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-message"
+    }
+   },
+   {
+    "name": "text-not-string",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":15,\"nonce\":\"Y7f3ZDmV4+tSBbEpdvrdaWg6JKf/anrh\",\"ct\":\"dr+sl4Dja6Elkqmu+YBABuJAb2BBS43BJlDD8PPP7g0XjBJQa745t50EItPYG7mMhOEBk9W47pz2y8IgGwZlrz58yXkfwGyPgijaZgSP3FEJk+UKWyqnQn9Y7/Khz6P8D8DgsvRuJWObyZOsOITd3fbDql4z09OsXZ5fAzgfazJMwb6TByIxnjWDGKZlt5nErq7/nI0fP3g4W13EhYdPEpFqTwsDvcG86PWHm/pbf5XPzaDD4Zq9r6A6LdAcegEJYSXAR4CLku58Uc7pv7ZWgqG6K+M1pGvhYY3WC8TuyGspV8MLKsMFqcHoBavAFMcLtEuGBmN6TQnDYBkYfWyJ9tIosQkw59NR2a2aH5+5Has=\",\"sig\":\"4c14de13f369b12dc29eaf4ef387eaa32f8307290bff5152eacc25f9ddd5400d3016f2dae5fd33e9b90df2c7a35d94bd80955470c6f4f49e5fa34ed65fcb8705\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-message"
+    }
+   },
+   {
+    "name": "proof-type",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":16,\"nonce\":\"bCWzeutZG/zWvIUrz2NSJzMVDe9WMZvB\",\"ct\":\"x+O1QcrhbWygG/LBbJV9jFyIvgDeFYdqsD010tOKFEeJXT51HmdI8N7uIh6SVz/G6sUUqp5OMjkas2/5uYEhoi0n3OexChfBwU//2c/08ME/tbtNW0gXNyxZSArkI0SI1dG3ZrT4rxhV6FMAvWpJ07kDGcgP+3IF7QUfJLimqH5tyi5AZhCqTqqiSTXCukI7owxPZqbNvonyoWVeD336DHK3QFlOy9NDCRUhYbZTIg9L8G4paAXoR6C/PfdZF8KVDgbUkg9kdhQHeXam5TcfnQYWMSiIB8MAv5MtFo8du5rHxKTwqbNEYd4f51RFWwnHPeNHIiLVpm8b8n+fUiWu20Ze8mdSB6t12F4EZENjVaw=\",\"sig\":\"2ac48ee932e63ee1294b4702a53f2153bfb56cc860a33bf1f539661eb9087a8fb4bce5c101e8839ae882ce44629c421edbdfc115dc21251ca298095011e3c203\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-message"
+    }
+   },
+   {
+    "name": "pay-package",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "RY0K-S6ZH-WXH5-SPYS",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":17,\"nonce\":\"alTD8/2EOiw+8vgUMSJDXWlqPS4DpwWm\",\"ct\":\"zND9U825ppb+KOL0E9uyh/ptmLxD74DRMnYZtp3h+zjLoqQ9WVahSa/akIubgpidP0pqPhArM5U88J1oA5MbIs1frbT63y8hdZkwVJjamIq7qh/CORIH+3EkY+CeVgS7Oq+JRH0QyYyfA5P/QVS8Ajl99JNo5FwYDtjbFRYIKP429UCFMu3+2EkIa8n5l2Ei8gfJXQb2PITvAlynEwv+yoTKCv2Rh1n04r4PmpTEoLChqdDO3tXvtmANvsENv4GhniMzfdWKnB7anrp+2V6NwW6yLQdbP3GNow9cbVbJKsl/ihCJDL6ZDpZSDClzUvSIF5QDhu59zvArUStScZ46M6g2azS/pBrC4A6dtc4sjBU=\",\"sig\":\"04df507e57f5d261cbd0315af6b6f39cdab02d52f7e92428cc1d9f77b7407624dae92e9b20350edbefb8d2f37bc83afcf49275a5139414b7a1842770751e0f05\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-message"
+    }
+   },
+   {
+    "name": "bad-lane-state",
+    "reader": "buyer",
+    "pk": "5f96ebe48e2e96c5168f6bbc4bf7db28823f4fe33f4e482c58e4a6393b117cfe",
+    "laneBefore": {
+     "nextSeq": 0,
+     "guard": {
+      "trade": "6CWD-59JH-JKAX-77T4",
+      "seen": {}
+     }
+    },
+    "modMayPost": true,
+    "envelopeJson": "{\"v\":3,\"trade\":\"RY0K-S6ZH-WXH5-SPYS\",\"from\":\"mod\",\"to\":\"buyer\",\"seq\":0,\"nonce\":\"UuRG9hSt1IRoQB3+H0QN3nQ0DFE8+Vmg\",\"ct\":\"RV817GCDlgb0yh1fg1ItZGQurq8TCMfw+dltB1v1vhUAo71k4ChT8cBfFtgCqjL/b2IVQ3u5Vy+NRzuhrkKV6ymsroH9H6Fem9/KfkvQdYY1sG5myDwcgOMvPthY7rdA9uN9K1YQ8F0lEKfeogWbHNgVgl2zI8HNi+nj8BBerZtyfk7AnQol7tg6iKTn2g51FCMReFJ+zySp0c8ewmsyiiuP/sM1lPdGvdMsjBT2PavFW16aepRRj+5bCSJwMGsYOSI0f8BO8s2U7B+zUJ+rpXnGHXS8wyVXbL7dlipEA1Gxe8UT7Ku1cWSHnZ/gqpH2gFQV0nq8D6rIphjXgpTBWDIqubb+aaurHx3mjvkyA+s=\",\"sig\":\"24c04107d6deb80987903d99f626150b083716d2369c0647cfae43e7d9b84fe69668738d355b9e4adbdad28446dda90bdb63e4dff034b9269147d2d87d061500\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-state"
+    }
+   }
+  ]
+ },
+ "grant": {
+  "keys": [
+   "v",
+   "chat",
+   "by",
+   "tkh",
+   "wrap",
+   "disputeAt",
+   "sig"
+  ],
+  "fixed": {
+   "esk": "7efea94df8ab036af910f8ca244259a945d650de9a008ecd67a1550a9a9007e2",
+   "by": "seller",
+   "disputeAt": "2026-12-01T12:00:00.000Z",
+   "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\"}"
+  },
+  "cases": [
+   {
+    "name": "fixed-seller",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\"}",
+    "expect": {
+     "ok": true,
+     "body": {
+      "v": 1,
+      "chat": "RY0K-S6ZH-WXH5-SPYS",
+      "by": "seller",
+      "tkh": "2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed",
+      "wrap": "6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=",
+      "disputeAt": "2026-12-01T12:00:00.000Z",
+      "sig": "030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909"
+     }
+    }
+   },
+   {
+    "name": "web-made-buyer",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"buyer\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"sKJLx2kcfJcY6lZeiv7ivhEn6aeVaL7bLFnZoScCjQSwu3BJ4Bi/HunZyjakVZt9JLuq0cYyzE9ezYO19dsvaF+ppKQII4hzG2aO7NAf6/s=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"b6e0d6c5d0d1641d2bca9511f836326b4b96e2a1d169f8d342894929015407c417f777d4ded398a5918814efbde943938c28c70008f3e0d754d7ec4c1ededd01\"}",
+    "expect": {
+     "ok": true,
+     "body": {
+      "v": 1,
+      "chat": "RY0K-S6ZH-WXH5-SPYS",
+      "by": "buyer",
+      "tkh": "2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed",
+      "wrap": "sKJLx2kcfJcY6lZeiv7ivhEn6aeVaL7bLFnZoScCjQSwu3BJ4Bi/HunZyjakVZt9JLuq0cYyzE9ezYO19dsvaF+ppKQII4hzG2aO7NAf6/s=",
+      "disputeAt": "2026-12-01T12:00:00.000Z",
+      "sig": "b6e0d6c5d0d1641d2bca9511f836326b4b96e2a1d169f8d342894929015407c417f777d4ded398a5918814efbde943938c28c70008f3e0d754d7ec4c1ededd01"
+     }
+    }
+   },
+   {
+    "name": "by-switched-unsigned",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"buyer\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "signed-by-mod",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"ee367299dc0ccd87ee5d7674ccbed522d57e0b5eda49d27c4f74614e43dc62a30f9a157cff47a51f68357a03c9d0a25b35956db3e886407afe8b320fcad83309\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "signed-by-buyer-as-seller",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"0ecc390a11e6292d547fa7bc3e35f553dc48f7f12db57ec8b1050d84025abf52ab20a29f1fbae8007cc1b41c0cb369f39410a3b7cce3d39e4869298829ebae00\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "by-mod",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"mod\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"8dd775e1e81916a81b761b115f0a17157f09dda0eb4985f3c27817facda058bb3342d8042604b34df115ad1dadf3d4cd8f0b4e1cc1509316faf221fbde8be901\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "other-chat",
+    "json": "{\"v\":1,\"chat\":\"6CWD-59JH-JKAX-77T4\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"4400f0a587c121d017b304b99eb81f267bb5d065db6b477853cb2317541827130ac45a8dec2b89c92fed53bf7d62cf33a57f5637e87d239fc8049bff68b88201\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "tkh-short",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"898c568d9988c10e7e8579891880dce8173cdb2a6b33d7c042b2737cda7302a34a51c69b7eb425c6ab23c057e6c79cc27e3ce865691c0f9a96c8f0fcdd1ad300\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "wrap-truncated",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"Q6qOR5DprVW6ztA1J9QesWwUpq1d7GQxNgRp84LZRWiJ6kbn3qh7Y1e2uyyRGVojfNiMYCIgZaYr6Le87W5ddXn3wgmeILFwzmgwVpFklQ==\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"55494fec0dfdf28291d61ea3722b80cebdde32f25018d75a736fd96651011da1178f401413d6a2f666c5930e625af118860e8eb61fead97dda0b2e79fdcd000f\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "disputeAt-no-ms",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00Z\",\"sig\":\"9d9d373879dc25d55b437881210d7693fc7fe366e5650eb34de5136eab96984a566daf5feb1e420029960388935079791526708a515610fa1c0bfd3a549b1201\"}",
+    "expect": {
+     "ok": true,
+     "body": {
+      "v": 1,
+      "chat": "RY0K-S6ZH-WXH5-SPYS",
+      "by": "seller",
+      "tkh": "2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed",
+      "wrap": "6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=",
+      "disputeAt": "2026-12-01T12:00:00Z",
+      "sig": "9d9d373879dc25d55b437881210d7693fc7fe366e5650eb34de5136eab96984a566daf5feb1e420029960388935079791526708a515610fa1c0bfd3a549b1201"
+     }
+    }
+   },
+   {
+    "name": "disputeAt-offset",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00+00:00\",\"sig\":\"c2276ca3e82e975053f4ac2efff0b7704db1e3285482331fd942cc9cc1f01c0ced59839e7a138ece2a305d28a76e7633b4f46489cfe94ae26090bd0cf3d89801\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "disputeAt-number",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":1,\"sig\":\"b8a43fbf662f1a2e45fbdde214d141d75b967e9c098a74938a02be388aa1a9d0254dae2b58bb156821c7e933608ab671a111d45bbf00511974655ef65e3eca0b\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "extra-key",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\",\"extra\":1}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "sig-flipped",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"030feb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "notice-domain",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"by\":\"seller\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"wrap\":\"6EOqjkeQ6a1Vus7QNSfUHrFsFKatXexkMTYEafOC2UVoiepG596oe2NXtrsskRlaI3zYjGAiIGWmK+i3vO1uXXV598IJniCxcM5oMFaRZJU=\",\"disputeAt\":\"2026-12-01T12:00:00.000Z\",\"sig\":\"599d10a4eb38d65943afb0213d6af06bc171cb1117a5ce90e19a52cb7d9625523043f1b57778810d057d0f1f1a243b3f7aa75d25fdbda9ca5a1c909914d2660e\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   }
+  ]
+ },
+ "accepted": {
+  "keys": [
+   "v",
+   "chat",
+   "tkh",
+   "grantBy",
+   "grantSig",
+   "sig"
+  ],
+  "cases": [
+   {
+    "name": "ok",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"grantBy\":\"seller\",\"grantSig\":\"030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\",\"sig\":\"31cb8af1bb63f000464875be187865cdc0cf00f7132609b757841604674e6221a0bf37de0ce4461977649ee4ffe764282efbd48fbb8883efa3622dcc68c9a70c\"}",
+    "expect": {
+     "ok": true,
+     "body": {
+      "v": 1,
+      "chat": "RY0K-S6ZH-WXH5-SPYS",
+      "tkh": "2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed",
+      "grantBy": "seller",
+      "grantSig": "030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909",
+      "sig": "31cb8af1bb63f000464875be187865cdc0cf00f7132609b757841604674e6221a0bf37de0ce4461977649ee4ffe764282efbd48fbb8883efa3622dcc68c9a70c"
+     }
+    }
+   },
+   {
+    "name": "signed-by-seller",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"grantBy\":\"seller\",\"grantSig\":\"030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\",\"sig\":\"9b559d56bbaa9d292836376bbc98659f4fa71c415eceb8b8eb80cdc20697940f5e172b79feb6691027c8e891b96adbcb18dbefe1603c4d70f5e2ef43ce546d0d\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "other-chat",
+    "json": "{\"v\":1,\"chat\":\"6CWD-59JH-JKAX-77T4\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"grantBy\":\"seller\",\"grantSig\":\"030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\",\"sig\":\"127b6bec1ec67719ddaab468e3a46291f69a03d0b03a1b2b1c282e48c689d60fc7f2108305adc3205b5a98ca509f7c5337710c89ca2fc11cfc20a8920c3ec105\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "grantBy-mod",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"grantBy\":\"mod\",\"grantSig\":\"030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\",\"sig\":\"1efa4104504c24612ec45b6f7655905ced8a2d03f94d1cde5ae68ff6431579140d25e207ea1613d91d451b9a628659c51cd131f530c1342f66624d893bec2e01\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "grantSig-uppercase",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"grantBy\":\"seller\",\"grantSig\":\"030EEB088B3CFB3FA656CC8B2EEDD5ACB445C3A00B035D9EF852129E1AA59498423B1CE582765B86769278C5E001F168AA07D5388A26BE8EBF061121325D2909\",\"sig\":\"babdbdab6c28c039346cd3c5972a7a157000bbd366cc9f75960921c2072aa6b33468c4f94a279500b00ef23dc67b7d1bfecbf2dfaea5b0cbce769425c900bb04\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "grantSig-short",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"grantBy\":\"seller\",\"grantSig\":\"0eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\",\"sig\":\"762a8cd74f8a9f7137488cd103b052fe038b8418dd7c61cdd713e29f991144a311bdf6a9481cdc03fa43aa256217581c66c9b7e044df1d5cf0986be548b1e50b\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "tkh-switched-unsigned",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"tkh\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"grantBy\":\"seller\",\"grantSig\":\"030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\",\"sig\":\"31cb8af1bb63f000464875be187865cdc0cf00f7132609b757841604674e6221a0bf37de0ce4461977649ee4ffe764282efbd48fbb8883efa3622dcc68c9a70c\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "missing-sig",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"tkh\":\"2c21a7a078ebf8b7add4310496c6c03899adc21303480bfb491b48c1b5de79ed\",\"grantBy\":\"seller\",\"grantSig\":\"030eeb088b3cfb3fa656cc8b2eedd5acb445c3a00b035d9ef852129e1aa59498423b1ce582765b86769278c5e001f168aa07d5388a26be8ebf061121325d2909\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "null",
+    "json": "null",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   }
+  ]
+ },
+ "notice": {
+  "keys": [
+   "v",
+   "chat",
+   "disputeSeq",
+   "openedAt",
+   "openedBy",
+   "sig"
+  ],
+  "cases": [
+   {
+    "name": "system",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":1,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"system\",\"sig\":\"3e45d3ee507e1c5d23b0fbcf3a79152f22e42afd31f8ac24855c074a5177497d4fe65241616c227f5445aec970f302c7d2a0f180afbefbb8a1aff4df0e4d230a\"}",
+    "expect": {
+     "ok": true,
+     "body": {
+      "v": 1,
+      "chat": "RY0K-S6ZH-WXH5-SPYS",
+      "disputeSeq": 1,
+      "openedAt": "2026-12-01T12:00:00.000Z",
+      "openedBy": "system",
+      "sig": "3e45d3ee507e1c5d23b0fbcf3a79152f22e42afd31f8ac24855c074a5177497d4fe65241616c227f5445aec970f302c7d2a0f180afbefbb8a1aff4df0e4d230a"
+     }
+    }
+   },
+   {
+    "name": "buyer",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":1,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"buyer\",\"sig\":\"76cfca0a40628d040bf4121f17c571e8631d186d0936c9ab06aa5878224a79e543805f53b915634e51d97851003fafcf5c097f4c2e3f13a2ea5b158a8ded4708\"}",
+    "expect": {
+     "ok": true,
+     "body": {
+      "v": 1,
+      "chat": "RY0K-S6ZH-WXH5-SPYS",
+      "disputeSeq": 1,
+      "openedAt": "2026-12-01T12:00:00.000Z",
+      "openedBy": "buyer",
+      "sig": "76cfca0a40628d040bf4121f17c571e8631d186d0936c9ab06aa5878224a79e543805f53b915634e51d97851003fafcf5c097f4c2e3f13a2ea5b158a8ded4708"
+     }
+    }
+   },
+   {
+    "name": "seller-seq-7",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":7,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"seller\",\"sig\":\"e48c01fe7cc2c91a1e9b9edaedcc4f9fb33f1ad9ce504f6841fddf1a902ec457b5c1bad3a568f7ae49911a995f7ba849fe020378fefe7910d6d4868cdae38109\"}",
+    "expect": {
+     "ok": true,
+     "body": {
+      "v": 1,
+      "chat": "RY0K-S6ZH-WXH5-SPYS",
+      "disputeSeq": 7,
+      "openedAt": "2026-12-01T12:00:00.000Z",
+      "openedBy": "seller",
+      "sig": "e48c01fe7cc2c91a1e9b9edaedcc4f9fb33f1ad9ce504f6841fddf1a902ec457b5c1bad3a568f7ae49911a995f7ba849fe020378fefe7910d6d4868cdae38109"
+     }
+    }
+   },
+   {
+    "name": "openedBy-mod",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":1,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"mod\",\"sig\":\"dd68760325e8c32d843313554aeb765f8400a6225070a88903038d1bffb87d55fca8b9c192e0e90eafaa669ec02445a75d9cc9fb162303b48b9217d3b4657b04\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "seq-0",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":0,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"system\",\"sig\":\"4947d7639bdaa80d2bbda4a653a20da02bb3723db186bd322505ebfeec796fcebaf7989ef4404a5546ef846ea70ea7106ddffff1776e9097fd690136558d2e0d\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "seq-fraction",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":1.5,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"system\",\"sig\":\"7b0e0fed848a41ccfbf781d51c6a2d5ecbeffe5f681fada204866ced2a72f4ecf596d4cf76970bd8051ee8a24aa9a882422c2fe32bc24337ed9b0de69caf910e\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "seq-string",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":\"1\",\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"system\",\"sig\":\"7df58ad1b0ebfa627fce16baa88af06e5cb4fd4419d1db30ecd7a8e801e27c93877af1ca740bb49f96f34227003c35437283aab54e9bdf7dabf37b9db9db8e0c\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "seq-max-safe",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":9007199254740991,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"system\",\"sig\":\"a3867e37f29d1da8333bf897ce38c33b9a881a3b0917065abe03423ef2e993f6e2275a10f5a820006c9e44e62b64fa5d466f7664d278147bb38cb80bfd97a106\"}",
+    "expect": {
+     "ok": true,
+     "body": {
+      "v": 1,
+      "chat": "RY0K-S6ZH-WXH5-SPYS",
+      "disputeSeq": 9007199254740991,
+      "openedAt": "2026-12-01T12:00:00.000Z",
+      "openedBy": "system",
+      "sig": "a3867e37f29d1da8333bf897ce38c33b9a881a3b0917065abe03423ef2e993f6e2275a10f5a820006c9e44e62b64fa5d466f7664d278147bb38cb80bfd97a106"
+     }
+    }
+   },
+   {
+    "name": "signed-by-buyer",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":1,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"system\",\"sig\":\"f7d04a411b3a61d5e0aaa9f65e2d8257ea0ccf71fcd6e1ab6749609b45fe6caf951033933d479f210f3584597ea7a884c04aa5ce863b9d6e0e0aef45d0e5d406\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "signed-by-stranger",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":1,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"system\",\"sig\":\"2cd0c4ec03baf2662a6b500987b5286fc5b0f99b5cc1a6ad3b08ab72d95840d1fce3bdc55e7f88c573ec370c6739dc491dfebe34487723854610b68649818e0e\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "other-chat",
+    "json": "{\"v\":1,\"chat\":\"6CWD-59JH-JKAX-77T4\",\"disputeSeq\":1,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"system\",\"sig\":\"84a5426b4dc37a6fbab85cf1364d49ba7a2108cdce073492d8068ed867780d6484d04ef0d9f857c2c6d856a97064e75e7461ee1bf86090f4be9db0a539d9d906\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "openedBy-switched-unsigned",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":1,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"buyer\",\"sig\":\"3e45d3ee507e1c5d23b0fbcf3a79152f22e42afd31f8ac24855c074a5177497d4fe65241616c227f5445aec970f302c7d2a0f180afbefbb8a1aff4df0e4d230a\"}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   },
+   {
+    "name": "extra-key",
+    "json": "{\"v\":1,\"chat\":\"RY0K-S6ZH-WXH5-SPYS\",\"disputeSeq\":1,\"openedAt\":\"2026-12-01T12:00:00.000Z\",\"openedBy\":\"system\",\"sig\":\"3e45d3ee507e1c5d23b0fbcf3a79152f22e42afd31f8ac24855c074a5177497d4fe65241616c227f5445aec970f302c7d2a0f180afbefbb8a1aff4df0e4d230a\",\"x\":null}",
+    "expect": {
+     "ok": false,
+     "code": "bad-signature"
+    }
+   }
+  ],
+  "iso": [
+   {
+    "text": "2026-12-01T12:00:00.000Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "2026-12-01T12:00:00Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "2026-02-29T00:00:00Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "2024-02-29T23:59:59.999Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "2026-02-30T00:00:00Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "2026-02-31T00:00:00Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "2026-04-31T00:00:00Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "2026-01-31T00:00:00Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "2026-01-32T00:00:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-01-00T00:00:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-00-01T00:00:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-13-01T00:00:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-12-01T24:00:00Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "2026-12-01T24:00:00.000Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "2026-12-01T24:00:00.001Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-12-01T24:01:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-12-01T23:60:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-12-01T23:59:60Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "0000-01-01T00:00:00Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "9999-12-31T23:59:59.999Z",
+    "iso": true,
+    "code": null
+   },
+   {
+    "text": "2026-12-01T12:00:00.00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-12-01t12:00:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-12-01T12:00:00.000z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": " 2026-12-01T12:00:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-12-01T12:00:00.0000Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "+02026-12-01T12:00:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-1-01T12:00:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "2026-12-01 12:00:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   },
+   {
+    "text": "２026-12-01T12:00:00Z",
+    "iso": false,
+    "code": "bad-signature"
+   }
+  ]
+ }
+}

@@ -146,10 +146,10 @@ object ChatProtocolV2 {
 
     private val BUCKETS = intArrayOf(256, 1024, 4096, 16384, 65536)
     private const val MAX_PADDED = 65536
-    private const val NONCE_LEN = 24
-    private const val MAC_LEN = 16
-    private val CT_LENS = BUCKETS.map { it + MAC_LEN }.toSet()
-    private const val WRAP_LEN = CHAT_KEY_BYTES + ChatSodium.SEAL_BYTES
+    internal const val NONCE_LEN = 24
+    internal const val MAC_LEN = 16
+    internal val CT_LENS = BUCKETS.map { it + MAC_LEN }.toSet()
+    internal const val WRAP_LEN = CHAT_KEY_BYTES + ChatSodium.SEAL_BYTES
 
     private const val TKH_DOMAIN = "x2f/chat-key/v1\u0000"
     private const val AD_DOMAIN = "x2f/chat/v2\u0000"
@@ -164,12 +164,12 @@ object ChatProtocolV2 {
     private val LOOSE_B64 = Regex("^[A-Za-z0-9+/]*={0,2}$")
     private val LOWER_HEX = Regex("^[0-9a-f]*$")
     private val HEX = Regex("^[0-9a-f]+$")
-    private val TKH_HEX = Regex("^[0-9a-f]{64}$")
+    internal val TKH_HEX = Regex("^[0-9a-f]{64}$")
     private val TRADE = Regex("^[\\x21-\\x7e]{1,256}$")
     private val BIGINT_DEC = Regex("^-?(?:0|[1-9]\\d*)$")
     private const val MAX_DEPTH = 64
 
-    private fun b64Len(bytes: Int) = 4 * ((bytes + 2) / 3)
+    internal fun b64Len(bytes: Int) = 4 * ((bytes + 2) / 3)
 
     fun isValidTrade(t: String): Boolean = TRADE.matches(t)
 
@@ -286,9 +286,9 @@ object ChatProtocolV2 {
         return d.toLong()
     }
 
-    private fun numberIs(v: JsonElement?, n: Double): Boolean = jsonNumber(v) == n
+    internal fun numberIs(v: JsonElement?, n: Double): Boolean = jsonNumber(v) == n
 
-    private fun jsonUtf8Size(o: JsonElement): Int = canonicalJson(o).toByteArray(Charsets.UTF_8).size
+    internal fun jsonUtf8Size(o: JsonElement): Int = canonicalJson(o).toByteArray(Charsets.UTF_8).size
 
     // ── TK, tkh, wraps ──────────────────────────────────────────────────
 
@@ -368,7 +368,7 @@ object ChatProtocolV2 {
     )
 
     /** signerSecret: the identity's secret signs as its own signPublic, or it never signs. */
-    private fun signerSecret(me: ChatIdentity): ByteArray {
+    internal fun signerSecret(me: ChatIdentity): ByteArray {
         if (!TKH_HEX.matches(me.signPublic)) throw typeError("invalid signPublic")
         if (me.signSecret.size != 64 || !MessageDigest.isEqual(me.signSecret.copyOfRange(32, 64), me.signPublic.unhex())) {
             throw typeError("signSecret does not match signPublic")
