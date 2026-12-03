@@ -269,9 +269,12 @@ object ChatSodium {
 
     /**
      * `crypto_box_seal` to [recipientPublic]: epk || crypto_box_easy(m, BLAKE2b-24(epk || pk), pk, esk).
-     * [ephemeralSecret] is fresh randomness unless a test pins it (golden vectors).
+     * The ephemeral key is always fresh randomness.
      */
-    fun boxSeal(message: ByteArray, recipientPublic: ByteArray, ephemeralSecret: ByteArray = randomBytes(32)): ByteArray {
+    fun boxSeal(message: ByteArray, recipientPublic: ByteArray): ByteArray = boxSealWith(message, recipientPublic, randomBytes(32))
+
+    /** Test seam (golden vectors): [boxSeal] with a pinned ephemeral secret. */
+    internal fun boxSealWith(message: ByteArray, recipientPublic: ByteArray, ephemeralSecret: ByteArray): ByteArray {
         require(recipientPublic.size == BOX_KEY_BYTES && ephemeralSecret.size == BOX_KEY_BYTES) { "box keys must be 32 bytes" }
         val epk = x25519Base(ephemeralSecret)
         val nonce = blake2b(24, epk + recipientPublic)

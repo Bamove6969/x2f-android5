@@ -299,11 +299,14 @@ object ChatProtocolV2 {
     }
 
     /** TK sealed to one member's X25519 key, as canonical base64 (80 bytes). */
-    fun wrapChatKey(boxPublic: String, tk: ByteArray, ephemeralSecret: ByteArray = ChatSodium.randomBytes(32)): String {
+    fun wrapChatKey(boxPublic: String, tk: ByteArray): String = wrapChatKeyWith(boxPublic, tk, ChatSodium.randomBytes(32))
+
+    /** Test seam (golden vectors): the wrap with a pinned ephemeral key. Production always takes fresh randomness. */
+    internal fun wrapChatKeyWith(boxPublic: String, tk: ByteArray, ephemeralSecret: ByteArray): String {
         assertKey(tk, "wrapChatKey")
         if (!TKH_HEX.matches(boxPublic)) throw typeError("sealTo: invalid boxPublic")
         val sealed = try {
-            ChatSodium.boxSeal(tk, boxPublic.unhex(), ephemeralSecret)
+            ChatSodium.boxSealWith(tk, boxPublic.unhex(), ephemeralSecret)
         } catch (_: ChatSodium.ChatSodiumException) {
             throw typeError("sealTo: boxPublic is a low-order point")
         }
@@ -368,7 +371,11 @@ object ChatProtocolV2 {
      * sealChat: the padded canonical `{type, payload}` under TK (XChaCha20-Poly1305, AD for (trade,
      * from, seq)), signed Ed25519 by [me]. [nonce] is fresh randomness unless a test pins it.
      */
-    fun sealChat(
+    fun sealChat(trade: String, from: ChatRole, seq: Long, type: String, payload: JsonElement, tk: ByteArray, me: ChatIdentity): JsonObject =
+        sealChatWithNonce(trade, from, seq, type, payload, tk, me, ChatSodium.randomBytes(NONCE_LEN))
+
+    /** Test seam (golden vectors): [sealChat] with a pinned nonce. Production always takes a fresh one. */
+    internal fun sealChatWithNonce(
         trade: String,
         from: ChatRole,
         seq: Long,
@@ -376,7 +383,7 @@ object ChatProtocolV2 {
         payload: JsonElement,
         tk: ByteArray,
         me: ChatIdentity,
-        nonce: ByteArray = ChatSodium.randomBytes(NONCE_LEN),
+        nonce: ByteArray,
     ): JsonObject {
         signerSecret(me)
         if (!isValidTrade(trade)) throw typeError("sealChat: invalid trade")
@@ -404,7 +411,13 @@ object ChatProtocolV2 {
         fun badEnv(what: String) = ChatProtocolException("bad-envelope", "Invalid $what")
         val o = body as? JsonObject ?: throw badEnv("envelope shape")
         if (o.keys != ENVELOPE_V2_KEYS.toSet()) throw badEnv("envelope shape")
-        if (jsonUtf8Size(o) > CHAT_BODY_MAX_BYTES) throw ChatProtocolException("too-large", "Envelope too large")
+        // A number JSON.stringify could not write (non-finite) is a bad envelope, never an unchecked throw.
+        val size = try {
+            jsonUtf8Size(o)
+        } catch (_: IllegalArgumentException) {
+            throw badEnv("envelope")
+        }
+        if (size > CHAT_BODY_MAX_BYTES) throw ChatProtocolException("too-large", "Envelope too large")
         if (!numberIs(o["v"], 2.0)) throw badEnv("v")
         val trade = o["trade"].stringOrNull() ?: throw badEnv("trade")
         val from = ChatRole.of(o["from"].stringOrNull()) ?: throw badEnv("from")
@@ -523,11 +536,19 @@ object ChatProtocolV2 {
     }
 
     /** sealChatMessage (v2, under TK): returns the envelope and the state to persist BEFORE posting it. */
-    fun sealChatMessage(role: ChatRole, me: ChatIdentity, state: ChatState, text: String, tk: ByteArray, nonce: ByteArray = ChatSodium.randomBytes(NONCE_LEN)): Pair<JsonObject, ChatState> =
+    fun sealChatMessage(role: ChatRole, me: ChatIdentity, state: ChatState, text: String, tk: ByteArray): Pair<JsonObject, ChatState> =
+        sealChatMessageWithNonce(role, me, state, text, tk, ChatSodium.randomBytes(NONCE_LEN))
+
+    /** Test seam (golden vectors): a pinned nonce. */
+    internal fun sealChatMessageWithNonce(role: ChatRole, me: ChatIdentity, state: ChatState, text: String, tk: ByteArray, nonce: ByteArray): Pair<JsonObject, ChatState> =
         sealInner(role, me, state, JsonObject(mapOf("text" to JsonPrimitive(checkChatText(text)))), tk, nonce)
 
     /** sealChatNotice: a fixed notice in exactly its wording. */
-    fun sealChatNotice(role: ChatRole, me: ChatIdentity, state: ChatState, notice: String, tk: ByteArray, nonce: ByteArray = ChatSodium.randomBytes(NONCE_LEN)): Pair<JsonObject, ChatState> {
+    fun sealChatNotice(role: ChatRole, me: ChatIdentity, state: ChatState, notice: String, tk: ByteArray): Pair<JsonObject, ChatState> =
+        sealChatNoticeWithNonce(role, me, state, notice, tk, ChatSodium.randomBytes(NONCE_LEN))
+
+    /** Test seam (golden vectors): a pinned nonce. */
+    internal fun sealChatNoticeWithNonce(role: ChatRole, me: ChatIdentity, state: ChatState, notice: String, tk: ByteArray, nonce: ByteArray): Pair<JsonObject, ChatState> {
         val words = CHAT_NOTICES[notice] ?: throw typeError("sealChatNotice: unknown notice")
         return sealInner(role, me, state, JsonObject(mapOf("text" to JsonPrimitive(checkChatText(words)), "notice" to JsonPrimitive(notice))), tk, nonce)
     }
@@ -535,7 +556,7 @@ object ChatProtocolV2 {
     private fun sealInner(role: ChatRole, me: ChatIdentity, state: ChatState, payload: JsonObject, tk: ByteArray, nonce: ByteArray): Pair<JsonObject, ChatState> {
         if (role == ChatRole.MOD) throw typeError("sealChatMessage: role must be buyer or seller")
         val seq = nextSeqOf(state, role)
-        val envelope = sealChat(state.channel, role, seq, CHAT_MSG_TYPE, payload, tk, me, nonce)
+        val envelope = sealChatWithNonce(state.channel, role, seq, CHAT_MSG_TYPE, payload, tk, me, nonce)
         if (jsonUtf8Size(envelope) > CHAT_BODY_MAX_BYTES) throw ChatProtocolException("too-large", "Message is too long")
         return envelope to state.copy(nextSeq = seq + 1)
     }
@@ -607,14 +628,18 @@ object ChatProtocolV2 {
     // ── key record (`x2f/chat-key-record/v1`) ───────────────────────────
 
     /** makeChatKeyRecord: TK locked to the buyer's and the seller's attested chat identities, signed by [by]. */
-    fun makeChatKeyRecord(
+    fun makeChatKeyRecord(chat: String, by: ChatRole, tk: ByteArray, me: ChatIdentity, participants: ChatParticipants): JsonObject =
+        makeChatKeyRecordPinned(chat, by, tk, me, participants, ChatSodium.randomBytes(32), ChatSodium.randomBytes(32))
+
+    /** Test seam (golden vectors): the record with pinned ephemeral keys for its two wraps. */
+    internal fun makeChatKeyRecordPinned(
         chat: String,
         by: ChatRole,
         tk: ByteArray,
         me: ChatIdentity,
         participants: ChatParticipants,
-        ephemeralBuyer: ByteArray = ChatSodium.randomBytes(32),
-        ephemeralSeller: ByteArray = ChatSodium.randomBytes(32),
+        ephemeralBuyer: ByteArray,
+        ephemeralSeller: ByteArray,
     ): JsonObject {
         if (!isValidTrade(chat)) throw typeError("makeChatKeyRecord: invalid chat")
         if (by == ChatRole.MOD) throw typeError("makeChatKeyRecord: by must be buyer or seller")
@@ -628,8 +653,8 @@ object ChatProtocolV2 {
                 "chat" to JsonPrimitive(chat),
                 "tkh" to JsonPrimitive(chatKeyHash(tk)),
                 "by" to JsonPrimitive(by.wire),
-                "wrapBuyer" to JsonPrimitive(wrapChatKey(participants.buyer.boxPublic, tk, ephemeralBuyer)),
-                "wrapSeller" to JsonPrimitive(wrapChatKey(participants.seller.boxPublic, tk, ephemeralSeller)),
+                "wrapBuyer" to JsonPrimitive(wrapChatKeyWith(participants.buyer.boxPublic, tk, ephemeralBuyer)),
+                "wrapSeller" to JsonPrimitive(wrapChatKeyWith(participants.seller.boxPublic, tk, ephemeralSeller)),
             ),
         )
         val sig = ChatSodium.ed25519Sign(me.signSecret, (RECORD_DOMAIN + canonicalJson(body)).toByteArray(Charsets.UTF_8)).hex()

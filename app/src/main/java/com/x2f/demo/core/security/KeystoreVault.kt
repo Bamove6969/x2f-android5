@@ -37,13 +37,19 @@ class KeystoreVault(context: Context) {
         return generator.generateKey()
     }
 
-    fun putSecret(key: String, value: String) {
+    /**
+     * Encrypts and stores [value]. [sync] writes with `commit()` and throws when the write did not reach
+     * disk (for state that must be durable before the caller goes on, e.g. the chat's replay guard);
+     * otherwise `apply()`, as every caller had before.
+     */
+    fun putSecret(key: String, value: String, sync: Boolean = false) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
         val encoded = Base64.encodeToString(iv + ciphertext, Base64.NO_WRAP)
-        prefs.edit().putString(key, encoded).apply()
+        val edit = prefs.edit().putString(key, encoded)
+        if (sync) check(edit.commit()) { "vault write failed" } else edit.apply()
     }
 
     fun getSecret(key: String): String? {
@@ -75,8 +81,9 @@ class KeystoreVault(context: Context) {
         return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
     }
 
-    fun remove(key: String) {
-        prefs.edit().remove(key).apply()
+    fun remove(key: String, sync: Boolean = false) {
+        val edit = prefs.edit().remove(key)
+        if (sync) check(edit.commit()) { "vault write failed" } else edit.apply()
     }
 
     fun wipeAll() {

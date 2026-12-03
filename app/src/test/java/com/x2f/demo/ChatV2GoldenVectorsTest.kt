@@ -234,9 +234,9 @@ class ChatV2GoldenVectorsTest {
             val nonce = c.str("nonce").unhex()
             val notice = c.strOrNull("notice")
             val (env, next) = if (notice != null) {
-                ChatProtocolV2.sealChatNotice(role, ids.getValue(role.wire), state, notice, tk, nonce)
+                ChatProtocolV2.sealChatNoticeWithNonce(role, ids.getValue(role.wire), state, notice, tk, nonce)
             } else {
-                ChatProtocolV2.sealChatMessage(role, ids.getValue(role.wire), state, c.str("text"), tk, nonce)
+                ChatProtocolV2.sealChatMessageWithNonce(role, ids.getValue(role.wire), state, c.str("text"), tk, nonce)
             }
             assertEquals(name, c.str("envelopeJson"), Json.encodeToString(JsonObject.serializer(), env))
             assertEquals(name, c.getValue("nextSeqAfter").jsonPrimitive.long, next.nextSeq)
@@ -262,7 +262,7 @@ class ChatV2GoldenVectorsTest {
     @Test
     fun seal_moderatorEnvelopeMatches() {
         val m = v.obj("modEnvelope")
-        val env = ChatProtocolV2.sealChat(
+        val env = ChatProtocolV2.sealChatWithNonce(
             channel, ChatRole.MOD, 0, ChatProtocolV2.CHAT_MSG_TYPE,
             JsonObject(mapOf("text" to JsonPrimitive(m.str("text")))), tk, ids.getValue("mod"), m.str("nonce").unhex(),
         )
@@ -316,7 +316,7 @@ class ChatV2GoldenVectorsTest {
     fun keyRecord_androidMakesTheExactRecord_withPinnedEphemeralKeys() {
         val f = v.obj("keyRecord").obj("fixed")
         val esk = f.obj("esk")
-        val rec = ChatProtocolV2.makeChatKeyRecord(
+        val rec = ChatProtocolV2.makeChatKeyRecordPinned(
             channel, ChatRole.SELLER, tk, ids.getValue("seller"), participants,
             ephemeralBuyer = esk.str("buyer").unhex(), ephemeralSeller = esk.str("seller").unhex(),
         )
@@ -355,6 +355,16 @@ class ChatV2GoldenVectorsTest {
         assertArrayEquals(tk, ChatProtocolV2.unwrapChatKey(seller, JsonPrimitive(wrap), ChatProtocolV2.chatKeyHash(tk)))
         assertEquals("not-for-me", codeOf { ChatProtocolV2.unwrapChatKey(buyer, JsonPrimitive(wrap), ChatProtocolV2.chatKeyHash(tk)) })
         assertNull(codeOf { ChatProtocolV2.verifyChatKeyRecord(ChatProtocolV2.makeChatKeyRecord(channel, ChatRole.BUYER, tk, buyer, participants), channel, participants) })
+    }
+
+    @Test
+    fun aNumberJsonCannotWrite_isABadEnvelope_notAnUncheckedThrow() {
+        val base = v.arr("seal")[0].jsonObject.str("envelopeJson")
+        for (bad in listOf("1e400", "-1e400")) {
+            val body = Json.parseToJsonElement(base.replace("\"seq\":0", "\"seq\":$bad"))
+            assertEquals(bad, "bad-envelope", codeOf { ChatProtocolV2.checkChatEnvelopeV2(body, channel) })
+            assertEquals(bad, "bad-envelope", codeOf { ChatProtocolV2.openChatMessage(body, ChatState.new(channel), participants, tk, false) })
+        }
     }
 
     @Test

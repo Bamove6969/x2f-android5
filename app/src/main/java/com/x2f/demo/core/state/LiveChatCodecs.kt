@@ -83,8 +83,9 @@ fun KeystoreVault.asLiveChatVault(): LiveChatVault {
     val vault = this
     return object : LiveChatVault {
         override fun read(key: String): String? = vault.getSecretOrThrow(key)
-        override fun write(key: String, value: String) = vault.putSecret(key, value)
-        override fun remove(key: String) = vault.remove(key)
+        // commit(), not apply(): the guard and receipts must be on disk before a line is shown or posted.
+        override fun write(key: String, value: String) = vault.putSecret(key, value, sync = true)
+        override fun remove(key: String) = vault.remove(key, sync = true)
         override fun toString(): String = "KeystoreLiveChatVault"
     }
 }
@@ -106,7 +107,10 @@ class LiveChatIdentityStore(private val vault: LiveChatVault) {
     }
 
     /** The stored identity, or a new one saved first (as the web's store `create`: the first one stays). */
-    fun getOrCreate(chat: String, newSeed: () -> ByteArray = { ChatSodium.randomBytes(32) }): ChatIdentity {
+    fun getOrCreate(chat: String): ChatIdentity = getOrCreate(chat) { ChatSodium.randomBytes(32) }
+
+    /** Test seam: a pinned seed. */
+    internal fun getOrCreate(chat: String, newSeed: () -> ByteArray): ChatIdentity {
         get(chat)?.let { return it }
         val seed = newSeed()
         try {
@@ -121,32 +125,48 @@ class LiveChatIdentityStore(private val vault: LiveChatVault) {
 }
 
 /**
- * The per-chat ChatState (next seq and ReplayGuard) and a receipt per accepted line (its signature,
- * by sender and seq), in the vault. No message text is ever stored (web engine.ts, owner p11-10): a
- * reload re-reads the chat and a line the guard already took is shown again only for the same signed
- * envelope.
+ * The per-chat ChatState (next seq and ReplayGuard) and a receipt per accepted line, in the vault. A
+ * receipt is keyed by the server's envelope id and holds the line's verified sender, seq and signature
+ * (web engine.ts `known.get(e.id)`). No message text is ever stored (web engine.ts, owner p11-10): a
+ * reload re-reads the chat, and a line the guard already took is shown again only under its own id,
+ * for the same sender, seq and signed envelope.
+ *
+ * A saved state that cannot be read (corrupt, or another format) is erased and a fresh one returned
+ * with [Stored.reset] set, so one bad record never blocks the chat for good; the caller fails closed
+ * for the line at hand.
  */
 class LiveChatStateStore(private val vault: LiveChatVault) {
+    @Serializable
+    data class Receipt(val from: String, val seq: Long, val sig: String)
+
     @Serializable
     internal data class Record(
         val channel: String,
         val nextSeq: Long,
         val seen: Map<String, Long> = emptyMap(),
-        val receipts: Map<String, String> = emptyMap(),
+        val receipts: Map<String, Receipt> = emptyMap(),
     )
 
-    data class Stored(val state: ChatState, val receipts: Map<String, String>)
+    data class Stored(val state: ChatState, val receipts: Map<String, Receipt>, val reset: Boolean = false)
 
     private val json = Json { ignoreUnknownKeys = false }
 
-    private fun key(channel: String) = "x2f.chat.state.v1.$channel"
+    private fun key(channel: String) = "x2f.chat.state.v2.$channel"
 
+    /** Throws only when the vault itself failed (possibly transient); never for a bad record. */
     fun load(channel: String): Stored {
         val raw = vault.read(key(channel)) ?: return Stored(ChatState.new(channel), emptyMap())
-        val r = json.decodeFromString(Record.serializer(), raw)
-        check(r.channel == channel && r.nextSeq >= 0) { "bad saved chat state" }
-        val seen = r.seen.mapKeys { (k, _) -> ChatRole.of(k) ?: error("bad saved chat state") }
-        return Stored(ChatState(channel, r.nextSeq, seen), r.receipts)
+        return try {
+            val r = json.decodeFromString(Record.serializer(), raw)
+            check(r.channel == channel && r.nextSeq in 0..ChatProtocolV2.MAX_SAFE_INTEGER) { "bad saved chat state" }
+            val seen = r.seen.mapKeys { (k, _) -> ChatRole.of(k) ?: error("bad saved chat state") }
+            check(seen.values.all { it in 0..ChatProtocolV2.MAX_SAFE_INTEGER }) { "bad saved chat state" }
+            check(r.receipts.values.all { ChatRole.of(it.from) != null && it.seq >= 0 }) { "bad saved chat state" }
+            Stored(ChatState(channel, r.nextSeq, seen), r.receipts)
+        } catch (_: Exception) {
+            vault.remove(key(channel))
+            Stored(ChatState.new(channel), emptyMap(), reset = true)
+        }
     }
 
     fun save(stored: Stored) {
@@ -164,11 +184,13 @@ class LiveChatStateStore(private val vault: LiveChatVault) {
  * [UnavailableLiveChatCodec] (opens nothing, seals nothing).
  *
  * - open: the envelope must be a shared (v2) one whose signed `from` is the server's `senderRole`
- *   (both must agree, as the web); a moderator line only while [LiveChatSession.modMayPost]. A new seq
- *   passes the guard, which is saved with a receipt BEFORE the text is returned (a reload never shows
- *   a replay); a seq the guard already took is shown again only for the same signature. Plain lines and
- *   fixed notices are shown; payment-details packages and proofs are not yet (null), private lanes (v3)
- *   neither.
+ *   (both must agree, as the web); a moderator line only while [LiveChatSession.modMayPost]. A new line
+ *   passes the guard, which is saved with a receipt under the server's envelope id BEFORE the text is
+ *   returned (a reload never shows a replay). An id with a receipt is shown again only for the same
+ *   sender, seq and signature (and verified again); different content under a known id, or a line the
+ *   chat already holds served under another id, is refused (the web never reads either). Plain lines
+ *   and fixed notices are shown; payment-details packages and proofs are not yet (null), private lanes
+ *   (v3) neither. Anything unexpected fails closed (null).
  * - seal: plain text only; the state is saved after sealing and BEFORE the envelope is returned for
  *   posting, so a seq is never reused. The caller must have opened every pending envelope first (so the
  *   guard knows this identity's latest seq) and post one at a time, as the web's engine does.
@@ -176,7 +198,6 @@ class LiveChatStateStore(private val vault: LiveChatVault) {
 class ProtocolLiveChatCodec(
     private val sessions: LiveChatSessionSource,
     private val states: LiveChatStateStore,
-    private val nonce: () -> ByteArray = { ChatSodium.randomBytes(ChatSodium.XCHACHA_NONCE_BYTES) },
 ) : LiveChatCodec {
     private val lock = Mutex()
 
@@ -184,8 +205,11 @@ class ProtocolLiveChatCodec(
         val s = sessions.session(chat) ?: throw LiveChatUnavailableException(UnavailableLiveChatCodec.REASON)
         return lock.withLock {
             val stored = states.load(s.channel)
+            // A state that had to be reset no longer knows this device's last seq: nothing is sealed on it
+            // until the chat is read again.
+            if (stored.reset) throw LiveChatUnavailableException("bad-state")
             val (envelope, next) = try {
-                ChatProtocolV2.sealChatMessage(s.role, s.identity, stored.state, text, s.tk, nonce())
+                ChatProtocolV2.sealChatMessage(s.role, s.identity, stored.state, text, s.tk)
             } catch (e: ChatProtocolException) {
                 throw LiveChatUnavailableException(e.code)
             }
@@ -197,27 +221,45 @@ class ProtocolLiveChatCodec(
     override suspend fun open(chat: String, envelope: ChatEnvelopeDto): String? {
         val s = sessions.session(chat) ?: return null
         if (envelope.to != null) return null
-        val body = envelope.envelope
         return lock.withLock {
-            val stored = states.load(s.channel)
-            val header = try {
-                ChatProtocolV2.checkChatEnvelopeV2(body, s.channel)
-            } catch (_: ChatProtocolException) {
-                return@withLock null
-            }
-            if (header.from.wire != envelope.senderRole) return@withLock null
-            val receiptKey = "${header.from.wire}:${header.seq}"
             try {
-                val (line, guard) = ChatProtocolV2.openChatMessage(body, stored.state, s.participants, s.tk, s.modMayPost)
-                states.save(LiveChatStateStore.Stored(stored.state.copy(seen = guard.seen), stored.receipts + (receiptKey to header.sig)))
-                line.text
-            } catch (e: ChatProtocolException) {
-                if (e.code != "replay" || stored.receipts[receiptKey] != header.sig) return@withLock null
-                // A line taken earlier: the same signed envelope is verified and opened again, the guard untouched.
-                runCatching {
-                    ChatProtocolV2.openChatMessage(body, ChatState.new(s.channel), s.participants, s.tk, s.modMayPost).first.text
-                }.getOrNull()
+                openLocked(s, envelope)
+            } catch (_: Exception) {
+                null
             }
+        }
+    }
+
+    private fun openLocked(s: LiveChatSession, envelope: ChatEnvelopeDto): String? {
+        val body = envelope.envelope
+        val stored = states.load(s.channel)
+        if (stored.reset) return null
+        val header = try {
+            ChatProtocolV2.checkChatEnvelopeV2(body, s.channel)
+        } catch (_: ChatProtocolException) {
+            return null
+        }
+        if (header.from.wire != envelope.senderRole) return null
+        val known = stored.receipts[envelope.id]
+        if (known != null) {
+            // Only the very line taken under this id: same sender, seq and signature, verified and opened
+            // again with the guard untouched. Anything else under a known id is refused.
+            if (known.from != header.from.wire || known.seq != header.seq || known.sig != header.sig) return null
+            return try {
+                ChatProtocolV2.openChatMessage(body, ChatState.new(s.channel), s.participants, s.tk, s.modMayPost).first.text
+            } catch (_: ChatProtocolException) {
+                null
+            }
+        }
+        // A line the chat already holds, served again under another id: refused (the guard would too).
+        if (stored.receipts.values.any { it.sig == header.sig || (it.from == header.from.wire && it.seq == header.seq) }) return null
+        return try {
+            val (line, guard) = ChatProtocolV2.openChatMessage(body, stored.state, s.participants, s.tk, s.modMayPost)
+            val receipt = LiveChatStateStore.Receipt(header.from.wire, header.seq, header.sig)
+            states.save(LiveChatStateStore.Stored(stored.state.copy(seen = guard.seen), stored.receipts + (envelope.id to receipt)))
+            line.text
+        } catch (_: ChatProtocolException) {
+            null
         }
     }
 }

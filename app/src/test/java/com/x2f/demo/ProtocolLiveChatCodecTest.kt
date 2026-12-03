@@ -81,6 +81,48 @@ class ProtocolLiveChatCodecTest {
     }
 
     @Test
+    fun aLineServedAgainUnderANewId_isRefused_whileItsOwnIdStillShowsAfterAReload() = runTest {
+        val vault = MemVault()
+        val codec = ProtocolLiveChatCodec({ session(ChatRole.SELLER) }, LiveChatStateStore(vault))
+        val e1 = sealVector("buyer-hello").getValue("envelopeJson").jsonPrimitive.content
+        val e2 = sealVector("buyer-allowed-hidden").getValue("envelopeJson").jsonPrimitive.content
+        assertEquals("hello", codec.open(code, dto("e1", e1, "buyer")))
+        assertTrue(codec.open(code, dto("e2", e2, "buyer"))!!.startsWith("tab\tline"))
+        // The untrusted API serves e1's envelope again under a new id (and a new time): never a new line.
+        assertNull(codec.open(code, dto("e3", e1, "buyer").copy(at = "2026-12-02T09:00:00.000Z")))
+        // Other content under a known id is refused too.
+        assertNull(codec.open(code, dto("e1", e2, "buyer")))
+        // A reload re-reads the chat: each line under its own id is shown again, the replay still is not.
+        val reloaded = ProtocolLiveChatCodec({ session(ChatRole.SELLER) }, LiveChatStateStore(vault))
+        assertEquals("hello", reloaded.open(code, dto("e1", e1, "buyer")))
+        assertTrue(reloaded.open(code, dto("e2", e2, "buyer"))!!.startsWith("tab\tline"))
+        assertNull(reloaded.open(code, dto("e3", e1, "buyer")))
+        // The receipt names the sender too: the same id and envelope from another claimed role is refused.
+        assertNull(reloaded.open(code, dto("e1", e1, "seller")))
+    }
+
+    @Test
+    fun aCorruptSavedState_isResetAndFailsClosedForThatLineOnly() = runTest {
+        val vault = MemVault()
+        val key = "x2f.chat.state.v2.$channel"
+        vault.map[key] = "{not json"
+        val codec = ProtocolLiveChatCodec({ session(ChatRole.BUYER) }, LiveChatStateStore(vault))
+        val e1 = sealVector("buyer-hello").getValue("envelopeJson").jsonPrimitive.content
+        assertNull(codec.open(code, dto("e1", e1, "buyer")))
+        assertFalse(vault.map.containsKey(key))
+        assertEquals("hello", codec.open(code, dto("e1", e1, "buyer")))
+        // A reset state never seals: it no longer knows this device's last seq until the chat is read again.
+        vault.map[key] = "{\"channel\":\"$channel\",\"nextSeq\":-4}"
+        try {
+            codec.seal(code, "after reset")
+            fail("sealed on a reset state")
+        } catch (e: LiveChatUnavailableException) {
+            assertEquals("bad-state", e.reason)
+        }
+        assertEquals(0L, codec.seal(code, "after reset").getValue("seq").jsonPrimitive.content.toLong())
+    }
+
+    @Test
     fun refusesWhenTheServersSenderRoleIsNotTheSigner_aPrivateLane_orAModLineOutsideADispute() = runTest {
         val codec = ProtocolLiveChatCodec({ session(ChatRole.SELLER) }, LiveChatStateStore(MemVault()))
         val hello = sealVector("buyer-hello").getValue("envelopeJson").jsonPrimitive.content
