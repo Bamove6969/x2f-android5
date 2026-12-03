@@ -37,23 +37,43 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.x2f.demo.core.network.LockedRateDto
+import com.x2f.demo.core.network.TradeViewDto
+import com.x2f.demo.core.network.TraderSummaryDto
+import com.x2f.demo.core.network.X2fStreamState
 import com.x2f.demo.core.security.detectSensitiveText
+import com.x2f.demo.core.state.LiveChatMessage
+import com.x2f.demo.core.state.LiveTradeUiState
+import com.x2f.demo.core.state.LiveTradeViewModel
+import com.x2f.demo.core.state.ReleaseGate
+import com.x2f.demo.core.state.RulingCheck
+import com.x2f.demo.core.state.RulingSummary
 import com.x2f.demo.model.DemoChatMessage
 import com.x2f.demo.model.DemoFixtures
 import com.x2f.demo.model.DemoTrade
 import com.x2f.demo.model.EscrowStage
 import com.x2f.demo.ui.theme.LocalX2fColors
+import com.x2f.demo.ui.theme.X2fTheme
 import kotlinx.coroutines.delay
 
+/**
+ * Demo trade room driven by [DemoTrade] fixtures (the design walkthrough). The live room is the
+ * [TradeRoomScreen] overload that takes a [LiveTradeViewModel].
+ */
 @Composable
 fun TradeRoomScreen(
     trade: DemoTrade,
@@ -248,8 +268,12 @@ fun TradeRoomScreen(
                         detectTapGestures(
                             onPress = {
                                 holding = true
-                                tryAwaitRelease()
-                                holding = false
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    // Also on cancellation (pointerInput restarted mid-hold).
+                                    holding = false
+                                }
                             }
                         )
                     },
@@ -497,6 +521,493 @@ private fun KeyRow(
                 isMod -> x2f.mod
                 else -> x2f.caution
             },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Live trade room (core/state/LiveTradeViewModel.kt)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The live trade room: renders [LiveTradeViewModel.state] through [tradeRoomUiOf] and sends every
+ * action to the ViewModel, which runs its own checks again before anything is posted or signed.
+ *
+ * Shown under [com.x2f.demo.model.DemoRoute.TRADE_ROOM], which is in SENSITIVE_ROUTES (FLAG_SECURE).
+ *
+ * @param onConfirmPayout opens the flow that confirms and pins the buyer's payout address on this
+ *   device (KeystoreVault); the ViewModel has no action for it, it only raises the prompt.
+ */
+@Composable
+fun TradeRoomScreen(
+    viewModel: LiveTradeViewModel,
+    onConfirmPayout: () -> Unit,
+    onOpenDispute: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val ui = remember(state) { tradeRoomUiOf(state) }
+    TradeRoomLiveContent(
+        ui = ui,
+        onMarkPaid = viewModel::onMarkPaid,
+        onRelease = { confirmFinish -> viewModel.onRelease(confirmFinish) },
+        onSendChat = viewModel::onSendChat,
+        onRefresh = viewModel::refresh,
+        onConfirmPayout = onConfirmPayout,
+        onOpenDispute = onOpenDispute,
+        modifier = modifier,
+    )
+}
+
+/** Stateless body of the live room (previews pass a fake [TradeRoomUi]). */
+@Composable
+fun TradeRoomLiveContent(
+    ui: TradeRoomUi,
+    onMarkPaid: () -> Unit,
+    onRelease: (confirmFinish: Boolean) -> Unit,
+    onSendChat: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onConfirmPayout: () -> Unit,
+    onOpenDispute: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val x2f = LocalX2fColors.current
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(x2f.ground)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "Trade ${ui.code}", fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = x2f.inkMuted)
+                Text(
+                    text = ui.counterparty?.let { "with $it" } ?: if (ui.loading) "Loading…" else "Trade unavailable",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = x2f.ink,
+                )
+            }
+            val pillColor = when {
+                ui.state == "disputed" -> x2f.danger
+                ui.state == "released" -> x2f.good
+                ui.closed -> x2f.inkMuted
+                else -> x2f.escrow
+            }
+            Surface(shape = RoundedCornerShape(999.dp), color = pillColor.copy(alpha = 0.16f)) {
+                Text(
+                    text = ui.stateLabel.uppercase(),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = pillColor,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
+
+        ui.connectionNotice?.let { notice ->
+            LiveNotice(text = notice, tint = if (ui.sessionBlocked) x2f.danger else x2f.caution)
+        }
+
+        ui.step?.let { current ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = x2f.surface,
+                border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    TradeRoomStep.entries.forEach { step ->
+                        val done = step.ordinal <= current.ordinal
+                        val active = step == current
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (active) 14.dp else 10.dp)
+                                    .clip(CircleShape)
+                                    .background(if (done) x2f.escrow else x2f.surfaceRaised),
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = step.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                color = if (done) x2f.ink else x2f.inkMuted,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (ui.xmrAmount != null) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = x2f.surface,
+                border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.28f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text(
+                        text = "IN 2-OF-3 MULTISIG ESCROW",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                        color = x2f.escrow,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "${ui.xmrAmount} XMR",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = x2f.ink,
+                    )
+                    ui.fiatAmount?.let { Text(text = it, fontSize = 15.sp, color = x2f.inkMuted) }
+                    ui.role?.let { Text(text = "You are the $it", fontSize = 13.sp, color = x2f.inkMuted) }
+                }
+            }
+        }
+
+        when (val r = ui.ruling) {
+            TradeRoomRulingUi.Hidden -> Unit
+            TradeRoomRulingUi.Unverifiable -> LiveNotice(
+                text = "A ruling was published, but this device holds no escrow to verify it against. It is not acted on.",
+                tint = x2f.caution,
+            )
+            is TradeRoomRulingUi.Verified -> LiveStatusCard(title = "RULING · VERIFIED", headline = r.headline, detail = r.detail, tint = x2f.good)
+            is TradeRoomRulingUi.Unverified -> LiveStatusCard(title = "RULING · NOT VERIFIED", headline = "Ruling refused on this device", detail = r.detail, tint = x2f.danger)
+        }
+
+        if (ui.payoutPrompt) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = x2f.caution.copy(alpha = 0.13f),
+                border = BorderStroke(1.dp, x2f.caution.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(text = "Confirm your payout address", color = x2f.caution, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(
+                        text = "Nothing pays out to you until your payout address is confirmed and pinned on this device.",
+                        color = x2f.ink,
+                        fontSize = 13.sp,
+                    )
+                    OutlinedButton(
+                        onClick = onConfirmPayout,
+                        enabled = !ui.sessionBlocked,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, x2f.caution.copy(alpha = 0.6f)),
+                    ) {
+                        Text("Confirm payout address", color = x2f.caution, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        when (val rel = ui.release) {
+            TradeRoomReleaseUi.Hidden -> Unit
+            is TradeRoomReleaseUi.Blocked -> LiveStatusCard(
+                title = "PAYOUT SET · NOT SIGNABLE",
+                headline = "Nothing will be signed",
+                detail = rel.detail,
+                tint = x2f.caution,
+            )
+            is TradeRoomReleaseUi.Ready -> key(rel.outcome, rel.needsConfirmation) {
+                LiveStatusCard(
+                    title = "PAYOUT SET · CHECKED ON THIS DEVICE",
+                    headline = "The offered settlement matches the payout set this device computed.",
+                    detail = if (rel.needsConfirmation) {
+                        "This release was not started on this device. Holding the button confirms you want to finish it."
+                    } else {
+                        "Signing re-runs every check on this device first."
+                    },
+                    tint = x2f.good,
+                )
+                HoldToSignButton(
+                    label = rel.actionLabel,
+                    enabled = ui.releaseEnabled,
+                    onConfirmed = { onRelease(rel.needsConfirmation) },
+                )
+            }
+        }
+
+        if (ui.showMarkPaid) {
+            OutlinedButton(
+                onClick = onMarkPaid,
+                enabled = ui.markPaidEnabled,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, x2f.escrow.copy(alpha = 0.6f)),
+            ) {
+                Text("I've paid", color = if (ui.markPaidEnabled) x2f.escrow else x2f.inkMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            ui.markPaidBlockedText?.let { Text(text = it, color = x2f.inkMuted, fontSize = 12.sp) }
+        }
+
+        ui.busyLabel?.let { Text(text = it, color = x2f.escrow, fontSize = 13.sp) }
+        ui.errorText?.let { LiveNotice(text = it, tint = x2f.danger) }
+        ui.lastTxHash?.let {
+            Text(text = "Signed · tx ${it.take(10)}…${it.takeLast(8)}", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = x2f.good)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onRefresh, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                Text("Refresh", color = x2f.ink, fontSize = 13.sp)
+            }
+            if (!ui.closed && ui.state != null && ui.state != "disputed") {
+                OutlinedButton(
+                    onClick = onOpenDispute,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, x2f.danger.copy(alpha = 0.6f)),
+                ) {
+                    Text("Open dispute", color = x2f.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        LiveChatPanel(ui = ui, onSendChat = onSendChat)
+    }
+}
+
+@Composable
+private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String) -> Unit) {
+    val x2f = LocalX2fColors.current
+    var draft by remember { mutableStateOf("") }
+    val findings = remember(draft) { detectSensitiveText(draft) }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = x2f.surface,
+        border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "ENCRYPTED TRADE CHAT",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.8.sp,
+                color = x2f.inkMuted,
+            )
+            if (ui.messages.isEmpty()) {
+                Text(text = "No messages yet.", fontSize = 13.sp, color = x2f.inkMuted)
+            }
+            ui.messages.forEach { msg ->
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = if (msg.mine) Alignment.End else Alignment.Start,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (msg.mine) x2f.monero.copy(alpha = 0.16f) else x2f.surfaceRaised,
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text(text = msg.header, fontSize = 11.sp, color = x2f.inkMuted)
+                            Spacer(Modifier.height(2.dp))
+                            Text(text = msg.body, fontSize = 13.sp, color = if (msg.unreadable) x2f.caution else x2f.ink)
+                        }
+                    }
+                }
+            }
+            if (findings.isNotEmpty()) {
+                LiveNotice(
+                    text = "Heads up: looks like you typed a ${findings.joinToString(", ") { it.displayLabel() }} — keep personal banking/contact details out of chat when possible.",
+                    tint = x2f.caution,
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text("Message…", fontSize = 13.sp, color = x2f.inkMuted) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = if (findings.isNotEmpty()) x2f.caution else x2f.monero,
+                        unfocusedBorderColor = x2f.line.copy(alpha = 0.3f),
+                        focusedTextColor = x2f.ink,
+                        unfocusedTextColor = x2f.ink,
+                    ),
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        val text = draft.trim()
+                        if (text.isNotEmpty()) {
+                            onSendChat(text)
+                            draft = ""
+                        }
+                    },
+                    enabled = ui.canSendChat,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = x2f.monero, contentColor = x2f.onMonero),
+                ) {
+                    Text("Send", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+/** Press-and-hold signing: [onConfirmed] fires once a full hold completes while [enabled]. */
+@Composable
+private fun HoldToSignButton(label: String, enabled: Boolean, onConfirmed: () -> Unit) {
+    val x2f = LocalX2fColors.current
+    // HoldToSignState (TradeRoomLiveModel.kt): only an unbroken hold that stayed enabled confirms.
+    var hold by remember { mutableStateOf(HoldToSignState()) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnConfirmed by rememberUpdatedState(onConfirmed)
+    LaunchedEffect(enabled) {
+        hold = hold.enabledChanged(enabled)
+    }
+    LaunchedEffect(hold.holding, enabled) {
+        if (hold.holding && enabled) {
+            val steps = 30
+            for (i in 1..steps) {
+                delay(35L)
+                progress = i / steps.toFloat()
+            }
+            val (next, confirm) = hold.countdownFinished(currentEnabled)
+            hold = next
+            progress = 0f
+            if (confirm) currentOnConfirmed()
+        } else {
+            progress = 0f
+        }
+    }
+    val holding = hold.holding
+    val animated by animateFloatAsState(targetValue = progress, label = "holdToSign")
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(58.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (enabled) x2f.monero.copy(alpha = 0.22f) else x2f.surfaceRaised)
+            .pointerInput(enabled) {
+                if (enabled) {
+                    detectTapGestures(
+                        onPress = {
+                            hold = hold.press(enabled)
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                // Also when the gesture is cancelled (pointerInput restarted mid-hold).
+                                hold = hold.lift()
+                            }
+                        },
+                    )
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(animated)
+                .fillMaxHeight()
+                .align(Alignment.CenterStart)
+                .background(x2f.monero),
+        )
+        Text(
+            text = if (holding) "Keep holding…" else label,
+            color = when {
+                !enabled -> x2f.inkMuted
+                animated > 0.5f -> x2f.onMonero
+                else -> x2f.moneroInk
+            },
+            fontWeight = FontWeight.Bold,
+            fontSize = 16.sp,
+        )
+    }
+}
+
+@Composable
+private fun LiveStatusCard(title: String, headline: String, detail: String, tint: Color) {
+    val x2f = LocalX2fColors.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = tint.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(text = title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp, color = tint)
+            Text(text = headline, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = x2f.ink)
+            Text(text = detail, fontSize = 13.sp, color = x2f.inkMuted)
+        }
+    }
+}
+
+@Composable
+private fun LiveNotice(text: String, tint: Color) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = tint.copy(alpha = 0.13f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.Top) {
+            Icon(imageVector = Icons.Default.Warning, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(text = text, color = tint, fontSize = 12.sp, lineHeight = 16.sp)
+        }
+    }
+}
+
+/** A fake live state for previews only: no network, no escrow, no real addresses. */
+internal fun previewLiveTradeState(): LiveTradeUiState = LiveTradeUiState(
+    tradeCode = "X2F-PREVIEW",
+    loading = false,
+    trade = TradeViewDto(
+        code = "X2F-PREVIEW",
+        role = "buyer",
+        poster = "seller",
+        state = "disputed",
+        counterparty = TraderSummaryDto(displayName = "preview_seller"),
+        methodId = "sepa",
+        amountAtomic = "250000000000",
+        fiatCents = "4200",
+        lockedRate = LockedRateDto(currency = "EUR", centsPerXmr = "16800"),
+        maxFiatCents = "4200",
+        receivedAtomic = "250000000000",
+        takenAt = "2026-01-01T00:00:00Z",
+        serverNow = "2026-01-01T00:10:00Z",
+    ),
+    messages = listOf(
+        LiveChatMessage("1", "seller", mine = false, at = "12:01", text = "Escrow funded.", privateLane = false),
+        LiveChatMessage("2", "buyer", mine = true, at = "12:03", text = null, privateLane = false),
+    ),
+    stream = X2fStreamState.Connected,
+    ruling = RulingCheck.Verified(RulingSummary(winner = "seller", round = 1, paysThisDevice = false)),
+    releaseGate = ReleaseGate.Blocked("no-settlement"),
+    promptPayoutConfirmation = false,
+    markPaidBlock = "not-secured",
+)
+
+@Preview(name = "Live trade room", widthDp = 412, heightDp = 1200)
+@Composable
+private fun TradeRoomLivePreview() {
+    X2fTheme {
+        TradeRoomLiveContent(
+            ui = tradeRoomUiOf(previewLiveTradeState()),
+            onMarkPaid = {},
+            onRelease = {},
+            onSendChat = {},
+            onRefresh = {},
+            onConfirmPayout = {},
+            onOpenDispute = {},
         )
     }
 }
