@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,8 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -47,6 +51,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -54,6 +60,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.x2f.demo.core.media.ProofBlurEngine
+import com.x2f.demo.core.media.RedactionBox
+import com.x2f.demo.core.media.RedactionSpec
 import com.x2f.demo.model.DemoTrade
 import com.x2f.demo.ui.components.X2fAvatar
 import com.x2f.demo.ui.components.X2fBadgePill
@@ -569,6 +578,14 @@ fun DisputeRoomScreen(
 ) {
     val x2f = LocalX2fColors.current
     var blurPii by remember { mutableStateOf(true) }
+    var redactionBoxes by remember { mutableStateOf(DefaultPiiRedactionBoxes) }
+    val redactionSpec = remember(redactionBoxes) { RedactionSpec(boxes = redactionBoxes) }
+    val redactionCount = redactionSpec.boxes.size
+
+    fun updateBlurPii(enabled: Boolean) {
+        blurPii = enabled
+        redactionBoxes = togglePiiPresetBoxes(redactionBoxes, enablePii = enabled)
+    }
 
     Column(
         modifier = Modifier
@@ -646,8 +663,8 @@ fun DisputeRoomScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 X2fBadgePill(
-                    text = if (blurPii) "PII Redacted" else "PII Exposed",
-                    accent = if (blurPii) x2f.good else x2f.caution,
+                    text = if (redactionCount > 0) "PII Redacted" else "PII Exposed",
+                    accent = if (redactionCount > 0) x2f.good else x2f.caution,
                 )
             }
 
@@ -658,7 +675,7 @@ fun DisputeRoomScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(x2f.surfaceRaised)
-                    .clickable { blurPii = !blurPii }
+                    .clickable { updateBlurPii(!blurPii) }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -673,7 +690,7 @@ fun DisputeRoomScreen(
                 Spacer(Modifier.width(8.dp))
                 Switch(
                     checked = blurPii,
-                    onCheckedChange = { blurPii = it },
+                    onCheckedChange = { updateBlurPii(it) },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = x2f.onMonero,
                         checkedTrackColor = x2f.good,
@@ -685,63 +702,254 @@ fun DisputeRoomScreen(
 
             Spacer(Modifier.height(12.dp))
 
-            // Receipt preview container
+            // Interactive receipt preview container with ProofBlur redaction box overlay
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = x2f.surfaceRaised,
-                border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.3f)),
+                border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "INTERAC e-TRANSFER RECEIPT",
-                            color = x2f.inkMuted,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        X2fBadgePill(text = "SETTLED", accent = x2f.good)
-                    }
-
-                    Box(
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(1.dp)
-                            .background(x2f.line.copy(alpha = 0.2f)),
-                    )
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "INTERAC e-TRANSFER RECEIPT",
+                                color = x2f.inkMuted,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            X2fBadgePill(text = "SETTLED", accent = x2f.good)
+                        }
 
-                    ProofBlurFieldRow(
-                        label = "Sender name",
-                        clearValue = "Alex Mercer",
-                        redacted = blurPii,
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(x2f.line.copy(alpha = 0.2f)),
+                        )
+
+                        X2fFactRow("Sender name", "Alex Mercer", mono = true, valueColor = x2f.caution)
+                        X2fFactRow("Bank account", "TD Canada · ****4821", mono = true, valueColor = x2f.caution)
+                        X2fFactRow("Sender email", "a.mercer@example.ca", mono = true, valueColor = x2f.caution)
+                        X2fFactRow("Amount", trade.fiatAmount, mono = true, valueColor = x2f.good)
+                        X2fFactRow("Reference", trade.code, mono = true)
+                        X2fFactRow("Timestamp", "Today · 18:15 UTC", mono = true)
+                    }
+
+                    val boxFillColor = if (x2f.isNight) x2f.ground else x2f.ink
+                    val boxStrokeColor = x2f.privateInk.copy(alpha = 0.85f)
+
+                    Canvas(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures { tapOffset ->
+                                    val newBox = redactionBoxFromTap(
+                                        tapX = tapOffset.x,
+                                        tapY = tapOffset.y,
+                                        canvasWidth = size.width.toFloat(),
+                                        canvasHeight = size.height.toFloat(),
+                                    )
+                                    redactionBoxes = redactionBoxes + newBox
+                                }
+                            },
+                    ) {
+                        val canvasWidth = size.width.toInt()
+                        val canvasHeight = size.height.toInt()
+                        val strokeWidthPx = 1.5.dp.toPx()
+                        for (box in redactionSpec.boxes) {
+                            val rect = ProofBlurEngine.toPixelRect(box, canvasWidth, canvasHeight)
+                            val w = (rect[2] - rect[0]).toFloat()
+                            val h = (rect[3] - rect[1]).toFloat()
+                            if (w > 0f && h > 0f) {
+                                val topLeft = Offset(rect[0].toFloat(), rect[1].toFloat())
+                                val rectSize = Size(w, h)
+                                drawRect(
+                                    color = boxFillColor,
+                                    topLeft = topLeft,
+                                    size = rectSize,
+                                )
+                                drawRect(
+                                    color = boxStrokeColor,
+                                    topLeft = topLeft,
+                                    size = rectSize,
+                                    style = Stroke(width = strokeWidthPx),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Interactive redaction control bar
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = x2f.privateBg,
+                    border = BorderStroke(1.dp, x2f.privateInk.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            redactionBoxes = redactionBoxes + nextQuickRedactionBox(redactionBoxes)
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add redaction box",
+                            tint = x2f.privateInk,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Tap to add redaction box",
+                            color = x2f.privateInk,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val hasBoxes = redactionCount > 0
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = x2f.surfaceRaised,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (hasBoxes) x2f.line.copy(alpha = 0.45f) else x2f.line.copy(alpha = 0.18f),
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = hasBoxes) {
+                                val updated = redactionBoxes.dropLast(1)
+                                redactionBoxes = updated
+                                blurPii = DefaultPiiRedactionBoxes.all { it in updated }
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Undo last redaction",
+                                tint = if (hasBoxes) x2f.ink else x2f.inkMuted.copy(alpha = 0.5f),
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Undo last",
+                                color = if (hasBoxes) x2f.ink else x2f.inkMuted.copy(alpha = 0.5f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = x2f.surfaceRaised,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (hasBoxes) x2f.danger.copy(alpha = 0.45f) else x2f.line.copy(alpha = 0.18f),
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = hasBoxes) {
+                                redactionBoxes = emptyList()
+                                blurPii = false
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Clear all redactions",
+                                tint = if (hasBoxes) x2f.danger else x2f.inkMuted.copy(alpha = 0.5f),
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Clear all",
+                                color = if (hasBoxes) x2f.danger else x2f.inkMuted.copy(alpha = 0.5f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Live ProofBlur status pill backed by RedactionSpec
+            val pillAccent = if (redactionCount > 0) x2f.good else x2f.caution
+            val redactionWord = if (redactionCount == 1) "redaction" else "redactions"
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = pillAccent.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, pillAccent.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = "ProofBlur status",
+                        tint = pillAccent,
+                        modifier = Modifier.size(14.dp),
                     )
-                    ProofBlurFieldRow(
-                        label = "Bank account",
-                        clearValue = "TD Canada · ****4821",
-                        redacted = blurPii,
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "EXIF & GPS stripped · $redactionCount $redactionWord baked into pixels",
+                        color = pillAccent,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
                     )
-                    ProofBlurFieldRow(
-                        label = "Sender email",
-                        clearValue = "a.mercer@example.ca",
-                        redacted = blurPii,
-                    )
-                    X2fFactRow("Amount", trade.fiatAmount, mono = true, valueColor = x2f.good)
-                    X2fFactRow("Reference", trade.code, mono = true)
-                    X2fFactRow("Timestamp", "Today · 18:15 UTC", mono = true)
                 }
             }
 
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Client-side ProofBlur strips personal identifiers locally before uploading receipt evidence.",
+                text = "Tap anywhere on the receipt or use the controls above. Client-side ProofBlur bakes solid redactions locally before export.",
                 color = x2f.inkMuted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
@@ -822,48 +1030,65 @@ fun DisputeRoomScreen(
     }
 }
 
-@Composable
-private fun ProofBlurFieldRow(
-    label: String,
-    clearValue: String,
-    redacted: Boolean,
-) {
-    val x2f = LocalX2fColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text = label, color = x2f.inkMuted, fontSize = 13.sp)
-        if (redacted) {
-            Box(
-                modifier = Modifier
-                    .width(136.dp)
-                    .height(18.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFF0A0C10)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "REDACTED",
-                    color = Color(0xFF4B5563),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                )
-            }
-        } else {
-            Text(
-                text = clearValue,
-                color = x2f.caution,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+internal val DefaultPiiRedactionBoxes: List<RedactionBox> = listOf(
+    // Sender name value region
+    RedactionBox(left = 0.42f, top = 0.21f, right = 0.97f, bottom = 0.34f).normalized(),
+    // Bank account value region
+    RedactionBox(left = 0.42f, top = 0.36f, right = 0.97f, bottom = 0.49f).normalized(),
+)
+
+private val QuickAddRedactionPresets: List<RedactionBox> = listOf(
+    // Sender email value region
+    RedactionBox(left = 0.42f, top = 0.51f, right = 0.97f, bottom = 0.64f).normalized(),
+    // Reference value region
+    RedactionBox(left = 0.50f, top = 0.76f, right = 0.97f, bottom = 0.88f).normalized(),
+    // Timestamp value region
+    RedactionBox(left = 0.46f, top = 0.88f, right = 0.97f, bottom = 0.98f).normalized(),
+)
+
+internal fun redactionBoxFromTap(
+    tapX: Float,
+    tapY: Float,
+    canvasWidth: Float,
+    canvasHeight: Float,
+    halfWidth: Float = 0.22f,
+    halfHeight: Float = 0.065f,
+): RedactionBox {
+    if (canvasWidth <= 0f || canvasHeight <= 0f) {
+        return RedactionBox(0.28f, 0.44f, 0.72f, 0.56f).normalized()
+    }
+    val nx = (tapX / canvasWidth).coerceIn(0f, 1f)
+    val ny = (tapY / canvasHeight).coerceIn(0f, 1f)
+    return RedactionBox(
+        left = nx - halfWidth,
+        top = ny - halfHeight,
+        right = nx + halfWidth,
+        bottom = ny + halfHeight,
+    ).normalized()
+}
+
+internal fun nextQuickRedactionBox(existing: List<RedactionBox>): RedactionBox {
+    val unusedPreset = QuickAddRedactionPresets.firstOrNull { it !in existing }
+    if (unusedPreset != null) return unusedPreset
+    val step = existing.size % 5
+    val top = (0.18f + step * 0.14f).coerceAtMost(0.84f)
+    return RedactionBox(
+        left = 0.10f + (step % 2) * 0.18f,
+        top = top,
+        right = 0.62f + (step % 2) * 0.18f,
+        bottom = (top + 0.12f).coerceAtMost(0.98f),
+    ).normalized()
+}
+
+internal fun togglePiiPresetBoxes(
+    current: List<RedactionBox>,
+    enablePii: Boolean,
+): List<RedactionBox> {
+    return if (enablePii) {
+        val missing = DefaultPiiRedactionBoxes.filterNot { it in current }
+        missing + current
+    } else {
+        current.filterNot { it in DefaultPiiRedactionBoxes }
     }
 }
 
