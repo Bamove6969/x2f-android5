@@ -9,6 +9,7 @@ import com.x2f.demo.core.crypto.ChatRole
 import com.x2f.demo.core.crypto.ChatState
 import com.x2f.demo.core.network.ChatEnvelopeDto
 import com.x2f.demo.core.state.LiveChatOpen
+import com.x2f.demo.core.state.LiveChatRecordStore
 import com.x2f.demo.core.state.LiveChatSession
 import com.x2f.demo.core.state.LiveChatSessionSource
 import com.x2f.demo.core.state.LiveChatStateStore
@@ -275,5 +276,40 @@ class PrivateLaneCodecTest {
         val c = codec(vault, Sessions(session()))
         assertNull(c.openLine(code, dto("9", modText, "mod", "buyer")))
         assertEquals(LiveChatOpen.Line("Only you can read this.", privateLane = true), c.openLine(code, dto("1", modText, "mod", "buyer")))
+    }
+
+    @Test
+    fun aStateAndRecordSavedBeforeTheLanes_loadAsTheyWere_withNoLaneAndNoPrivateMode() = runTest {
+        // Exactly what the build before the lanes wrote (defaults left out; no lane, privateMode, `to` or pkh).
+        val sig = "ab".repeat(64)
+        val vault = MemVault()
+        vault.map["x2f.chat.state.v2.$channel"] =
+            """{"channel":"$channel","nextSeq":3,"seen":{"buyer":2,"seller":0},"receipts":{"7":{"from":"seller","seq":0,"sig":"$sig"}}}"""
+        val states = LiveChatStateStore(vault)
+        val stored = states.load(channel)
+        assertFalse(stored.resetNow)
+        assertFalse(stored.resyncRequired)
+        assertEquals(ChatState(channel, 3, mapOf(ChatRole.BUYER to 2L, ChatRole.SELLER to 0L)), stored.state)
+        assertEquals(mapOf("7" to LiveChatStateStore.Receipt("seller", 0, sig)), stored.receipts)
+        assertNull(stored.receipts.getValue("7").to)
+        assertEquals(ChatState.new(channel), stored.lane)
+        assertFalse(stored.privateMode)
+        // The codec goes on from it: a lane line opens into a fresh lane guard, and the shared state is kept.
+        val c = ProtocolLiveChatCodec(Sessions(session()), states)
+        assertEquals(LiveChatOpen.Line("Only you can read this.", privateLane = true), c.openLine(code, dto("8", modText, "mod", "buyer")))
+        val after = states.load(channel)
+        assertEquals(stored.state, after.state)
+        assertEquals(setOf("7", "8"), after.receipts.keys)
+        assertEquals("buyer", after.receipts.getValue("8").to)
+
+        val records = LiveChatRecordStore(vault)
+        val tkh = "cd".repeat(32)
+        vault.map["x2f.chat.record.v1." + com.x2f.demo.core.security.normalizeTradeCode(code)!!] = """{"role":"buyer","identityCreatedAtMs":1700000000000,"registered":true,"tkh":"$tkh"}"""
+        val rec = records.load(code)!!
+        assertEquals(LiveChatRecordStore.Record(role = "buyer", identityCreatedAtMs = 1700000000000, registered = true, tkh = tkh), rec)
+        assertNull(rec.pkh)
+        // Pinning a pkh later keeps everything else.
+        records.save(code, rec.copy(pkh = "ef".repeat(32)))
+        assertEquals(rec.copy(pkh = "ef".repeat(32)), records.load(code))
     }
 }
