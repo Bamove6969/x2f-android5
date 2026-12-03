@@ -207,7 +207,17 @@ class LiveTradeViewModelTest {
         }
     }
 
-    private fun loaded(vm: LiveTradeViewModel) = awaitState(vm, "load") { !it.loading && it.trade != null && it.chatId != null }
+    /**
+     * The start-up load has finished issuing requests: the trade, the chat id and the first envelope
+     * page. `chatId` is published before that page is requested (LiveTradeViewModel.loadChat), and
+     * MockEngine serves calls on Dispatchers.IO, so waiting on `chatId` alone can return while the
+     * envelope GET is still on its way and land in a request count taken afterwards. The initial load
+     * makes no request after that page (`more` is false), so counts taken once this returns are stable.
+     */
+    private fun loaded(vm: LiveTradeViewModel) {
+        awaitState(vm, "load") { !it.loading && it.trade != null && it.chatId != null }
+        awaitTrue("first envelope page") { count("/v1/chats/chat1/envelopes") >= 1 }
+    }
 
     // ----- loading and stream -----------------------------------------------------------------
 
@@ -631,7 +641,8 @@ class LiveTradeViewModelTest {
         assertNull(vm.state.value.payoutToConfirmGlance)
         assertNull(vm.state.value.markPaidBlock)
         assertTrue(vm.state.value.canMarkPaid)
-        // Local only, as the web: nothing is sent to the API.
+        // Local only, as the web: nothing is sent to the API (no trade event, no request of any kind).
+        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
         assertEquals(requestsBefore, synchronized(requests) { requests.size })
     }
 
