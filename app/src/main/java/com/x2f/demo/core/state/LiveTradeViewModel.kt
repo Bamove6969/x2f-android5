@@ -643,8 +643,13 @@ class LiveTradeViewModel(
             loadChat()
             _state.value.chatId
         } ?: return@action LiveActionResult.Refused("no-chat")
+        val envelope = try {
+            chatCodec.seal(chat, body)
+        } catch (e: LiveChatUnavailableException) {
+            return@action LiveActionResult.Refused(e.reason)
+        }
         try {
-            api.chat.postEnvelope(chat, chatCodec.seal(chat, body))
+            api.chat.postEnvelope(chat, envelope)
         } catch (e: X2fApiException) {
             fail(e)
             return@action LiveActionResult.Failed(e.error.code)
