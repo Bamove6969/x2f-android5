@@ -76,6 +76,8 @@ class KeystoreVault(context: Context) {
         private const val GCM_TAG_BITS = 128
 
         const val KEY_SERVER_URL = "server_url"
+        /** The server URL a request last went to (X2fActiveBaseUrl); differs from [KEY_SERVER_URL] while editing. */
+        const val KEY_ACTIVE_SERVER_URL = "active_server_url"
         const val KEY_PINNED_PAYOUT = "pinned_payout_subaddress"
     }
 }

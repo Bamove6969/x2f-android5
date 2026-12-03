@@ -3,6 +3,7 @@ package com.x2f.demo.core.state
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.x2f.demo.core.network.X2fActiveBaseUrl
 import com.x2f.demo.core.network.X2fApiClient
 import com.x2f.demo.core.network.X2fApiEndpoints
 import com.x2f.demo.core.network.X2fCookieJar
@@ -55,9 +56,22 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
      */
     val cookies = X2fCookieJar(KeystoreCookiePersistence(vault))
 
+    /**
+     * The server URL last used for a request. Every request reads [X2fAppUiState.serverUrl] through it,
+     * so the old host's cookies are cleared when a request first goes to a new host, not while typing.
+     * Seeded from the vault; before this key existed, the saved server URL was the one in use.
+     */
+    private val activeBaseUrl = X2fActiveBaseUrl(
+        initial = vault.getSecret(KeystoreVault.KEY_ACTIVE_SERVER_URL) ?: vault.getSecret(KeystoreVault.KEY_SERVER_URL),
+        onHostChanged = cookies::onBaseUrlChanged,
+        persist = { vault.putSecret(KeystoreVault.KEY_ACTIVE_SERVER_URL, it) },
+    )
+
+    private fun usedServerUrl(): String = activeBaseUrl.use(_uiState.value.serverUrl)
+
     private val apiClient = X2fApiClient(
-        baseUrlProvider = { _uiState.value.serverUrl },
-        sessionCookieProvider = cookies.cookieHeaderProvider { "${_uiState.value.serverUrl.trim().trimEnd('/')}/v1/offers" },
+        baseUrlProvider = ::usedServerUrl,
+        sessionCookieProvider = cookies.cookieHeaderProvider { "${usedServerUrl().trim().trimEnd('/')}/v1/offers" },
     )
 
     /**
@@ -65,15 +79,14 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
      * sent on writes is derived from [X2fAppUiState.serverUrl], so changing the server URL changes it too.
      */
     val endpoints = X2fApiEndpoints(
-        trader = X2fSite(baseUrlProvider = { _uiState.value.serverUrl }),
+        trader = X2fSite(baseUrlProvider = ::usedServerUrl),
         cookies = cookies,
     )
 
     fun updateServerUrl(url: String) {
-        val previous = _uiState.value.serverUrl
+        // Only the text and the saved setting change here; cookies are cleared by [activeBaseUrl] when a
+        // request actually goes to a different host.
         _uiState.update { it.copy(serverUrl = url) }
-        // A different host must not keep (or be sent) the old server's session and device cookies.
-        cookies.onBaseUrlChanged(previous, url)
         vault.putSecret(KeystoreVault.KEY_SERVER_URL, url.trim())
     }
 
