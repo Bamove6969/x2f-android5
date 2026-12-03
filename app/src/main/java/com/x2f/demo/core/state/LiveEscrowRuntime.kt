@@ -20,6 +20,7 @@ import com.x2f.demo.core.escrow.EscrowSettlePolicy
 import com.x2f.demo.core.escrow.EscrowTransport
 import com.x2f.demo.core.escrow.EscrowWalletEngine
 import com.x2f.demo.core.escrow.Funds
+import com.x2f.demo.core.escrow.LocalEscrowException
 import com.x2f.demo.core.escrow.LocalEscrowStore
 import com.x2f.demo.core.escrow.Outcome
 import com.x2f.demo.core.escrow.PaidPayload
@@ -53,7 +54,9 @@ import com.x2f.demo.core.security.SignedRecovery
 import com.x2f.demo.core.security.normalizeTradeCode
 import com.x2f.demo.core.security.verifyRulingStatement
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -147,7 +150,7 @@ enum class EscrowRunPhase { IDLE, REGISTERING, VERIFYING, SETTING_UP, READY, SIG
  */
 data class EscrowRunStatus(
     val phase: EscrowRunPhase = EscrowRunPhase.IDLE,
-    /** `participants-mismatch`, `deal-mismatch`, `escrow-failed`, or null. */
+    /** `participants-mismatch`, `deal-mismatch`, `bad-record` (never retried), `escrow-failed`, or null. */
     val error: String? = null,
     val retryable: Boolean = false,
     /** Web EscrowRefusal, or null. */
@@ -220,6 +223,10 @@ class EscrowRuntimeDeps(
     val partyResendMs: Long = 3_000,
     val now: () -> Long = System::currentTimeMillis,
     val newSeed: () -> ByteArray = { ChatSodium.randomBytes(32) },
+    /** Where runs work (verification, the party's steps, signals): never the main thread. */
+    val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** Where the vault is read and written. */
+    val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     override fun toString(): String = "EscrowRuntimeDeps"
 }
@@ -230,40 +237,63 @@ class EscrowRuntimeDeps(
  */
 class LiveEscrowRuntime(private val deps: EscrowRuntimeDeps, private val scope: CoroutineScope) : EscrowRunSource {
     private val lock = Mutex()
-    private val runs = HashMap<String, TradeEscrowRun>()
+
+    /**
+     * The latest run of each code, running or halting. A halting run stays here until a new one replaces it, so
+     * [open] waits for its stop to finish first: never two parties on the same trade keys and party state.
+     */
+    private val runs = java.util.concurrent.ConcurrentHashMap<String, TradeEscrowRun>()
 
     /** The running run of [code], starting it (resumed from its stores) when none runs. Null when this device confirmed no such trade. */
     override suspend fun open(code: String): TradeEscrowRun? = open(code, null)
 
+    /**
+     * The running run of [code], or a new one once the previous run's halt has fully finished (its party stopped
+     * and its wallet closed). Never returns a run that is halting.
+     */
     suspend fun open(code: String, confirmed: ConfirmedTradeRecord?): TradeEscrowRun? = lock.withLock {
         val c = normalizeTradeCode(code) ?: return null
-        runs[c]?.let { if (!it.halted) return it }
+        runs[c]?.let { prev ->
+            if (!prev.halted) return prev
+            prev.awaitStopped()
+        }
         val rec = confirmed ?: try {
-            deps.localStore.readConfirmed(c)
+            withContext(deps.ioDispatcher) { deps.localStore.readConfirmed(c) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null
         } ?: return null
         if (rec.code != c) return null
-        TradeEscrowRun(c, rec, deps, CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))).also {
+        val parent = scope.coroutineContext[Job]
+        TradeEscrowRun(
+            c, rec, deps,
+            CoroutineScope(scope.coroutineContext + SupervisorJob(parent) + deps.dispatcher),
+            CoroutineScope(scope.coroutineContext + SupervisorJob(parent) + deps.dispatcher),
+        ).also {
             runs[c] = it
             it.start()
         }
     }
 
-    /** Stops the run of [code] (party.stop(), signals stop), at once and in the runtime's scope. */
+    /**
+     * Stops the run of [code] (party.stop(), signals stop). It is halting from this call on (a later [open]
+     * waits for the stop to finish and then starts a new run); the stop itself runs in the runtime's scope.
+     */
     override fun close(code: String) {
         val c = normalizeTradeCode(code) ?: return
-        scope.launch(NonCancellable) {
-            val run = lock.withLock { runs.remove(c) } ?: return@launch
-            run.halt()
-        }
+        runs[c]?.beginHalt()
     }
 
+    /** Begins halting every run (the graph's close); see [closeAll] to wait for them. */
+    fun shutdown() {
+        runs.values.forEach { it.beginHalt() }
+    }
+
+    /** Halts every run and waits until each one stopped. */
     suspend fun closeAll() {
-        val all = lock.withLock { runs.values.toList().also { runs.clear() } }
-        withContext(NonCancellable) { all.forEach { it.halt() } }
+        val all = runs.values.toList()
+        withContext(NonCancellable) { all.map { it.beginHalt() }.forEach { it.join() } }
     }
 
     /**
@@ -286,6 +316,8 @@ class TradeEscrowRun internal constructor(
     private val confirmed: ConfirmedTradeRecord,
     private val deps: EscrowRuntimeDeps,
     private val scope: CoroutineScope,
+    /** Where the halt runs: outlives [scope] (which the halt cancels). */
+    private val haltScope: CoroutineScope,
 ) : EscrowRunHandle {
     private val role: ChatRole = ChatRole.of(confirmed.role) ?: throw IllegalArgumentException("not a trader")
     private val runStore = EscrowRunStore(deps.vault)
@@ -333,21 +365,42 @@ class TradeEscrowRun internal constructor(
                 run()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: LocalEscrowException) {
+                // A stored record that cannot be read back is never retried into a fresh run (fail closed).
+                if (!halted) fail(if (e.code == LocalEscrowException.BAD_RECORD) "bad-record" else "escrow-failed", retryable = e.code != LocalEscrowException.BAD_RECORD)
             } catch (_: Exception) {
                 if (!halted) fail("escrow-failed", retryable = true)
             }
         }
     }
 
-    /** Stops the run for good: no step starts after this; the party stops (its wallet closes), the signals stop. */
-    suspend fun halt() {
-        if (halted) return
-        halted = true
-        withContext(NonCancellable) {
-            signals?.stop()
-            channel?.stop()
+    @Volatile private var haltJob: Job? = null
+    private val haltSync = Any()
+
+    /**
+     * Stops the run for good: [halted] at once (no step starts after this), then the party stops (its wallet
+     * closes) and the signals stop in [haltScope]. Idempotent: the same job every time.
+     */
+    fun beginHalt(): Job = synchronized(haltSync) {
+        haltJob ?: run {
+            halted = true
+            haltScope.launch(NonCancellable) {
+                try {
+                    signals?.stop()
+                    channel?.stop()
+                } finally {
+                    scope.cancel()
+                }
+            }.also { haltJob = it }
         }
-        scope.cancel()
+    }
+
+    /** [beginHalt] and wait until the stop finished. */
+    suspend fun halt() = beginHalt().join()
+
+    /** Waits for a halt already begun to finish (nothing when none began). */
+    internal suspend fun awaitStopped() {
+        synchronized(haltSync) { haltJob }?.join()
     }
 
     private fun set(phase: EscrowRunPhase) {
@@ -355,15 +408,16 @@ class TradeEscrowRun internal constructor(
     }
 
     private fun fail(code: String, retryable: Boolean = false) {
-        _status.update { it.copy(phase = EscrowRunPhase.ERROR, error = code, retryable = retryable) }
-        scope.launch { halt() }
+        // A failed run prompts for nothing (its prompt could be stale, and no payout goes ahead through it).
+        _status.update { it.copy(phase = EscrowRunPhase.ERROR, error = code, retryable = retryable, payoutToConfirm = null) }
+        beginHalt()
     }
 
     private fun mutate(change: (EscrowRunRecord) -> EscrowRunRecord): EscrowRunRecord = synchronized(recLock) { change(rec).also { rec = it } }
 
     private fun current(): EscrowRunRecord = synchronized(recLock) { rec }
 
-    private suspend fun persist() = saveLock.withLock { runStore.save(current()) }
+    private suspend fun persist() = saveLock.withLock { withContext(deps.ioDispatcher) { runStore.save(current()) } }
 
     // ── the run (web run()) ──────────────────────────────────────────
 
@@ -761,11 +815,14 @@ class TradeEscrowRun internal constructor(
         val winner = check.statement.winner
         val recorded = current().rulingWinner
         if (recorded != null && recorded != winner) return
-        ruling = VerifiedRulingRef(got, winner, check.statement.payouts.map { it.address })
-        if (recorded == null) {
-            mutate { it.copy(rulingWinner = winner) }
+        val paysTo = check.statement.payouts.map { it.address }
+        val sparesBuyer = role == ChatRole.BUYER && winner == "seller" && check.statement.round in 1..2 && confirmed.ownAddress !in paysTo
+        // Recorded before it is used: the winner, and (buyer) that the seller's ruling pays it nothing.
+        if (recorded == null || (sparesBuyer && !current().sellerRulingPaysBuyerNothing)) {
+            mutate { it.copy(rulingWinner = winner, sellerRulingPaysBuyerNothing = it.sellerRulingPaysBuyerNothing || sparesBuyer) }
             persist()
         }
+        ruling = VerifiedRulingRef(got, winner, paysTo)
     }
 
     private fun committedTo(builder: String): Boolean = channel?.party?.committedBuilder()?.wire == builder
@@ -955,7 +1012,9 @@ class TradeEscrowRun internal constructor(
         return !(v.state == "settling" && v.settling != null && v.settling != "release")
     }
 
+    /** In memory (this process verified it) or as recorded when it was first verified (a restart, a 204 since). */
     private fun sellerRuling(): Boolean {
+        if (current().sellerRulingPaysBuyerNothing) return true
         val g = ruling ?: return false
         return g.winner == "seller" && confirmed.ownAddress !in g.paysTo
     }
@@ -987,11 +1046,11 @@ class TradeEscrowRun internal constructor(
                 confirmedAtomic = f?.incoming?.fold(BigInteger.ZERO) { s, x -> if (x.confirmations >= 1) s + x.amountAtomic else s },
                 amountAtomic = amount,
                 fiatCents = amount?.let { a -> fiatCentsOf(a, centsPerXmr) },
-                payoutToConfirm = if (payoutUnconfirmed()) confirmed.ownAddress else null,
+                payoutToConfirm = if (it.phase != EscrowRunPhase.ERROR && !halted && payoutUnconfirmed()) confirmed.ownAddress else null,
                 paidRecorded = role == ChatRole.BUYER && r.acceptedAtomic != null && r.paidSeen,
                 intentKind = i?.takeIf { x -> !x.auto }?.kind,
                 handedOff = handed,
-                rulingWinner = ruling?.winner,
+                rulingWinner = ruling?.winner ?: r.rulingWinner,
             )
         }
         if (i?.done == true && derived != null) set(EscrowRunPhase.DONE)
@@ -1000,7 +1059,9 @@ class TradeEscrowRun internal constructor(
 
     // ── taps (web act()) ─────────────────────────────────────────────
 
-    override suspend fun act(action: EscrowRunAction) {
+    override suspend fun act(action: EscrowRunAction) = withContext(deps.dispatcher) { actHere(action) }
+
+    private suspend fun actHere(action: EscrowRunAction) {
         if (halted || _status.value.phase == EscrowRunPhase.ERROR) throw EscrowRunRefused("escrow-not-running")
         when (action) {
             is EscrowRunAction.ConfirmPayout -> {

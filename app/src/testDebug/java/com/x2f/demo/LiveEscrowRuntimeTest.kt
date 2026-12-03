@@ -35,6 +35,9 @@ import com.x2f.demo.core.security.canonicalJson
 import com.x2f.demo.core.security.escrowPlan
 import com.x2f.demo.core.security.payoutsFor
 import com.x2f.demo.core.state.EscrowRunAction
+import com.x2f.demo.core.state.EscrowRunRecord
+import com.x2f.demo.core.state.EscrowRunStore
+import com.x2f.demo.core.state.IntentRecord
 import com.x2f.demo.core.state.EscrowRunPhase
 import com.x2f.demo.core.state.EscrowRunRefused
 import com.x2f.demo.core.state.EscrowRuntimeDeps
@@ -69,6 +72,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -230,7 +235,7 @@ class LiveEscrowRuntimeTest {
     }
 
     /** One phone: its vault and pins survive restarts (a new runtime over the same stores is a new process). */
-    private inner class Device(val role: ChatRole) {
+    private inner class Device(val role: ChatRole, val dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default) {
         val vault = Vault()
         val pinVault = PayoutPinStoreTest.FakePinVault()
         val pins = PayoutPinStore(pinVault, Dispatchers.Unconfined) { now }
@@ -258,9 +263,13 @@ class LiveEscrowRuntimeTest {
                 partyResendMs = 40,
                 now = { clock },
                 newSeed = { sha("runtime-test/identity/${role.wire}/${System.nanoTime()}") },
+                dispatcher = dispatcher,
+                ioDispatcher = if (dispatcher == Dispatchers.Default) Dispatchers.IO else dispatcher,
             ),
-            scope,
+            CoroutineScope(SupervisorJob(scope.coroutineContext[kotlinx.coroutines.Job]) + dispatcher),
         )
+
+        fun record(): EscrowRunRecord? = EscrowRunStore(vault).load(code, role.wire)
 
         /** As the trade start does: the confirmed trade is stored first, then the run starts. */
         suspend fun run(): TradeEscrowRun {
@@ -276,10 +285,23 @@ class LiveEscrowRuntimeTest {
         }
     }
 
+    /** Counts closes, and how many of this device's wallets are open at once (two would be two parties on one key set). */
     private class CloseCounting(val inner: StagingEscrowWalletEngine) : EscrowWalletEngine by inner {
         val closes = java.util.concurrent.atomic.AtomicInteger()
-        private fun wrap(s: MultisigSession): MultisigSession = object : MultisigSession by s {
-            override suspend fun close() { closes.incrementAndGet(); s.close() }
+        val live = java.util.concurrent.atomic.AtomicInteger()
+        val maxLive = java.util.concurrent.atomic.AtomicInteger()
+        @Volatile var closeDelayMs = 0L
+        private fun wrap(s: MultisigSession): MultisigSession {
+            maxLive.accumulateAndGet(live.incrementAndGet(), ::maxOf)
+            val closed = java.util.concurrent.atomic.AtomicBoolean()
+            return object : MultisigSession by s {
+                override suspend fun close() {
+                    if (closeDelayMs > 0) delay(closeDelayMs)
+                    closes.incrementAndGet()
+                    if (closed.compareAndSet(false, true)) live.decrementAndGet()
+                    s.close()
+                }
+            }
         }
         override suspend fun createMultisigSession(): MultisigSession = wrap(inner.createMultisigSession())
         override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = wrap(inner.resumeMultisigSession(saved))
@@ -530,6 +552,140 @@ class LiveEscrowRuntimeTest {
         until("wallet closed") { buyer.engine.closes.get() > before }
         val socket = relay.sockets[ChatProtocolV2.channelFor(code, "escrow")]!![ChatRole.BUYER]!!
         assertTrue(socket.closed)
+    }
+
+    /** Every payout prompt [run] emits from now on (the room would show each one). */
+    private fun prompts(run: TradeEscrowRun): MutableList<String> {
+        val seen = Collections.synchronizedList(mutableListOf<String>())
+        scope.launch { run.status.collect { st -> st.payoutToConfirm?.let { seen += it } } }
+        return seen
+    }
+
+    private fun disputePayouts(kind: SettlementKind) = payoutsFor(
+        PayoutFacts(kind, take, "seller", funds, buyerPayout, sellerRefund, fees.feeWallet, fees.payrollWallet),
+    ).map { Payout(it.address, BigInteger.valueOf(it.amountAtomic), it.bearsNetworkFee) }
+
+    @Test
+    fun aSellerRulingVerifiedOnceKeepsTheBuyerUnpromptedAfterARestartAndItsWinnerIsKept() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b0, _, _) = setUp(buyer, seller)
+        fund()
+        state = "disputed"
+        val escrow = b0.status.value.escrowAddress!!
+        ruling = signedRuling(escrow, "seller", disputePayouts(SettlementKind.DISPUTE_SELLER), modKey)
+        until("buyer saw the ruling") { b0.status.value.rulingWinner == "seller" }
+        assertNull(b0.status.value.payoutToConfirm)
+        assertTrue(buyer.record()!!.sellerRulingPaysBuyerNothing)
+        // The process restarts and the service serves no statement now (204): still no prompt, ever.
+        ruling = null
+        val b = buyer.restart()
+        val seen = prompts(b)
+        until("ready after restart") { b.status.value.escrowAddress != null }
+        clock += 1_000
+        delay(600)
+        assertEquals(emptyList<String>(), seen.toList())
+        // A statement with another winner (even signed by the moderator) is never taken: the first winner is kept.
+        ruling = signedRuling(escrow, "buyer", disputePayouts(SettlementKind.DISPUTE_BUYER), modKey)
+        clock += 1_000
+        delay(600)
+        assertEquals("seller", b.status.value.rulingWinner)
+        assertEquals("seller", buyer.record()!!.rulingWinner)
+        assertEquals(emptyList<String>(), seen.toList())
+    }
+
+    @Test
+    fun aResumedStoredOutcomeIsSettledOnlyIfThePolicyStillAllowsIt() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        state = "secured"
+        releasable = true
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        b.act(EscrowRunAction.Paid(maxFiat))
+        state = "paid"
+        paidAt = iso
+        until("seller fixed the buyer's signed amount") { s.status.value.amountAtomic == BigInteger.valueOf(take) }
+        // The buyer's process stops before the funds unlock, and its pin is lost meanwhile.
+        buyer.runtime.closeAll()
+        synchronized(buyer.pinVault) { buyer.pinVault.entries.clear() }
+        ledger.fund(BigInteger.valueOf(funds))
+        ledger.mine(12)
+        mining()
+        s.act(EscrowRunAction.Release)
+        settling = "release"
+        state = "settling"
+        until("seller's release outcome") { seller.record()?.intent?.outcome != null }
+        // The buyer's stored intent holds that very outcome (as if it had stored it before the stop).
+        val o = seller.record()!!.intent!!.outcome!!
+        EscrowRunStore(buyer.vault).save(buyer.record()!!.copy(intent = IntentRecord("release", o, done = false, auto = true)))
+        val b2 = buyer.restart()
+        until("buyer ready again") { b2.status.value.escrowAddress != null }
+        delay(1_500)
+        assertTrue(ledger.txs.isEmpty())
+        assertEquals(buyerPayout, b2.status.value.payoutToConfirm)
+    }
+
+    @Test
+    fun aReleaseIsNeverBuiltForAnotherAmountThanTheOneItWasFirstBoundTo() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s0, _) = setUp(buyer, seller)
+        fund()
+        mining()
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        b.act(EscrowRunAction.Paid(maxFiat))
+        state = "paid"
+        paidAt = iso
+        until("seller fixed the buyer's signed amount") { s0.status.value.amountAtomic == BigInteger.valueOf(take) }
+        // The seller's record says a release for another amount was handed over before.
+        seller.runtime.closeAll()
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(releaseBoundAtomic = (take + 1).toString()))
+        val s = seller.restart()
+        until("seller ready again") { s.status.value.escrowAddress != null }
+        s.act(EscrowRunAction.Release)
+        settling = "release"
+        state = "settling"
+        delay(1_500)
+        assertTrue(ledger.txs.isEmpty())
+        assertEquals("amount-changed", s.status.value.refusal)
+    }
+
+    private fun closeThenOpenNeverRunsTwoParties(dispatcher: kotlinx.coroutines.CoroutineDispatcher) = runBlocking {
+        val buyer = Device(ChatRole.BUYER, dispatcher)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        assertEquals(1, buyer.engine.maxLive.get())
+        // The old party's stop takes a while (its wallet closes slowly); the room reopens at once.
+        buyer.engine.closeDelayMs = 300
+        val closesBefore = buyer.engine.closes.get()
+        buyer.runtime.close(code)
+        assertTrue(b.halted)
+        val b2 = buyer.runtime.open(code)!!
+        assertNotSame(b, b2)
+        assertFalse(b2.halted)
+        // open() returned only after the old wallet closed: one party (one wallet) on these keys at any time.
+        assertTrue(buyer.engine.closes.get() > closesBefore)
+        until("ready after reopen") { b2.status.value.escrowAddress != null }
+        assertEquals(s.status.value.escrowAddress, b2.status.value.escrowAddress)
+        assertEquals(1, buyer.engine.maxLive.get())
+    }
+
+    @Test
+    fun closeThenOpenWaitsForTheOldPartyToStopOnAWorkerDispatcher() = closeThenOpenNeverRunsTwoParties(Dispatchers.Default)
+
+    @Test
+    fun closeThenOpenWaitsForTheOldPartyToStopOnAnImmediateDispatcher() = closeThenOpenNeverRunsTwoParties(Dispatchers.Unconfined)
+
+    @Test
+    fun aRecordThatCannotBeReadBackStopsTheRunForGoodNeverAsARetry() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        buyer.vault.values[EscrowRunStore.KEY_PREFIX + code] = "{not json"
+        val b = buyer.run()
+        until("failed") { b.status.value.phase == EscrowRunPhase.ERROR }
+        assertEquals("bad-record", b.status.value.error)
+        assertFalse(b.status.value.retryable)
+        assertTrue(registered.isEmpty()) // never a fresh identity over the lost one
     }
 
     private fun signedRuling(escrow: String, winner: String, to: List<Payout>, key: ChatIdentity): JsonObject {

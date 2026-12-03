@@ -227,6 +227,7 @@ class LiveTradeGraph(
         if (closed) return
         closed = true
         releaseRoom()
+        escrowRuns?.shutdown() // every run halts (party stopped, wallet closed); none starts for this graph again
         onClose()
     }
 

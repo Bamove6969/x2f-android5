@@ -867,10 +867,10 @@ class LiveTradeViewModelTest {
         }
     }
 
-    private class FakeRuns(val run: FakeRun?) : EscrowRunSource {
+    private class FakeRuns(val run: FakeRun?, val gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null) : EscrowRunSource {
         val opened = java.util.Collections.synchronizedList(mutableListOf<String>())
         val closed = java.util.Collections.synchronizedList(mutableListOf<String>())
-        override suspend fun open(code: String): EscrowRunHandle? { opened += code; return run }
+        override suspend fun open(code: String): EscrowRunHandle? { opened += code; gate?.await(); return run }
         override fun close(code: String) { closed += code }
     }
 
@@ -899,12 +899,66 @@ class LiveTradeViewModelTest {
     }
 
     @Test
-    fun aRoomWithoutARunKeepsItsEarlierPathAndStillClosesTheSource() {
+    fun inLiveModeNothingActsOnTheEscrowUntilTheRunIsOpen() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val run = FakeRun(EscrowRunStatus(phase = EscrowRunPhase.READY, role = "buyer", escrowAddress = ESCROW, payoutToConfirm = BUYER_PAYOUT))
+        val runs = FakeRuns(run, gate)
+        // The room's earlier source would allow "I've paid" (pinned, secured): it must not be used meanwhile.
+        val vm = vmWithRuns(runs)
+        loaded(vm)
+        awaitTrue("asked for a run") { runs.opened.isNotEmpty() }
+        assertEquals(LiveActionResult.Refused("escrow-not-ready"), runBlocking { vm.markPaid() })
+        assertEquals(LiveActionResult.Refused("no-payout-prompt"), runBlocking { vm.confirmPayout("any") })
+        assertFalse(vm.state.value.promptPayoutConfirmation)
+        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
+        assertTrue(run.acts.isEmpty())
+        gate.complete(Unit)
+        awaitState(vm, "the run's prompt") { it.payoutPromptToken != null }
+    }
+
+    @Test
+    fun aSellerRulingThisRoomVerifiedHidesTheRunsPayoutPrompt() {
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        rulingJson = signedStatement(winner = "seller", payouts = sellerRulingSet())
+        // A run that (wrongly, e.g. restarted with no statement served) still asks for the buyer's payout.
+        val run = FakeRun(EscrowRunStatus(phase = EscrowRunPhase.READY, role = "buyer", escrowAddress = ESCROW, payoutToConfirm = BUYER_PAYOUT))
+        val vm = LiveTradeViewModel(
+            CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = false), sellerRulingSet()), FakeCodec(), MOD_PUBLIC_HEX,
+            FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, escrowRuns = FakeRuns(run),
+        )
+        loaded(vm)
+        awaitState(vm, "the run's status") { it.escrowRun != null }
+        awaitState(vm, "ruling verified") { it.ruling is RulingCheck.Verified }
+        vm.refresh()
+        awaitTrue("refreshed") { count("/v1/trades/$CODE") >= 2 }
+        Thread.sleep(200)
+        assertFalse(vm.state.value.promptPayoutConfirmation)
+        assertNull(vm.state.value.payoutPromptToken)
+        assertEquals(LiveActionResult.Refused("no-payout-prompt"), tapConfirm(vm))
+        assertTrue(run.acts.isEmpty())
+    }
+
+    @Test
+    fun aFailedRunPromptsForNothing() {
+        val run = FakeRun(EscrowRunStatus(phase = EscrowRunPhase.READY, role = "buyer", escrowAddress = ESCROW, payoutToConfirm = BUYER_PAYOUT))
+        val vm = vmWithRuns(FakeRuns(run))
+        loaded(vm)
+        awaitState(vm, "the run's prompt") { it.payoutPromptToken != null }
+        run.status.value = run.status.value.copy(phase = EscrowRunPhase.ERROR, error = "escrow-failed")
+        awaitState(vm, "no prompt") { !it.promptPayoutConfirmation && it.payoutPromptToken == null }
+    }
+
+    @Test
+    fun inLiveModeARoomWithoutARunNeverTakesTheWalletDirectPathAndStillClosesTheSource() {
         val runs = FakeRuns(null)
         val vm = vmWithRuns(runs)
         loaded(vm)
         awaitTrue("asked for a run") { runs.opened.isNotEmpty() }
         assertNull(vm.state.value.escrowRun)
+        assertEquals(LiveActionResult.Refused("escrow-not-ready"), runBlocking { vm.markPaid() })
+        assertEquals("escrow-not-ready", vm.state.value.markPaidBlock)
+        assertEquals(ReleaseGate.Blocked("escrow-not-ready"), vm.state.value.releaseGate)
+        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
         vm.closeEscrow()
         assertEquals(listOf(CODE), runs.closed.toList())
     }

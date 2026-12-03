@@ -82,6 +82,11 @@ data class EscrowRunRecord(
     val paidRefused: Boolean = false,
     val releaseBoundAtomic: String? = null,
     val rulingWinner: String? = null,
+    /**
+     * The first verified ruling (round 1 or 2) went to the seller and pays this buyer's address nothing: the buyer
+     * is never prompted for its payout again, also after a restart with no statement served (web sellerRuling).
+     */
+    val sellerRulingPaysBuyerNothing: Boolean = false,
     val intent: IntentRecord? = null,
 ) {
     override fun toString(): String = "EscrowRunRecord(code=$code, role=$role, registered=$registered, attested=${attestation != null}, intent=${intent?.kind})"
@@ -124,7 +129,8 @@ class EscrowRunStore(private val vault: SignalsVault) {
     private fun wellFormed(r: EscrowRunRecord): Boolean {
         fun figure(s: String?) = s == null || (s.toBigIntegerOrNull()?.signum() ?: -1) > 0
         return (r.role == "buyer" || r.role == "seller") && figure(r.sizeAtomic) && figure(r.acceptedAtomic) && figure(r.releaseBoundAtomic) &&
-            r.identitySeed.isNotEmpty() && (r.rulingWinner == null || r.rulingWinner == "buyer" || r.rulingWinner == "seller")
+            r.identitySeed.isNotEmpty() && (r.rulingWinner == null || r.rulingWinner == "buyer" || r.rulingWinner == "seller") &&
+            (!r.sellerRulingPaysBuyerNothing || (r.role == "buyer" && r.rulingWinner == "seller"))
     }
 
     override fun toString(): String = "EscrowRunStore"

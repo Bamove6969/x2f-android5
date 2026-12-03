@@ -488,6 +488,13 @@ class LiveTradeViewModel(
 
     @Volatile private var escrowClosed = false
 
+    /**
+     * With [escrowRuns] (live mode), the run is the only way this room acts on the escrow: until [EscrowRunSource.open]
+     * answered, and when it found no run here, "I've paid", Release and the payout confirmation are refused and the
+     * room's earlier (wallet-direct) path never runs.
+     */
+    private val runMode = escrowRuns != null
+
     init {
         escrowRuns?.let { source ->
             this.scope.launch {
@@ -497,7 +504,7 @@ class LiveTradeViewModel(
                     throw e
                 } catch (_: Exception) {
                     null
-                } ?: return@launch
+                } ?: return@launch refreshEscrowView()
                 if (escrowClosed) return@launch source.close(code)
                 run = h
                 h.status.collect { st -> onRunStatus(st) }
@@ -799,8 +806,13 @@ class LiveTradeViewModel(
             is Plan.NeedsConfirmation -> ReleaseGate.Ready(plan.outcome, needsConfirmation = true)
         }
         val held = run
-        val prompt = if (held != null) held.status.value.payoutToConfirm != null else payoutUnconfirmed(trade, facts)
-        val next = if (held != null) held.status.value.payoutToConfirm else if (prompt) facts?.ownPayoutAddress else null
+        // With a run: its prompt, AND this room's own check (a ruling it verified that goes to the seller and pays
+        // the buyer nothing never prompts, whatever the run says); never while the run failed.
+        val runPrompt = held?.status?.value?.takeIf { it.phase != EscrowRunPhase.ERROR }?.payoutToConfirm?.takeIf {
+            shouldPromptPayoutConfirmation(ownRole = trade.role, ownPayoutAddress = it, payoutPinned = false, ruling = verified?.ruling)
+        }
+        val prompt = if (runMode) runPrompt != null else payoutUnconfirmed(trade, facts)
+        val next = if (runMode) runPrompt else if (prompt) facts?.ownPayoutAddress else null
         if (next != promptedPayout || (next != null && promptToken == null)) {
             promptToken = next?.let { UUID.randomUUID().toString() }
         }
@@ -811,9 +823,17 @@ class LiveTradeViewModel(
                 promptPayoutConfirmation = prompt,
                 payoutToConfirmGlance = promptedPayout?.let(PayoutPinStore::glance),
                 payoutPromptToken = promptToken,
-                deviceFiatCents = if (held != null) held.status.value.fiatCents?.toString() else facts?.deviceFiatCents,
-                markPaidBlock = if (held != null) runMarkPaidBlock(trade, held.status.value) else markPaidBlock(trade, facts),
-                releaseGate = if (held != null) runReleaseGate(trade, held.status.value) else gate,
+                deviceFiatCents = if (runMode) held?.status?.value?.fiatCents?.toString() else facts?.deviceFiatCents,
+                markPaidBlock = when {
+                    held != null -> runMarkPaidBlock(trade, held.status.value)
+                    runMode -> "escrow-not-ready"
+                    else -> markPaidBlock(trade, facts)
+                },
+                releaseGate = when {
+                    held != null -> runReleaseGate(trade, held.status.value)
+                    runMode -> ReleaseGate.Blocked("escrow-not-ready")
+                    else -> gate
+                },
             )
         }
     }
@@ -937,6 +957,7 @@ class LiveTradeViewModel(
     suspend fun markPaid(): LiveActionResult = action(LiveTradeAction.MARK_PAID) {
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
         run?.let { return@action runMarkPaid(it, trade) }
+        if (runMode) return@action LiveActionResult.Refused("escrow-not-ready")
         val facts = localFacts(trade.role)
         markPaidBlock(trade, facts)?.let { return@action LiveActionResult.Refused(it) }
         if (trade.state != "secured") return@action LiveActionResult.Refused("wrong-state")
@@ -1030,6 +1051,7 @@ class LiveTradeViewModel(
     suspend fun release(confirmFinish: Boolean = false): LiveActionResult = action(LiveTradeAction.RELEASE) {
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
         run?.let { return@action runRelease(it, trade) }
+        if (runMode) return@action blocked("escrow-not-ready")
         val facts = localFacts(trade.role)
         val go = when (val plan = plan(trade, facts, confirmFinish)) {
             is Plan.No -> return@action blocked(plan.reason)
@@ -1086,6 +1108,7 @@ class LiveTradeViewModel(
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
         if (trade.role != ROLE_BUYER) return@action LiveActionResult.Refused("not-buyer")
         run?.let { return@action runConfirmPayout(it, promptToken) }
+        if (runMode) return@action LiveActionResult.Refused("no-payout-prompt")
         val facts = localFacts(trade.role) ?: return@action LiveActionResult.Refused("no-local-escrow")
         val address = facts.ownPayoutAddress
         if (address.isEmpty()) return@action LiveActionResult.Refused("no-payout-address")
