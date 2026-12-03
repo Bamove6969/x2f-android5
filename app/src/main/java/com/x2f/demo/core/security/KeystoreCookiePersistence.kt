@@ -9,7 +9,12 @@ import com.x2f.demo.core.network.X2fCookiePersistence
  * device cookies must never leave the device, and the Keystore key would not travel with them anyway.
  */
 class KeystoreCookiePersistence(private val vault: KeystoreVault) : X2fCookiePersistence {
-    override fun read(key: String): String? = vault.getSecret(key)
+    /**
+     * Throws when an entry exists but could not be decrypted for a possibly transient reason, so the jar
+     * keeps it instead of overwriting it ([KeystoreVault.getSecretOrThrow]); null when it is missing or
+     * permanently undecryptable.
+     */
+    override fun read(key: String): String? = vault.getSecretOrThrow(key)
 
     override fun write(key: String, value: String?) {
         if (value == null) vault.remove(key) else vault.putSecret(key, value)

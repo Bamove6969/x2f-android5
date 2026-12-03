@@ -2,6 +2,8 @@ package com.x2f.demo.core.network
 
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.HttpClientConfig
+import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -48,6 +50,8 @@ class X2fApiClient(
      * ([X2fCookieJar.cookieHeaderFor]). The URL and the header come from one base-URL read per request.
      */
     private val sessionCookieProvider: (requestUrl: String) -> String?,
+    /** For tests (Ktor MockEngine); null uses OkHttp. */
+    engine: HttpClientEngine? = null,
 ) {
     private val jsonConfig = Json {
         ignoreUnknownKeys = true
@@ -55,7 +59,7 @@ class X2fApiClient(
         coerceInputValues = true
     }
 
-    private val client = HttpClient(OkHttp) {
+    private val configure: HttpClientConfig<*>.() -> Unit = {
         install(ContentNegotiation) {
             json(jsonConfig)
         }
@@ -65,6 +69,8 @@ class X2fApiClient(
             socketTimeoutMillis = 8_000
         }
     }
+
+    private val client = if (engine != null) HttpClient(engine, configure) else HttpClient(OkHttp, configure)
 
     private fun normalizedBase(): String = baseUrlProvider().trim().trimEnd('/')
 

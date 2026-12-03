@@ -339,10 +339,11 @@ class X2fCookieJarTest {
         // The device cookie on disk survives the write that followed the failed read.
         assertEquals(stored, disk.backing.read(X2fCookieJar.keyOf("x2f.example")))
 
-        // The failed read was not cached: once reads work, the disk copy is merged in.
+        // The failed read was not cached: once reads work, the disk copy is merged in and the merged
+        // list (device cookie kept, session set meanwhile added) is saved.
         disk.failReads = false
         assertEquals(setOf("__Host-x2f_dev", "__Host-x2f_session"), jar2.cookieNames(trader).toSet())
-        assertEquals(stored, disk.backing.read(X2fCookieJar.keyOf("x2f.example")))
+        assertEquals(setOf("__Host-x2f_dev", "__Host-x2f_session"), X2fCookieJar(disk) { now }.cookieNames(trader).toSet())
     }
 
     @Test
@@ -362,6 +363,52 @@ class X2fCookieJarTest {
         failing.onBaseUrlChanged("https://x2f.example", "https://new.example")
         X2fCookieJar(disk) { now } // legacy cleanup failing does not throw either
         assertNull(failing.cookieHeader(trader))
+    }
+
+    @Test
+    fun rotationAndLogoutAfterARecoveredReadArePersisted() = runBlocking {
+        val disk = FailingPersistence()
+        X2fCookieJar(disk) { now }.addCookie(trader, Cookie("__Host-x2f_session", "v1", maxAge = 60, path = "/", secure = true))
+
+        val app = X2fCookieJar(disk) { now }
+        disk.failReads = true
+        assertNull(app.cookieHeader(trader))
+        disk.failReads = false
+        assertEquals("__Host-x2f_session=v1", app.cookieHeader(trader)) // read recovered
+        app.addCookie(trader, Cookie("__Host-x2f_session", "v2", maxAge = 60, path = "/", secure = true))
+        assertEquals("__Host-x2f_session=v2", X2fCookieJar(disk) { now }.cookieHeader(trader))
+        app.addCookie(trader, Cookie("__Host-x2f_session", "", path = "/", secure = true)) // logout
+        assertNull(X2fCookieJar(disk) { now }.cookieHeader(trader))
+    }
+
+    @Test
+    fun rotationAndLogoutDuringAReadFailureWinOverTheDiskCopy() = runBlocking {
+        val disk = FailingPersistence()
+        val seed = X2fCookieJar(disk) { now }
+        seed.addCookie(trader, Cookie("__Host-x2f_session", "v1", maxAge = 60, path = "/", secure = true))
+        seed.addCookie(trader, Cookie("__Host-x2f_dev", "dev", maxAge = 60, path = "/", secure = true))
+
+        val app = X2fCookieJar(disk) { now }
+        disk.failReads = true
+        app.addCookie(trader, Cookie("__Host-x2f_session", "v2", maxAge = 60, path = "/", secure = true))
+        app.remove(trader, "__Host-x2f_session") // logout while the vault is unreadable
+        disk.failReads = false
+        assertEquals("__Host-x2f_dev=dev", app.cookieHeader(trader))
+        assertEquals("__Host-x2f_dev=dev", X2fCookieJar(disk) { now }.cookieHeader(trader))
+    }
+
+    @Test
+    fun hostSwitchDuringAReadFailureDeletesTheOldHostsEntry() = runBlocking {
+        val disk = FailingPersistence()
+        X2fCookieJar(disk) { now }.addCookie(trader, Cookie("__Host-x2f_session", "old", maxAge = 60, path = "/", secure = true))
+
+        val app = X2fCookieJar(disk) { now }
+        disk.failReads = true
+        app.onBaseUrlChanged("https://x2f.example", "https://new.example")
+        disk.failReads = false
+        assertNull(app.cookieHeader(trader))
+        assertNull(X2fCookieJar(disk) { now }.cookieHeader(trader))
+        assertTrue(disk.backing.keys.isEmpty())
     }
 
     /** Encrypted storage that can be made to fail, as a Keystore error would. */

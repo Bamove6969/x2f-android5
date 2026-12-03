@@ -126,10 +126,15 @@ class X2fCookieJar(
     private val lock = Any()
     /** domain -> cookies, for every domain loaded from [persistence] or written this process. */
     private val byDomain = HashMap<String, MutableList<StoredCookie>>()
-    /** Domains whose [persistence] read threw: their disk entry is left untouched for this process. */
+    /**
+     * Domains whose latest [persistence] read threw and that have not been read since: their disk entry is
+     * left untouched until a read succeeds (or an explicit clear deletes it).
+     */
     private val unreadable = HashSet<String>()
-    /** Memory-only cookies of [unreadable] domains not yet loaded; merged in when a read later succeeds. */
+    /** Memory-only cookies of [unreadable] domains; merged with the disk copy when a read succeeds. */
     private val pendingUnreadable = HashMap<String, MutableList<StoredCookie>>()
+    /** Cookie names set or removed while their domain was [unreadable]: the disk copy of these is stale. */
+    private val pendingTouched = HashMap<String, MutableSet<String>>()
 
     init {
         // The retired sessionCookieProvider kept the session cookie under its own vault key; nothing reads
@@ -144,6 +149,7 @@ class X2fCookieJar(
         val stored = normalize(requestUrl, cookie, now) ?: return
         synchronized(lock) {
             val list = load(stored.domain)
+            touch(stored.domain, stored.name)
             val before = list.size
             val hadPersistent = list.any { it.expiresAt != null }
             list.removeAll { it.sameSlot(stored) }
@@ -170,6 +176,7 @@ class X2fCookieJar(
         synchronized(lock) {
             for (domain in candidateDomains(url.host.lowercase())) {
                 val list = load(domain)
+                touch(domain, name)
                 if (list.removeAll { it.name == name && it.matches(url) }) save(domain, list, now)
             }
         }
@@ -195,6 +202,12 @@ class X2fCookieJar(
         synchronized(lock) {
             for (domain in candidateDomains(oldHost)) {
                 val list = load(domain)
+                if (domain == oldHost && domain in unreadable) {
+                    // Its entry could not be read, so the old session may still be on disk: delete it
+                    // outright rather than let it come back once reads work again.
+                    clearDomain(domain)
+                    continue
+                }
                 val dropped = list.removeAll { c ->
                     if (c.hostOnly) domain == oldHost else domain !in shared
                 }
@@ -213,6 +226,7 @@ class X2fCookieJar(
      */
     private fun clearDomain(domain: String) {
         pendingUnreadable.remove(domain)
+        pendingTouched.remove(domain)
         byDomain[domain] = mutableListOf()
         if (safeWrite(keyOf(domain), null)) unreadable -= domain
     }
@@ -242,9 +256,16 @@ class X2fCookieJar(
         }
     }
 
+    /** Records that [name] changed in memory while [domain] is unreadable. Caller holds [lock]. */
+    private fun touch(domain: String, name: String) {
+        if (domain in unreadable && domain !in byDomain) pendingTouched.getOrPut(domain) { mutableSetOf() } += name
+    }
+
     /**
      * The cookies of [domain]. A [persistence] read that throws is not cached (the next call retries) and
-     * marks [domain] [unreadable], so [save] never overwrites the entry it could not read. Caller holds [lock].
+     * marks [domain] [unreadable], so [save] never overwrites the entry it could not read. When a later read
+     * succeeds, the domain is readable again: cookies changed meanwhile (set, rotated or deleted) replace
+     * their disk copies, and the merged list is saved so the disk matches memory. Caller holds [lock].
      */
     private fun load(domain: String): MutableList<StoredCookie> {
         byDomain[domain]?.let { return it }
@@ -258,10 +279,12 @@ class X2fCookieJar(
         val loaded = raw?.let { runCatching { json.decodeFromString(listSerializer, it) }.getOrNull() }
             ?.filter { it.domain == domain && it.expiresAt != null }
             .orEmpty()
-        // Cookies set while the entry was unreadable win over the disk copy (same slot).
+        // Cookies set or deleted while the entry was unreadable win over the disk copy.
         val pending = pendingUnreadable.remove(domain).orEmpty()
-        val list = (loaded.filterNot { d -> pending.any { it.sameSlot(d) } } + pending).toMutableList()
+        val touched = pendingTouched.remove(domain).orEmpty()
+        val list = (loaded.filterNot { d -> d.name in touched || pending.any { it.sameSlot(d) } } + pending).toMutableList()
         byDomain[domain] = list
+        if (unreadable.remove(domain) && touched.isNotEmpty()) save(domain, list, clock())
         return list
     }
 
