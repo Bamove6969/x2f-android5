@@ -16,6 +16,8 @@ import com.x2f.demo.model.DemoRoute
  */
 val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
     DemoRoute.RECOVERY_CODE,
+    // Live sign-up: the authenticator app's TOTP secret and otpauth URI (LiveAuthPhase.TotpEnrol).
+    DemoRoute.SETUP_AUTHENTICATOR,
     DemoRoute.SETUP_BACKUP,
     DemoRoute.SETUP_PGP_KEY,
     DemoRoute.SETUP_PGP_CHALLENGE,

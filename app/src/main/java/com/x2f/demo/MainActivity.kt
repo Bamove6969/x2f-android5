@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -62,6 +63,7 @@ import com.x2f.demo.model.DemoFixtures
 import com.x2f.demo.model.DemoRoute
 import com.x2f.demo.model.DemoSection
 import com.x2f.demo.model.EscrowStage
+import com.x2f.demo.ui.screens.LiveEscrowRouteBlocked
 import com.x2f.demo.ui.screens.AccountFrozenScreen
 import com.x2f.demo.ui.screens.AlertsScreen
 import com.x2f.demo.ui.screens.AppealNoticeScreen
@@ -95,6 +97,14 @@ import com.x2f.demo.ui.screens.LiensScreen
 import com.x2f.demo.ui.screens.LoginApproveScreen
 import com.x2f.demo.ui.screens.LoginBackupScreen
 import com.x2f.demo.ui.screens.LoginScreen
+import com.x2f.demo.ui.screens.LiveLoginScreen
+import com.x2f.demo.ui.screens.LiveBackupLoginScreen
+import com.x2f.demo.ui.screens.LiveRecoveryCodeScreen
+import com.x2f.demo.ui.screens.LiveSignupScreen
+import com.x2f.demo.ui.screens.LiveTotpScreen
+import com.x2f.demo.ui.screens.liveAuthRouteFor
+import com.x2f.demo.ui.screens.rememberLiveAuth
+import com.x2f.demo.core.state.LiveAuthPhase
 import com.x2f.demo.ui.screens.MaintenanceScreen
 import com.x2f.demo.ui.screens.MemberApprovalScreen
 import com.x2f.demo.ui.screens.MemberPermissionsScreen
@@ -158,6 +168,10 @@ import androidx.compose.runtime.LaunchedEffect
 import com.x2f.demo.core.state.TradeRoomPane
 import com.x2f.demo.core.state.hasTraderSession
 import com.x2f.demo.core.state.liveSecureRoute
+import com.x2f.demo.core.state.EscrowRouteGate
+import com.x2f.demo.core.state.StartTradeAction
+import com.x2f.demo.core.state.escrowRouteGateOf
+import com.x2f.demo.core.state.startTradeOf
 import com.x2f.demo.core.state.tradeRoomPaneOf
 import com.x2f.demo.ui.screens.LiveTradeRoomPlaceholder
 import kotlinx.coroutines.delay
@@ -272,6 +286,27 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
 
     BackHandler(enabled = backStack.size > 1) {
         popBack()
+    }
+
+    // Live sign-up / sign-in (core/state/LiveAuthViewModel.kt). A phase that shows a secret is drawn
+    // only on its FLAG_SECURE route; a finished sign-in leaves the onboarding screens.
+    val liveAuth = rememberLiveAuth(appViewModel.endpoints)
+    val liveAuthState by liveAuth.state.collectAsState()
+    // Re-checked on every route change too, so no route ever strands a secret phase off its secure screen.
+    LaunchedEffect(liveAuthState.phase, appState.liveMode, currentRoute) {
+        if (!appState.liveMode) return@LaunchedEffect
+        val secure = liveAuthRouteFor(liveAuthState.phase)
+        if (secure != null && currentRoute != secure) navigate(secure)
+    }
+    LaunchedEffect(liveAuthState.phase, appState.liveMode) {
+        if (appState.liveMode && liveAuthState.phase is LiveAuthPhase.SignedIn && currentRoute.section == DemoSection.ONBOARDING) {
+            navigateRoot(DemoRoute.BROWSE)
+        }
+    }
+    // Back on a secure screen while its secret is shown: the TOTP enrolment is cancelled in place; the
+    // recovery code stays until "I wrote it down".
+    BackHandler(enabled = appState.liveMode && liveAuthState.phase.showsSecret && currentRoute == liveAuthRouteFor(liveAuthState.phase)) {
+        liveAuth.cancelTotp()
     }
 
     X2fTheme(night = nightTheme) {
@@ -427,7 +462,10 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     .padding(innerPadding)
                     .background(x2f.ground),
             ) {
-                when (currentRoute) {
+                // Live API mode never renders a demo escrow screen (fixture deposit address, escrow state).
+                if (escrowRouteGateOf(currentRoute, appState.liveMode) == EscrowRouteGate.BlockedInLiveMode) {
+                    LiveEscrowRouteBlocked(onOpenMyTrades = { navigateRoot(DemoRoute.MY_TRADES) })
+                } else when (currentRoute) {
                     // 1. Onboarding & Auth (12)
                     DemoRoute.LANDING -> LandingScreen(
                         onStartSignup = { navigate(DemoRoute.SETUP_WELCOME) },
@@ -438,10 +476,14 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                         onContinue = { navigate(DemoRoute.SETUP_USERNAME) },
                         onBack = { popBack() },
                     )
-                    DemoRoute.SETUP_USERNAME -> SetupUsernameScreen(
-                        onNext = { navigate(DemoRoute.SIGNUP_SECURITY) },
-                        onBack = { popBack() },
-                    )
+                    DemoRoute.SETUP_USERNAME -> if (appState.liveMode) {
+                        LiveSignupScreen(liveAuth, liveAuthState, onBack = { popBack() })
+                    } else {
+                        SetupUsernameScreen(
+                            onNext = { navigate(DemoRoute.SIGNUP_SECURITY) },
+                            onBack = { popBack() },
+                        )
+                    }
                     DemoRoute.SIGNUP_SECURITY -> SignupSecurityScreen(
                         onNext = { navigate(DemoRoute.RECOVERY_CODE) },
                         onBack = { popBack() },
@@ -452,14 +494,23 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     DemoRoute.SETUP_WALLET -> SetupWalletScreen(::navigate, ::popBack)
                     DemoRoute.SETUP_BACKUP -> SetupBackupScreen(::navigate, ::popBack)
                     DemoRoute.SETUP_TERMS -> SetupTermsScreen(::navigate, ::popBack)
-                    DemoRoute.RECOVERY_CODE -> RecoveryCodeScreen(
-                        onDone = { navigateRoot(DemoRoute.BROWSE) },
-                        onBack = { popBack() },
-                    )
-                    DemoRoute.LOGIN -> LoginScreen(
-                        onSignedIn = { navigateRoot(DemoRoute.BROWSE) },
-                        onBack = { popBack() },
-                    )
+                    DemoRoute.RECOVERY_CODE -> if (appState.liveMode) {
+                        LiveRecoveryCodeScreen(liveAuth, liveAuthState)
+                    } else {
+                        RecoveryCodeScreen(
+                            onDone = { navigateRoot(DemoRoute.BROWSE) },
+                            onBack = { popBack() },
+                        )
+                    }
+                    DemoRoute.SETUP_AUTHENTICATOR -> LiveTotpScreen(liveAuth, liveAuthState, onBack = { popBack() })
+                    DemoRoute.LOGIN -> if (appState.liveMode) {
+                        LiveLoginScreen(liveAuth, liveAuthState, onBack = { popBack() }, onUseRecoveryCode = { navigate(DemoRoute.LOGIN_BACKUP) })
+                    } else {
+                        LoginScreen(
+                            onSignedIn = { navigateRoot(DemoRoute.BROWSE) },
+                            onBack = { popBack() },
+                        )
+                    }
 
                     // 2. Marketplace & Offers (16)
                     DemoRoute.BROWSE, DemoRoute.OFFER_QUOTE -> AdaptiveTwoPane(
@@ -477,7 +528,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                         detail = {
                             OfferQuoteScreen(
                                 offer = selectedOffer,
-                                onStartTrade = { fiatCad, xmr ->
+                                // Live mode: no live trade start on Android yet, never a demo trade from a real offer.
+                                onStartTrade = if (startTradeOf(appState.liveMode) != StartTradeAction.DemoEscrow) null else { fiatCad, xmr ->
                                     val created = DemoFixtures.initialTrade.copy(
                                         code = "X2F-${(1000..9999).random()}-Q",
                                         counterparty = selectedOffer.traderName,
@@ -647,7 +699,11 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
 
                     // 4. Security, Auth & Status (16)
                     DemoRoute.LOGIN_APPROVE -> LoginApproveScreen(::navigate, ::popBack)
-                    DemoRoute.LOGIN_BACKUP -> LoginBackupScreen(::navigate, ::popBack)
+                    DemoRoute.LOGIN_BACKUP -> if (appState.liveMode) {
+                        LiveBackupLoginScreen(liveAuth, liveAuthState, onBack = { popBack() })
+                    } else {
+                        LoginBackupScreen(::navigate, ::popBack)
+                    }
                     DemoRoute.DEVICES -> DevicesScreen(::navigate, ::popBack)
                     DemoRoute.SESSION_LENGTH -> SessionLengthScreen(::navigate, ::popBack)
                     DemoRoute.SESSION_EXTEND -> SessionExtendScreen(::navigate, ::popBack)
