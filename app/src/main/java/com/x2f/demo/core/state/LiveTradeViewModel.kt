@@ -20,6 +20,8 @@ import com.x2f.demo.core.security.CosignDecision
 import com.x2f.demo.core.security.EscrowOutcome
 import com.x2f.demo.core.security.PayoutFacts
 import com.x2f.demo.core.security.PayoutOutput
+import com.x2f.demo.core.security.PayoutPinException
+import com.x2f.demo.core.security.PayoutPinStore
 import com.x2f.demo.core.security.RulingStatementCheck
 import com.x2f.demo.core.security.SettlementKind
 import com.x2f.demo.core.security.SettlementPayout
@@ -76,9 +78,14 @@ import kotlinx.serialization.json.JsonObject
  *    that does not pay the buyer ([shouldPromptPayoutConfirmation]).
  *  - A seller's release that this device did not start needs an explicit confirmation (web
  *    SellerConfirm.tsx): the API's `settling` is never consent.
+ *  - Confirming the payout address (web runtime.ts `confirm-payout`, PayoutConfirm.tsx): [confirmPayout]
+ *    pins, in [PayoutPinStore] (KeystoreVault), exactly the address the prompt showed, reads the pin
+ *    back and re-runs the escrow view. It is local only: no API call (the web posts nothing either).
+ *    When a [PayoutPinStore] is given it is the only source of the buyer's `payoutPinned`.
  *
- * Nothing here is written to disk; addresses stay inside [LiveTradeEscrowSource] and are never put
- * in [LiveTradeUiState].
+ * Nothing here is written to disk except the payout pin (through KeystoreVault); addresses stay inside
+ * [LiveTradeEscrowSource] and are never put in [LiveTradeUiState], except the prompt's glance (first 6
+ * and last 8 characters, web ui/addressEnd.ts `addressGlance`).
  */
 
 // ---------------------------------------------------------------------------------------------
@@ -230,7 +237,7 @@ data class LiveChatMessage(
     val privateLane: Boolean,
 )
 
-enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE }
+enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE, CONFIRM_PAYOUT }
 
 /** Whether Release can go ahead now, by the same check [LiveTradeViewModel.release] runs. */
 sealed interface ReleaseGate {
@@ -250,6 +257,8 @@ data class LiveTradeUiState(
     val releaseGate: ReleaseGate = ReleaseGate.Blocked("not-loaded"),
     /** Ask the buyer to confirm and pin the payout address before anything pays it. */
     val promptPayoutConfirmation: Boolean = false,
+    /** The payout address the prompt asks about, as a glance ("4AdUnd…k3Fzq9Xs"); null when no prompt. */
+    val payoutToConfirmGlance: String? = null,
     /** This device's own fiat total for "I've paid" (what Mark Paid sends), when known. */
     val deviceFiatCents: String? = null,
     /** Why "I've paid" is locked (web `payBlock`), or null when it may be sent. */
@@ -286,6 +295,9 @@ private const val MAX_ENVELOPE_PAGES = 50
 /**
  * @param modSigningPublicHex the pinned moderation Ed25519 key (64 lower-case hex, build config).
  * @param feeWallets X2F's fee and payroll wallets (build config).
+ * @param payoutPins the device's payout pins (KeystoreVault); when given, the buyer's `payoutPinned`
+ *   comes only from it and [confirmPayout] pins there. Null: `payoutPinned` is the escrow source's and
+ *   [confirmPayout] is refused.
  * @param scope where the room's collectors and actions run; null uses [viewModelScope].
  */
 class LiveTradeViewModel(
@@ -298,6 +310,7 @@ class LiveTradeViewModel(
     private val modSigningPublicHex: String,
     private val feeWallets: FeeWallets,
     private val rulingVerifier: Ed25519RulingVerifier = JcaEd25519RulingVerifier(),
+    private val payoutPins: PayoutPinStore? = null,
     scope: CoroutineScope? = null,
 ) : ViewModel() {
 
@@ -323,6 +336,9 @@ class LiveTradeViewModel(
 
     /** This device posted `release-started` (or the user confirmed finishing a release) for this trade. */
     @Volatile private var releaseAskedHere = false
+
+    /** The full address the payout prompt currently shows (only its glance reaches the UI state). */
+    @Volatile private var promptedPayout: String? = null
 
     private class VerifiedStatement(val ruling: VerifiedRuling, val served: RulingStatementEnvelopeDto)
 
@@ -364,6 +380,11 @@ class LiveTradeViewModel(
     /** [confirmFinish]: the user explicitly confirmed finishing a release this device did not start. */
     fun onRelease(confirmFinish: Boolean = false) {
         scope.launch { release(confirmFinish) }
+    }
+
+    /** "Yes, it's my wallet" on the payout prompt. */
+    fun onConfirmPayout() {
+        scope.launch { confirmPayout() }
     }
 
     // ----- Loading --------------------------------------------------------------------------
@@ -444,22 +465,42 @@ class LiveTradeViewModel(
 
     /** The ruling check, the payout prompt, the Mark Paid block and the release gate, from this device's own facts. */
     private suspend fun updateEscrowView(trade: TradeViewDto) {
-        val facts = runCatching { escrow.localFacts(code, trade.role) }.getOrNull()
+        val facts = localFacts(trade.role)
         val ruling = checkRuling(trade, facts)
         val gate = when (val plan = plan(trade, facts, confirmFinish = false)) {
             is Plan.No -> ReleaseGate.Blocked(plan.reason)
             is Plan.Go -> ReleaseGate.Ready(plan.outcome)
             is Plan.NeedsConfirmation -> ReleaseGate.Ready(plan.outcome, needsConfirmation = true)
         }
+        val prompt = payoutUnconfirmed(trade, facts)
+        promptedPayout = if (prompt) facts?.ownPayoutAddress else null
         _state.update {
             it.copy(
                 ruling = ruling,
-                promptPayoutConfirmation = payoutUnconfirmed(trade, facts),
+                promptPayoutConfirmation = prompt,
+                payoutToConfirmGlance = promptedPayout?.let(PayoutPinStore::glance),
                 deviceFiatCents = facts?.deviceFiatCents,
                 markPaidBlock = markPaidBlock(trade, facts),
                 releaseGate = gate,
             )
         }
+    }
+
+    /**
+     * This device's facts for the trade. With a [payoutPins] store, the buyer's `payoutPinned` is
+     * whether the store holds exactly [LocalEscrowFacts.ownPayoutAddress] for this trade (fail closed).
+     */
+    private suspend fun localFacts(role: String): LocalEscrowFacts? {
+        val facts = try {
+            escrow.localFacts(code, role)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val pins = payoutPins ?: return facts
+        if (role != ROLE_BUYER) return facts
+        return facts.copy(payoutPinned = pins.isPinned(code, facts.ownPayoutAddress))
     }
 
     /** Web runtime.ts `payoutUnconfirmed`, with [shouldPromptPayoutConfirmation] for the ruling case. */
@@ -562,7 +603,7 @@ class LiveTradeViewModel(
      */
     suspend fun markPaid(): LiveActionResult = action(LiveTradeAction.MARK_PAID) {
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
-        val facts = runCatching { escrow.localFacts(code, trade.role) }.getOrNull()
+        val facts = localFacts(trade.role)
         markPaidBlock(trade, facts)?.let { return@action LiveActionResult.Refused(it) }
         if (trade.state != "secured") return@action LiveActionResult.Refused("wrong-state")
         val cents = facts!!.deviceFiatCents!!
@@ -605,7 +646,7 @@ class LiveTradeViewModel(
      */
     suspend fun release(confirmFinish: Boolean = false): LiveActionResult = action(LiveTradeAction.RELEASE) {
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
-        val facts = runCatching { escrow.localFacts(code, trade.role) }.getOrNull()
+        val facts = localFacts(trade.role)
         val go = when (val plan = plan(trade, facts, confirmFinish)) {
             is Plan.No -> return@action blocked(plan.reason)
             is Plan.NeedsConfirmation -> return@action blocked("confirm-required")
@@ -645,6 +686,56 @@ class LiveTradeViewModel(
                 LiveActionResult.Done
             }
         }
+    }
+
+    /**
+     * The buyer confirmed on this device that the prompted payout address is their own wallet (web
+     * runtime.ts `confirm-payout`): pins exactly the address the prompt showed for this trade, reads
+     * it back, and re-runs the escrow view (prompt, "I've paid" block, release gate). Nothing is sent
+     * to the API. Idempotent: the address already pinned for this trade is Done with nothing written.
+     * Refused when there is no prompt (so never under a verified seller ruling that does not pay the
+     * buyer), when the device's address changed since the prompt, or when the trade is pinned to
+     * another address (never replaced).
+     */
+    suspend fun confirmPayout(): LiveActionResult = action(LiveTradeAction.CONFIRM_PAYOUT) {
+        val pins = payoutPins ?: return@action LiveActionResult.Refused("no-pin-store")
+        val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
+        if (trade.role != ROLE_BUYER) return@action LiveActionResult.Refused("not-buyer")
+        val facts = localFacts(trade.role) ?: return@action LiveActionResult.Refused("no-local-escrow")
+        val address = facts.ownPayoutAddress
+        if (address.isEmpty()) return@action LiveActionResult.Refused("no-payout-address")
+        if (facts.payoutPinned) {
+            refreshEscrowView()
+            return@action LiveActionResult.Done
+        }
+        val shown = promptedPayout ?: return@action LiveActionResult.Refused("no-payout-prompt")
+        if (shown != address) {
+            refreshEscrowView()
+            return@action LiveActionResult.Refused("payout-changed")
+        }
+        try {
+            pins.pin(code, address)
+        } catch (e: PayoutPinException) {
+            return@action if (e.code == PayoutPinException.PIN_MISMATCH) {
+                LiveActionResult.Refused("payout-pin-mismatch")
+            } else {
+                _state.update { it.copy(lastError = "payout-not-saved") }
+                LiveActionResult.Failed("payout-not-saved")
+            }
+        }
+        // Read back: confirmed only once the pin is stored (web: checkPin(true), then `payoutPinned`).
+        if (!pins.isPinned(code, address)) {
+            _state.update { it.copy(lastError = "payout-not-saved") }
+            return@action LiveActionResult.Failed("payout-not-saved")
+        }
+        refreshEscrowView()
+        _state.update { it.copy(lastError = null) }
+        LiveActionResult.Done
+    }
+
+    /** Re-runs the escrow view on the trade already loaded (the web's `poke`), without a request. */
+    private suspend fun refreshEscrowView() {
+        loadLock.withLock { _state.value.trade?.let { updateEscrowView(it) } }
     }
 
     private fun blocked(reason: String): LiveActionResult {

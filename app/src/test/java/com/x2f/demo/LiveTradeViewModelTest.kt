@@ -15,6 +15,7 @@ import com.x2f.demo.core.security.CosignDecision
 import com.x2f.demo.core.security.EscrowOutcome
 import com.x2f.demo.core.security.PayoutFacts
 import com.x2f.demo.core.security.PayoutOutput
+import com.x2f.demo.core.security.PayoutPinStore
 import com.x2f.demo.core.security.RulingStatementCheck
 import com.x2f.demo.core.security.SettlementKind
 import com.x2f.demo.core.security.SettlementPayout
@@ -174,8 +175,14 @@ class LiveTradeViewModelTest {
         return X2fApiEndpoints(trader = X2fSite(baseUrlProvider = { "https://x2f.example" }), engine = engine)
     }
 
-    private fun vm(escrow: FakeEscrow = FakeEscrow(buyerFacts(pinned = true), releaseSet()), modKey: String = MOD_PUBLIC_HEX) =
-        LiveTradeViewModel(CODE, api(), events, wallet, escrow, FakeCodec(), modKey, FeeWallets(FEE_WALLET, PAYROLL), scope = scope)
+    private fun vm(
+        escrow: FakeEscrow = FakeEscrow(buyerFacts(pinned = true), releaseSet()),
+        modKey: String = MOD_PUBLIC_HEX,
+        pins: PayoutPinStore? = null,
+    ) = LiveTradeViewModel(CODE, api(), events, wallet, escrow, FakeCodec(), modKey, FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope)
+
+    private val pinVault = PayoutPinStoreTest.FakePinVault()
+    private val pins = PayoutPinStore(pinVault, Dispatchers.Unconfined) { 42L }
 
     private fun count(path: String, method: HttpMethod = HttpMethod.Get) =
         synchronized(requests) { requests.count { it.url.encodedPath == path && it.method == method } }
@@ -598,6 +605,118 @@ class LiveTradeViewModelTest {
                 assertEquals("case $name", RulingStatementCheck.Refused(verdict.getValue("reason").jsonPrimitive.content), result)
             }
         }
+    }
+
+    // ----- Payout confirmation (web runtime.ts `confirm-payout`) ---------------------------------
+
+    @Test
+    fun confirmPayoutPinsThePromptedAddressLocallyAndUnlocksMarkPaid() {
+        // The escrow source's own flag is ignored once a pin store is given: the store is the authority.
+        val vm = vm(FakeEscrow(buyerFacts(pinned = true), releaseSet()), pins = pins)
+        loaded(vm)
+        assertTrue(vm.state.value.promptPayoutConfirmation)
+        assertEquals(PayoutPinStore.glance(BUYER_PAYOUT), vm.state.value.payoutToConfirmGlance)
+        assertEquals("payout-not-confirmed", vm.state.value.markPaidBlock)
+        assertFalse(BUYER_PAYOUT in vm.state.value.toString())
+        val requestsBefore = synchronized(requests) { requests.size }
+
+        assertEquals(LiveActionResult.Done, runBlocking { vm.confirmPayout() })
+
+        assertTrue(runBlocking { pins.isPinned(CODE, BUYER_PAYOUT) })
+        assertFalse(vm.state.value.promptPayoutConfirmation)
+        assertNull(vm.state.value.payoutToConfirmGlance)
+        assertNull(vm.state.value.markPaidBlock)
+        assertTrue(vm.state.value.canMarkPaid)
+        // Local only, as the web: nothing is sent to the API.
+        assertEquals(requestsBefore, synchronized(requests) { requests.size })
+    }
+
+    @Test
+    fun confirmPayoutIsIdempotent() {
+        val vm = vm(FakeEscrow(buyerFacts(pinned = false), releaseSet()), pins = pins)
+        loaded(vm)
+        assertEquals(LiveActionResult.Done, runBlocking { vm.confirmPayout() })
+        assertEquals(LiveActionResult.Done, runBlocking { vm.confirmPayout() })
+        assertEquals(1, pinVault.writes)
+        assertFalse(vm.state.value.promptPayoutConfirmation)
+    }
+
+    @Test
+    fun confirmPayoutRefusesWhenTheTradeIsPinnedToAnotherAddress() {
+        runBlocking { pins.pin(CODE, OTHER) }
+        val vm = vm(FakeEscrow(buyerFacts(pinned = true), releaseSet()), pins = pins)
+        loaded(vm)
+        // Pinned, but not to this device's payout address: not pinned (fail closed), still prompted.
+        assertTrue(vm.state.value.promptPayoutConfirmation)
+        assertEquals("payout-not-confirmed", vm.state.value.markPaidBlock)
+        assertEquals(LiveActionResult.Refused("payout-pin-mismatch"), runBlocking { vm.confirmPayout() })
+        assertEquals(1, pinVault.writes)
+        assertTrue(runBlocking { pins.isPinned(CODE, OTHER) })
+        assertFalse(runBlocking { pins.isPinned(CODE, BUYER_PAYOUT) })
+    }
+
+    @Test
+    fun aPinThatIsNotTheSignedPayoutNeverSignsARelease() {
+        tradeJson = tradeView(role = "buyer", state = "settling", settling = "release")
+        // The device's own address is pinned, but the payout set (from the signed terms) pays another one.
+        runBlocking { pins.pin(CODE, OTHER) }
+        val facts = LocalEscrowFacts(ESCROW, OTHER, payoutPinned = true, deviceFiatCents = "25000", settlement = settlementFacts())
+        val vm = vm(FakeEscrow(facts, releaseSet()), pins = pins)
+        loaded(vm)
+        assertEquals(LiveActionResult.Refused("missing-buyer-payout"), runBlocking { vm.release() })
+        assertTrue(wallet.cosignCalls.isEmpty())
+    }
+
+    @Test
+    fun confirmPayoutPinsOnlyTheAddressThePromptShowed() {
+        val escrow = FakeEscrow(buyerFacts(pinned = false), releaseSet())
+        val vm = vm(escrow, pins = pins)
+        loaded(vm)
+        assertTrue(vm.state.value.promptPayoutConfirmation)
+        escrow.facts = LocalEscrowFacts(ESCROW, OTHER, payoutPinned = false, deviceFiatCents = "25000", settlement = settlementFacts())
+        assertEquals(LiveActionResult.Refused("payout-changed"), runBlocking { vm.confirmPayout() })
+        assertEquals(0, pinVault.writes)
+        // The prompt now shows the new address; confirming that pins it.
+        assertEquals(PayoutPinStore.glance(OTHER), vm.state.value.payoutToConfirmGlance)
+    }
+
+    @Test
+    fun verifiedSellerRulingNotPayingBuyerNeitherPromptsNorPins() {
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        rulingJson = signedStatement(winner = "seller", payouts = sellerRulingSet())
+        val vm = vm(FakeEscrow(buyerFacts(pinned = false), sellerRulingSet()), pins = pins)
+        loaded(vm)
+        awaitState(vm, "ruling verified") { it.ruling is RulingCheck.Verified }
+        assertFalse(vm.state.value.promptPayoutConfirmation)
+        assertNull(vm.state.value.payoutToConfirmGlance)
+        assertEquals(LiveActionResult.Refused("no-payout-prompt"), runBlocking { vm.confirmPayout() })
+        assertEquals(0, pinVault.writes)
+        // The seller ruling is still co-signed: it does not pay the buyer, so no pin is needed.
+        assertEquals(LiveActionResult.Done, runBlocking { vm.release() })
+        assertEquals(listOf(EscrowOutcome.DISPUTE_SELLER), wallet.cosignCalls.toList())
+    }
+
+    @Test
+    fun confirmPayoutFailsWhenThePinIsNotSaved() {
+        pinVault.failWrites = true
+        val vm = vm(FakeEscrow(buyerFacts(pinned = false), releaseSet()), pins = pins)
+        loaded(vm)
+        assertEquals(LiveActionResult.Failed("payout-not-saved"), runBlocking { vm.confirmPayout() })
+        assertTrue(vm.state.value.promptPayoutConfirmation)
+        assertEquals("payout-not-saved", vm.state.value.lastError)
+    }
+
+    @Test
+    fun confirmPayoutRefusedForSellerAndWithoutAStore() {
+        tradeJson = tradeView(role = "seller", state = "secured")
+        val seller = vm(FakeEscrow(sellerFacts(), releaseSet()), pins = pins)
+        loaded(seller)
+        assertEquals(LiveActionResult.Refused("not-buyer"), runBlocking { seller.confirmPayout() })
+        tradeJson = tradeView(role = "buyer", state = "secured")
+        val noStore = vm(FakeEscrow(buyerFacts(pinned = false), releaseSet()))
+        loaded(noStore)
+        assertEquals(LiveActionResult.Refused("no-pin-store"), runBlocking { noStore.confirmPayout() })
+        assertEquals(0, pinVault.writes)
     }
 
     // ----- fixtures ---------------------------------------------------------------------------
