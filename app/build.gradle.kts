@@ -5,6 +5,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+// Stage-2 native Monero (core/escrow/NativeMoneroWalletEngine.kt, app/src/main/cpp/).
+// Off by default: the default assembleDebug and CI never configure CMake and need no NDK.
+// Enable with -Px2f.nativeMonero=true (optionally -Px2f.ndkVersion=<version>).
+val nativeMoneroEnabled: Boolean =
+    providers.gradleProperty("x2f.nativeMonero").orNull?.toBoolean() ?: false
+val nativeMoneroAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+
 android {
     namespace = "com.x2f.demo"
     compileSdk = 35
@@ -15,6 +22,27 @@ android {
         targetSdk = 35
         versionCode = 3
         versionName = "0.4.0-alpha"
+
+        if (nativeMoneroEnabled) {
+            ndk {
+                abiFilters += nativeMoneroAbis
+            }
+            externalNativeBuild {
+                cmake {
+                    arguments += "-DANDROID_STL=c++_shared"
+                }
+            }
+        }
+    }
+
+    if (nativeMoneroEnabled) {
+        providers.gradleProperty("x2f.ndkVersion").orNull?.let { ndkVersion = it }
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
+        }
     }
 
     buildTypes {
@@ -52,6 +80,10 @@ dependencies {
 
     // Fold posture (hinge position, tabletop) for ui/components/AdaptiveTwoPane.kt
     implementation("androidx.window:window:1.3.0")
+
+    // Passkeys: Credential Manager (+ Play services provider for API < 34) for core/auth/AndroidCredentialPasskeyAuthenticator.kt
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
 
     // Coroutines & Kotlinx Serialization
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

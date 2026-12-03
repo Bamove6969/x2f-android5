@@ -63,6 +63,8 @@ import androidx.compose.ui.unit.sp
 import com.x2f.demo.core.media.ProofBlurEngine
 import com.x2f.demo.core.media.RedactionBox
 import com.x2f.demo.core.media.RedactionSpec
+import com.x2f.demo.core.security.SensitiveKind
+import com.x2f.demo.core.security.detectSensitiveText
 import com.x2f.demo.model.DemoTrade
 import com.x2f.demo.ui.components.X2fAvatar
 import com.x2f.demo.ui.components.X2fBadgePill
@@ -1695,7 +1697,7 @@ fun ReviewScreen(
             if (sensitiveFindings.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
                 X2fNoticeBanner(
-                    title = "Sensitive text detected: ${sensitiveFindings.joinToString(", ")}",
+                    title = "Sensitive text detected: ${sensitiveFindings.joinToString(", ") { it.displayLabel() }}",
                     body = "Public reviews are permanent. Remove personal contact or banking details before submitting to protect both traders' privacy.",
                     accent = x2f.caution,
                 )
@@ -1754,15 +1756,10 @@ private fun RatingChoiceCard(
     }
 }
 
-private val EMAIL_REGEX = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
-private val IBAN_REGEX = Regex("""\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b""", RegexOption.IGNORE_CASE)
-private val PHONE_REGEX = Regex("""(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]?\d{3,4}[\s.-]?\d{3,4}""")
-
-private fun detectSensitiveText(input: String): List<String> {
-    if (input.isBlank()) return emptyList()
-    val hits = mutableListOf<String>()
-    if (EMAIL_REGEX.containsMatchIn(input)) hits += "email address"
-    if (IBAN_REGEX.containsMatchIn(input)) hits += "IBAN"
-    if (PHONE_REGEX.containsMatchIn(input)) hits += "phone number"
-    return hits
+internal fun SensitiveKind.displayLabel(): String = when (this) {
+    SensitiveKind.EMAIL -> "email address"
+    SensitiveKind.PHONE -> "phone number"
+    SensitiveKind.IBAN -> "IBAN"
+    SensitiveKind.CARD_NUMBER -> "card number"
+    SensitiveKind.MONERO_ADDRESS -> "Monero address"
 }
