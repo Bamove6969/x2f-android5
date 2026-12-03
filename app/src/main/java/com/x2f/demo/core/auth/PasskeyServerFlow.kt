@@ -38,11 +38,14 @@ class PasskeyServerFlow(
     private val api: WebAuthnApi,
     private val authenticator: PasskeyAuthenticator,
 ) {
-    /** Log in with a passkey: discoverable when [loginName] is null (`start {}`). */
-    suspend fun login(loginName: String?, deviceLabel: String): PasskeyFlowResult<WebAuthnLoginResultDto> = guarded {
+    /**
+     * Log in with a passkey: discoverable when [loginName] is null (`start {}`). [sessionKey] is the
+     * `X2F-Session-Key` value sent with `finish` (device-bound sessions), or null.
+     */
+    suspend fun login(loginName: String?, deviceLabel: String, sessionKey: String? = null): PasskeyFlowResult<WebAuthnLoginResultDto> = guarded {
         val start = api.loginStart(loginName)
         ceremony(authenticator.getAssertion(start.options.toString())) { response ->
-            api.loginFinish(start.challengeId, response, deviceLabel)
+            api.loginFinish(start.challengeId, response, deviceLabel, sessionKey)
         }
     }
 
@@ -53,10 +56,11 @@ class PasskeyServerFlow(
         acceptedTerms: String,
         deviceLabel: String,
         label: String? = null,
+        sessionKey: String? = null,
     ): PasskeyFlowResult<WebAuthnRegisteredDto> = guarded {
         val start = api.registerStart(WebAuthnRegisterStartRequest(tradeTag, loginName, WebAuthnKind.PASSKEY))
         ceremony(authenticator.createCredential(start.options.toString())) { response ->
-            api.registerFinish(WebAuthnRegisterFinishRequest(start.challengeId, response, deviceLabel, acceptedTerms, label))
+            api.registerFinish(WebAuthnRegisterFinishRequest(start.challengeId, response, deviceLabel, acceptedTerms, label), sessionKey)
         }
     }
 

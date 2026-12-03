@@ -163,13 +163,18 @@ class WebAuthnApi internal constructor(private val t: X2fTransport) {
             WebAuthnStartDto.serializer(),
         )
 
-    /** `POST /v1/login/webauthn/finish { challengeId, response, deviceLabel }`. */
-    suspend fun loginFinish(challengeId: String, response: JsonObject, deviceLabel: String): WebAuthnLoginResultDto =
+    /**
+     * `POST /v1/login/webauthn/finish { challengeId, response, deviceLabel }`. [sessionKey] is the
+     * device key's `X2F-Session-Key` value ([sessionKeyHeaders]): with the server's
+     * `X2F_DEVICE_BOUND_SESSIONS` on, the session this opens is bound to it; off, the server ignores it.
+     */
+    suspend fun loginFinish(challengeId: String, response: JsonObject, deviceLabel: String, sessionKey: String? = null): WebAuthnLoginResultDto =
         t.send(
             HttpMethod.Post,
             listOf("v1", "login", "webauthn", "finish"),
             t.encode(WebAuthnLoginFinishRequest.serializer(), WebAuthnLoginFinishRequest(challengeId, response, deviceLabel)),
             WebAuthnLoginResultDto.serializer(),
+            sessionKeyHeaders(sessionKey),
         )
 
     /** `POST /v1/register/webauthn/start { tradeTag, loginName, kind }`. */
@@ -181,13 +186,14 @@ class WebAuthnApi internal constructor(private val t: X2fTransport) {
             WebAuthnStartDto.serializer(),
         )
 
-    /** `POST /v1/register/webauthn/finish` → 201 `{ tradeTag }`. */
-    suspend fun registerFinish(body: WebAuthnRegisterFinishRequest): WebAuthnRegisteredDto =
+    /** `POST /v1/register/webauthn/finish` → 201 `{ tradeTag }`; [sessionKey] as on [loginFinish]. */
+    suspend fun registerFinish(body: WebAuthnRegisterFinishRequest, sessionKey: String? = null): WebAuthnRegisteredDto =
         t.send(
             HttpMethod.Post,
             listOf("v1", "register", "webauthn", "finish"),
             t.encode(WebAuthnRegisterFinishRequest.serializer(), body),
             WebAuthnRegisteredDto.serializer(),
+            sessionKeyHeaders(sessionKey),
         )
 
     /** `POST /v1/confirm/webauthn/start { action }`. */
@@ -234,3 +240,11 @@ class WebAuthnApi internal constructor(private val t: X2fTransport) {
             WebAuthnLabelDto.serializer(),
         )
 }
+
+/**
+ * The `X2F-Session-Key` header (apps/api/src/auth/deviceBound.ts `SESSION_KEY_HEADER`) for a request
+ * that may open a session, or none. Sent whether or not the server's `X2F_DEVICE_BOUND_SESSIONS` is
+ * on (as the web's auth client does): off, the server never reads it (`sessionKeyOf`).
+ */
+internal fun sessionKeyHeaders(sessionKey: String?): Map<String, String> =
+    if (sessionKey.isNullOrBlank()) emptyMap() else mapOf(com.x2f.demo.core.security.SessionProofCodec.SESSION_KEY_HEADER to sessionKey)
