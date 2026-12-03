@@ -61,6 +61,12 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
 
     val openWallets: Set<String> get() = wallets.keys
 
+    /** Runs right after a create/open succeeded natively (to cancel the caller at the worst moment). */
+    var afterOpen: (() -> Unit)? = null
+
+    /** Create/open succeed natively but answer a field the contract does not have. */
+    var offContractOpenAnswer = false
+
     override fun loadState(): NativeLoadState = state
 
     private fun err(code: String, message: String = code) = NativeCallResult.Err(code, message)
@@ -81,7 +87,8 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         if (walletId.isEmpty() || networkType !in setOf(0, 2) || password.isEmpty() || walletId in wallets) return@call err(NATIVE_ERR_BAD_ARGUMENT)
         val seed = nextSeeds.removeFirstOrNull() ?: h("seed", (counter++).toString())
         wallets[walletId] = Wallet(seed, sha256(password))
-        ok()
+        afterOpen?.invoke()
+        if (offContractOpenAnswer) ok("extra") else ok()
     }
 
     override fun walletOpen(walletId: String, networkType: Int, password: ByteArray, keysData: ByteArray, cacheData: ByteArray): NativeCallResult = call("open") {
@@ -101,7 +108,8 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         w.threshold = parts[3].toIntOrNull() ?: return@call err(NATIVE_ERR_BAD_SAVED_SESSION)
         w.signers = if (parts[4].isEmpty()) emptyList() else parts[4].split(',')
         wallets[walletId] = w
-        ok()
+        afterOpen?.invoke()
+        if (offContractOpenAnswer) ok("extra") else ok()
     }
 
     override fun walletSave(walletId: String): NativeCallResult = call("save") {

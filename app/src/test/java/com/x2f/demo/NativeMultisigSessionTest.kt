@@ -14,6 +14,7 @@ import com.x2f.demo.core.escrow.NATIVE_ERR_MALFORMED
 import com.x2f.demo.core.escrow.NATIVE_ERR_NOT_BUILT
 import com.x2f.demo.core.escrow.NATIVE_ERR_NOT_READY
 import com.x2f.demo.core.escrow.NATIVE_ERR_WALLET
+import com.x2f.demo.core.escrow.NATIVE_ERR_UNKNOWN
 import com.x2f.demo.core.escrow.NATIVE_ERR_WALLET_NOT_OPEN
 import com.x2f.demo.core.escrow.NATIVE_SESSION_NO_PASSWORDS
 import com.x2f.demo.core.escrow.NATIVE_SESSION_UNAVAILABLE
@@ -31,6 +32,7 @@ import com.x2f.demo.core.escrow.kexSignerKey
 import com.x2f.demo.core.escrow.nativeSessionError
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -165,12 +167,18 @@ class NativeMultisigSessionTest {
             assertTrue(native, e is EscrowEngineException)
             assertEquals(native, expected, (e as EscrowEngineException).code)
         }
-        val opaque = listOf(NATIVE_ERR_NOT_BUILT, NATIVE_ERR_WALLET, NATIVE_ERR_WALLET_NOT_OPEN, NATIVE_ERR_BAD_ARGUMENT, NATIVE_ERR_LINK, NATIVE_ERR_EXCEPTION, NATIVE_ERR_MALFORMED, "bad-multisig", "SOMETHING_NEW")
+        val opaque = listOf(NATIVE_ERR_NOT_BUILT, NATIVE_ERR_WALLET, NATIVE_ERR_WALLET_NOT_OPEN, NATIVE_ERR_BAD_ARGUMENT, NATIVE_ERR_LINK, NATIVE_ERR_EXCEPTION, NATIVE_ERR_MALFORMED)
         for (native in opaque) {
             val e = nativeSessionError(native, "x".repeat(1000))
             assertTrue(native, e is NativeMoneroException.NativeError)
             assertEquals(native, (e as NativeMoneroException.NativeError).nativeCode)
             assertEquals(200, e.nativeMessage.length)
+        }
+        // A code outside the contract is never echoed by name (nor as a web code).
+        for (native in listOf("bad-multisig", "SOMETHING_NEW", "not-ready", "")) {
+            val e = nativeSessionError(native, "detail")
+            assertTrue(native, e is NativeMoneroException.NativeError)
+            assertEquals("native-error:$NATIVE_ERR_UNKNOWN", (e as NativeMoneroException).code)
         }
     }
 
@@ -218,6 +226,8 @@ class NativeMultisigSessionTest {
         assertEquals(EscrowEngineException.BAD_MULTISIG, code { fresh.make(listOf(r1[1], r2[2])) }) // a round-2 message
         assertEquals(EscrowEngineException.BAD_MULTISIG, code { fresh.make(listOf(r1[1], "MultisigxV2R1" + MoneroBase58.encode(ByteArray(64)))) })
         assertEquals(EscrowEngineException.BAD_MULTISIG, code { s[0].make(freshPeers) }) // already multisig
+        // Its own round-1 message as a peer (wallet2 would skip it and make a 2-of-2).
+        assertEquals(EscrowEngineException.BAD_MULTISIG, code { fresh.make(listOf(fresh.prepare(), r1[1])) })
         assertFalse("make reached native: ${bridge.calls}", "make" in bridge.calls)
         assertEquals(EscrowEngineException.BAD_MULTISIG, code { s[0].exchange(listOf(r2[1], r2[1])) })
         assertEquals(EscrowEngineException.BAD_MULTISIG, code { s[0].exchange(listOf(r2[1], r1[2])) })
@@ -312,6 +322,92 @@ class NativeMultisigSessionTest {
         // Another password does not open the saved wallet.
         val other = nativeEngine(bridge, NativeWalletPasswords(MemoryPasswordVault(), random = { n -> ByteArray(n) { 1 } }))
         assertEquals(EscrowEngineException.BAD_SAVED_SESSION, code { other.resumeMultisigSession(saved) })
+    }
+
+    @Test
+    fun aWalletOpenedNativelyIsClosedWhenKotlinFailsOrIsCancelledAfterIt() = runBlocking {
+        // Off-contract answer after a native create/open that succeeded: refused AND closed natively.
+        bridge.offContractOpenAnswer = true
+        assertEquals("native-malformed-result", code { engine.createMultisigSession() })
+        assertTrue("left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
+        bridge.offContractOpenAnswer = false
+        val saved = engine.createMultisigSession().let { val v = it.save(); it.close(); v }
+        bridge.offContractOpenAnswer = true
+        assertEquals("native-malformed-result", code { engine.resumeMultisigSession(saved) })
+        assertTrue("left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
+        bridge.offContractOpenAnswer = false
+
+        // The caller is cancelled while the native create runs: the wallet it made is closed, not leaked.
+        val dispatched = NativeMoneroWalletEngine(bridge = bridge, walletDispatcher = Dispatchers.Default, walletPasswords = passwords)
+        for (open in listOf<suspend () -> Unit>({ dispatched.createMultisigSession() }, { dispatched.resumeMultisigSession(saved) })) {
+            lateinit var job: kotlinx.coroutines.Job
+            bridge.afterOpen = { job.cancel() }
+            job = launch(Dispatchers.Default, start = kotlinx.coroutines.CoroutineStart.LAZY) { open() }
+            job.start()
+            job.join()
+            assertTrue(job.isCancelled)
+            assertTrue("left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
+        }
+        bridge.afterOpen = null
+        // A clean native refusal opened nothing and closes nothing.
+        bridge.calls.clear()
+        assertEquals(EscrowEngineException.BAD_SAVED_SESSION, code { engine.resumeMultisigSession(SavedMultisigSession(1, "AAAA", "AAAA")) })
+        assertFalse("close" in bridge.calls)
+    }
+
+    @Test
+    fun closeIsIdempotentAndEveryCallAfterItRefuses() = runBlocking {
+        val s = engine.createMultisigSession()
+        s.close()
+        s.close()
+        assertEquals(1, bridge.calls.count { it == "close" })
+        assertTrue(bridge.openWallets.isEmpty())
+        assertEquals("native-error:$NATIVE_ERR_WALLET_NOT_OPEN", code { s.prepare() })
+    }
+
+    @Test
+    fun twoPasswordStoresRacingFirstUseAgreeOnOnePassword() {
+        // Two NativeWalletPasswords (two LiveTradeGraphs) over the same vault, both seeing it empty at once.
+        repeat(5) {
+            val vault = object : NativeWalletPasswordVault {
+                val map = java.util.concurrent.ConcurrentHashMap<String, String>()
+                val writes = java.util.concurrent.atomic.AtomicInteger()
+                override fun read(key: String): String? {
+                    val v = map[key]
+                    if (v == null) Thread.sleep(50) // widen the window between "absent" and the write
+                    return v
+                }
+                override fun contains(key: String): Boolean = map.containsKey(key)
+                override fun write(key: String, value: String) {
+                    writes.incrementAndGet()
+                    map[key] = value
+                }
+            }
+            val a = NativeWalletPasswords(vault, random = { k -> ByteArray(k) { 0x11 } })
+            val b = NativeWalletPasswords(vault, random = { k -> ByteArray(k) { 0x22 } })
+            val start = java.util.concurrent.CountDownLatch(1)
+            val results = arrayOfNulls<ByteArray>(2)
+            val threads = listOf(a, b).mapIndexed { i, p -> Thread { start.await(); results[i] = p.password() } }
+            threads.forEach { it.start() }
+            start.countDown()
+            threads.forEach { it.join() }
+            assertArrayEquals(results[0], results[1])
+            assertEquals(1, vault.writes.get())
+            assertArrayEquals(results[0], vault.map[NATIVE_WALLET_PASSWORD_KEY]!!.toByteArray())
+        }
+    }
+
+    @Test
+    fun aPasswordStoreFailureHasItsOwnCode() = runBlocking {
+        val broken = object : NativeWalletPasswordVault {
+            override fun read(key: String): String? = throw java.security.KeyStoreException("keystore unavailable")
+            override fun contains(key: String) = false
+            override fun write(key: String, value: String) {}
+        }
+        val e = nativeEngine(bridge, NativeWalletPasswords(broken))
+        assertEquals("native-password-store", code { e.createMultisigSession() })
+        assertEquals("native-password-store", code { e.resumeMultisigSession(SavedMultisigSession(1, "AAAA", "AAAA")) })
+        assertTrue(bridge.calls.isEmpty())
     }
 
     @Test

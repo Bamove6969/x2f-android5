@@ -11,8 +11,11 @@ import com.x2f.demo.core.security.evaluateCosign
 import java.security.PublicKey
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * First-round multisig message prefix X2F requires from wallet2
@@ -53,6 +56,9 @@ const val NATIVE_ONE_SHOT_MAKE =
 /** [SignTxResult.Refused] reason when `libx2f_monero.so` is not loaded. */
 const val REFUSED_NATIVE_UNAVAILABLE = "native-wallet-unavailable"
 
+/** Code of [NativeMoneroException.PasswordStore]. */
+const val REFUSED_NATIVE_PASSWORD_STORE = "native-password-store"
+
 /** [SignTxResult.Refused] reason when the native result breaks the field contract. */
 const val REFUSED_NATIVE_MALFORMED = "native-malformed-result"
 
@@ -83,6 +89,10 @@ sealed class NativeMoneroException(
             "$REFUSED_NATIVE_ERROR_PREFIX$nativeCode",
             "Native Monero wallet error $nativeCode: $nativeMessage",
         )
+
+    /** The KeystoreVault password store failed (unreadable, malformed, or the Keystore unavailable). */
+    class PasswordStore(val detail: String) :
+        NativeMoneroException(REFUSED_NATIVE_PASSWORD_STORE, "Native wallet password store failed: $detail")
 
     /** The native result did not match the [MoneroNativeBridge] field contract. */
     class MalformedResult(val detail: String) :
@@ -247,13 +257,12 @@ class NativeMoneroWalletEngine(
     override suspend fun createMultisigSession(): MultisigSession {
         val passwords = sessionPreconditions()
         val walletId = newWalletId()
-        val password = passwords.password()
+        val password = passwordOf(passwords)
         try {
-            onWalletLane { expectEmptyOk(bridge.walletCreate(walletId, network.code, password)) }
+            return openNative(walletId) { bridge.walletCreate(walletId, network.code, password) }
         } finally {
             password.fill(0)
         }
-        return NativeMultisigSession(bridge, walletId, network, walletDispatcher)
     }
 
     /**
@@ -269,15 +278,50 @@ class NativeMoneroWalletEngine(
         val keys = strictBase64(saved.keys) ?: badSaved("keys are not base64")
         val cache = strictBase64(saved.cache) ?: run { keys.fill(0); badSaved("cache is not base64") }
         val walletId = newWalletId()
-        val password = passwords.password()
+        val password = try {
+            passwordOf(passwords)
+        } catch (e: Exception) {
+            keys.fill(0)
+            cache.fill(0)
+            throw e
+        }
         try {
-            onWalletLane { expectEmptyOk(bridge.walletOpen(walletId, network.code, password, keys, cache)) }
+            return openNative(walletId) { bridge.walletOpen(walletId, network.code, password, keys, cache) }
         } finally {
             password.fill(0)
             keys.fill(0)
             cache.fill(0)
         }
-        return NativeMultisigSession(bridge, walletId, network, walletDispatcher)
+    }
+
+    /**
+     * Runs the native create/open of [walletId] and wraps it in a session. If anything after the call is entered
+     * fails (an off-contract answer, the caller cancelled while the native call ran or while it waited for the
+     * lane), the native wallet is closed before the error goes on, so no wallet (and no decrypted spend key) is
+     * left in the native heap without a session that can close it. Only a clean native refusal opened nothing.
+     */
+    private suspend fun openNative(walletId: String, call: () -> NativeCallResult): NativeMultisigSession {
+        var refused = false
+        try {
+            onWalletLane {
+                val result = call()
+                refused = result is NativeCallResult.Err
+                expectEmptyOk(result)
+            }
+            return NativeMultisigSession(bridge, walletId, network, walletDispatcher)
+        } catch (e: Throwable) {
+            if (!refused) withContext(NonCancellable) { onWalletLane { bridge.walletClose(walletId) } }
+            throw e
+        }
+    }
+
+    /** The wallet password; a store that fails is [NativeMoneroException.PasswordStore], never a bare error. */
+    private fun passwordOf(passwords: NativeWalletPasswords): ByteArray = try {
+        passwords.password()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        throw NativeMoneroException.PasswordStore(e.javaClass.simpleName)
     }
 
     private fun sessionPreconditions(): NativeWalletPasswords {

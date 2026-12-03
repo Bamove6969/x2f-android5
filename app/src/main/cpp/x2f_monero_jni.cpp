@@ -31,6 +31,7 @@
 
 #ifdef X2F_HAVE_WALLET2
 #include <cstdint>
+#include <stdexcept>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -91,10 +92,21 @@ jobjectArray ok(JNIEnv* env, std::vector<std::string> fields) {
     return makeResult(env, fields);
 }
 
+// A JNI call that failed may leave a Java exception pending (OutOfMemoryError); no further JNI call (building
+// the ["ERR", ...] answer) is allowed while it is, so it is cleared and the call answers BAD_ARGUMENT instead.
+bool clearPending(JNIEnv* env) {
+    if (!env->ExceptionCheck()) return false;
+    env->ExceptionClear();
+    return true;
+}
+
 bool readString(JNIEnv* env, jstring s, std::string& out) {
     if (s == nullptr) return false;
     const char* chars = env->GetStringUTFChars(s, nullptr);
-    if (chars == nullptr) return false;
+    if (chars == nullptr) {
+        clearPending(env);
+        return false;
+    }
     out.assign(chars);
     env->ReleaseStringUTFChars(s, chars);
     return true;
@@ -106,6 +118,7 @@ bool readStrings(JNIEnv* env, jobjectArray arr, std::vector<std::string>& out) {
     out.clear();
     for (jsize i = 0; i < n; ++i) {
         auto s = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+        if (clearPending(env)) return false;
         std::string value;
         const bool good = readString(env, s, value);
         if (s != nullptr) env->DeleteLocalRef(s);
@@ -122,8 +135,7 @@ bool readBytes(JNIEnv* env, jbyteArray arr, Out& out) {
     const jsize n = env->GetArrayLength(arr);
     std::vector<char> tmp(static_cast<size_t>(n));
     if (n > 0) env->GetByteArrayRegion(arr, 0, n, reinterpret_cast<jbyte*>(tmp.data()));
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
+    if (clearPending(env)) {
         memwipe(tmp.data(), tmp.size());
         return false;
     }
@@ -354,9 +366,12 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeMakeMultisig(
         if (s.wallet->multisig()) return err(env, "BAD_MULTISIG", "This wallet is already multisig");
         try {
             return ok(env, {s.wallet->make_multisig(s.password, peers, kThreshold)});
-        } catch (const std::exception& e) {
-            // A message that does not parse, is not round 1, or repeats a signer: wallet2 throws before the
-            // wallet changes (initialize_kex runs before any wallet state is touched).
+        } catch (const std::runtime_error& e) {
+            // A message that does not parse, is not round 1, or repeats a signer: wallet2 throws (CHECK_AND_ASSERT_
+            // THROW_MES, tools::error::*) before the wallet changes (initialize_kex runs before any state is
+            // touched). Anything else (bad_alloc, ...) is not the peers' fault: WALLET_ERROR via guarded().
+            return err(env, "BAD_MULTISIG", e.what());
+        } catch (const std::logic_error& e) {
             return err(env, "BAD_MULTISIG", e.what());
         }
     });
@@ -381,8 +396,11 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeExchangeMultisigKeys(
         if (peers.size() != kPeers) return err(env, "BAD_MULTISIG", "expected 2 peers");
         try {
             return ok(env, {s.wallet->exchange_multisig_keys(s.password, peers, false)});
-        } catch (const std::exception& e) {
-            // kex_update refuses messages of another round, from unknown signers, or too few signers.
+        } catch (const std::runtime_error& e) {
+            // kex_update refuses messages of another round, from unknown signers, or too few signers. Other
+            // exceptions are WALLET_ERROR (guarded()).
+            return err(env, "BAD_MULTISIG", e.what());
+        } catch (const std::logic_error& e) {
             return err(env, "BAD_MULTISIG", e.what());
         }
     });

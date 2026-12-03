@@ -4,6 +4,7 @@ import com.x2f.demo.core.security.KeystoreVault
 import java.security.SecureRandom
 import java.util.Base64
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -68,8 +69,14 @@ class NativeWalletPasswords(
     private val vault: NativeWalletPasswordVault,
     private val random: (Int) -> ByteArray = { n -> ByteArray(n).also { SecureRandom().nextBytes(it) } },
 ) {
-    @Synchronized
-    fun password(): ByteArray {
+    /**
+     * Write-if-absent under ONE process-wide lock (not this instance's): every holder of the vault, however many
+     * [NativeWalletPasswords] exist (each LiveTradeGraph makes its own), sees the entry the first writer made. Two
+     * instances racing first use could otherwise write PA then PB, and every wallet saved under PA would never open
+     * again after a restart. What is returned is always what the vault holds after the write (read back), never the
+     * freshly drawn bytes.
+     */
+    fun password(): ByteArray = synchronized(PROCESS_LOCK) {
         vault.read(NATIVE_WALLET_PASSWORD_KEY)?.let { return parse(it) }
         check(!vault.contains(NATIVE_WALLET_PASSWORD_KEY)) { "native wallet password entry is unreadable" }
         val raw = random(PASSWORD_BYTES)
@@ -77,7 +84,7 @@ class NativeWalletPasswords(
         val hex = raw.toLowerHex()
         raw.fill(0)
         vault.write(NATIVE_WALLET_PASSWORD_KEY, hex)
-        return parse(vault.read(NATIVE_WALLET_PASSWORD_KEY) ?: error("native wallet password was not stored"))
+        parse(vault.read(NATIVE_WALLET_PASSWORD_KEY) ?: error("native wallet password was not stored"))
     }
 
     private fun parse(stored: String): ByteArray {
@@ -88,6 +95,8 @@ class NativeWalletPasswords(
     override fun toString(): String = "NativeWalletPasswords"
 
     private companion object {
+        /** Process-wide: the vault entry is one per install, so its creation is serialised across all instances. */
+        val PROCESS_LOCK = Any()
         const val PASSWORD_BYTES = 32
         val PASSWORD_HEX = Regex("^[0-9a-f]{64}$")
     }
@@ -118,9 +127,20 @@ internal fun nativeSessionError(code: String, message: String): Exception {
         NATIVE_ERR_BAD_MULTISIG -> EscrowEngineException(EscrowEngineException.BAD_MULTISIG, detail)
         NATIVE_ERR_NOT_READY -> EscrowEngineException(EscrowEngineException.NOT_READY)
         NATIVE_ERR_BAD_SAVED_SESSION -> EscrowEngineException(EscrowEngineException.BAD_SAVED_SESSION, detail)
-        else -> NativeMoneroException.NativeError(code, detail)
+        in KNOWN_NATIVE_ERRORS -> NativeMoneroException.NativeError(code, detail)
+        // A code this contract does not define is never echoed as `native-error:<whatever the library said>`.
+        else -> NativeMoneroException.NativeError(NATIVE_ERR_UNKNOWN, "${code.take(40)}: $detail")
     }
 }
+
+/** The opaque native codes [nativeSessionError] passes on by name; anything else is [NATIVE_ERR_UNKNOWN]. */
+private val KNOWN_NATIVE_ERRORS = setOf(
+    NATIVE_ERR_NOT_BUILT, NATIVE_ERR_WALLET_NOT_OPEN, NATIVE_ERR_BAD_ARGUMENT, NATIVE_ERR_WALLET,
+    NATIVE_ERR_LINK, NATIVE_ERR_EXCEPTION, NATIVE_ERR_MALFORMED,
+)
+
+/** [nativeSessionError]'s code for a native error code outside the contract. */
+const val NATIVE_ERR_UNKNOWN = "UNKNOWN_NATIVE_ERROR"
 
 private const val MAX_DETAIL = 200
 
@@ -226,9 +246,18 @@ class NativeMultisigSession internal constructor(
         }
     }
 
-    /** Drops the native wallet and wipes its password. The session refuses every call after (`WALLET_NOT_OPEN`). */
-    suspend fun close() {
-        lane { bridge.walletClose(walletId) }
+    @Volatile
+    private var closed = false
+
+    /**
+     * Drops the native wallet and wipes its password (wallet2 runs unattended, so its spend key is decrypted in the
+     * native heap until then). Idempotent; runs even when the caller is cancelled. Every call after it refuses
+     * (`native-error:WALLET_NOT_OPEN`).
+     */
+    override suspend fun close() {
+        if (closed) return
+        closed = true
+        withContext(NonCancellable) { lane { bridge.walletClose(walletId) } }
     }
 
     override fun toString(): String = "NativeMultisigSession(${network.name})"

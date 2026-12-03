@@ -56,4 +56,10 @@ interface MultisigSession {
     suspend fun address(): String
 
     suspend fun save(): SavedMultisigSession
+
+    /**
+     * engine.ts `EscrowSession.close`: releases the wallet (the native one holds its keys in memory). Idempotent;
+     * every call after it may refuse. The party calls it once it stops or fails. The default does nothing (staging).
+     */
+    suspend fun close() {}
 }

@@ -62,9 +62,27 @@ always given the empty path, and `nativeWalletSave` returns wallet2's own encryp
 
 The wallet password is 32 random bytes made once per install by `NativeWalletPasswords`, held only in
 KeystoreVault (entry `x2f_native_wallet_password_v1`, 64 lowercase hex characters, the web's password form). It
+is created write-if-absent under one process-wide lock and read back, so two password stores racing first use
+(each `LiveTradeGraph` makes one) can never leave wallets saved under a password that was then overwritten. It
 crosses JNI as `byte[]`; Kotlin wipes its array after the call, C++ copies it into an `epee::wipeable_string`
-and wipes the temporary buffer. (Device-wide, not per trade as on the web: `createMultisigSession()` is given
-no trade.) wallet2 runs `unattended` (as monero-cpp does): keys stay decrypted in process memory only.
+and wipes the temporary buffer. A store that fails is `native-password-store`.
+
+**Deviation from the web (R27).** The web makes one wallet password per trade (`store.createPassword(code)`,
+`apps/web/src/escrow/store.ts`), kept apart from the party state. Android's is one per install, because
+`EscrowWalletEngine.createMultisigSession()` is given no trade. It is still kept apart from the party state
+(its own vault entry) and never leaves the vault except into a native call. A per-trade password needs the
+trade passed to `createMultisigSession` / `resumeMultisigSession` (and a migration for wallets saved under the
+device password); not done here.
+
+**Network.** Sessions default to `MoneroNetwork.MAINNET` (regtest wallets use the mainnet format too). The app
+has no configured Monero network yet (no BuildConfig field or server setting carries one), so production wiring
+uses the default; `NativeMoneroWalletEngine(network = …)` takes `STAGENET` once such a source exists.
+
+**Closing.** wallet2 runs `unattended` (as monero-cpp does): its keys stay decrypted in native memory, never on
+disk, until the wallet is closed. `MultisigSession.close()` (the web's `EscrowSession.close`) closes it:
+`EscrowParty.stop()` (now `suspend`, run by `EscrowPartyChannel.stop()` under NonCancellable) calls it as
+party.ts `stop()` does, and a party that fails closes its session at once. If Kotlin fails or is cancelled after `nativeWalletCreate` / `nativeWalletOpen` ran (an
+off-contract answer, a cancelled caller), the engine closes that native wallet before the error goes on.
 
 | JNI function | Args | OK fields | wallet2 |
 |---|---|---|---|
@@ -95,7 +113,12 @@ the post-kex verification round) → exchange (consumes round 3: ready). That is
 | `BAD_MULTISIG` | make/exchange messages wallet2 refuses (parse, round, duplicate or unknown signer, too few signers), make on a multisig wallet, exchange before make or after ready, not 2 peers | `EscrowEngineException("bad-multisig")` |
 | `NOT_READY` | address of an unfinished wallet | `EscrowEngineException("not-ready")` |
 | `BAD_SAVED_SESSION` | open of corrupt buffers or under another password; save with no data | `EscrowEngineException("bad-saved-session")` |
-| `WALLET_NOT_OPEN`, `BAD_ARGUMENT`, `WALLET_ERROR`, `NOT_BUILT`, `LINK_ERROR`, `NATIVE_EXCEPTION`, `MALFORMED_RESULT`, any other | | `NativeMoneroException.NativeError` (`native-error:<CODE>`) |
+| `WALLET_NOT_OPEN`, `BAD_ARGUMENT`, `WALLET_ERROR`, `NOT_BUILT`, `LINK_ERROR`, `NATIVE_EXCEPTION`, `MALFORMED_RESULT` | | `NativeMoneroException.NativeError` (`native-error:<CODE>`) |
+| any other code | outside this contract | `native-error:UNKNOWN_NATIVE_ERROR` (the code is never echoed by name) |
+
+In C++, make/exchange report wallet2's refusals (`std::runtime_error` / `std::logic_error`: CHECK_AND_ASSERT
+failures and `tools::error::*`) as `BAD_MULTISIG`; any other exception (e.g. `bad_alloc`) is `WALLET_ERROR`. A
+Java exception left pending by a failed JNI read is cleared and the call answers `BAD_ARGUMENT`.
 
 Kotlin checks what the web's `MoneroMultisigSession` checks before wallet2 sees it (exactly two peers, round-1
 messages, three distinct signer keys own included; at exchange, two distinct round-n messages; the 2-of-3 shape
