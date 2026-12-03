@@ -985,21 +985,41 @@ data class OfferSwitchResultDto(val id: String, val status: String? = null, val 
 @Serializable
 data class OffersSwitchDto(val status: String, val results: List<OfferSwitchResultDto> = emptyList())
 
-/** `POST /v1/offers/:id/take` body: amounts, rates and totals are decimal strings. */
+/**
+ * `POST /v1/offers/:id/take` body: amounts, rates and totals are decimal strings.
+ *
+ * Fields are declared in the order the web sends them (apps/web/src/screens/quote/Quote.tsx `startTake`
+ * builds `{ amountAtomic, centsPerXmr, fiatCents, methodId, currency, <lien>, <fee owed>, giftCardTerms? }`
+ * and useTake.tsx appends `walletId`), so the JSON is byte-for-byte the web's. Absent (null) optional
+ * fields are left out ([X2fJson] `encodeDefaults = false`): the server (trades/take.ts `parseTake`)
+ * refuses any key outside the six required and the five optional ones.
+ *
+ * A buying taker sends [lienRecoveryAtomic] and [buyerFeeOwedAtomic]; a selling taker
+ * [sellerLienRecoveryAtomic] and [sellerFeeOwedAtomic]; each is the figure the quote showed and the
+ * taker accepted, `"0"` for none (409 `lien-recovery-changed` / `fee-owed-changed` on any other).
+ */
 @Serializable
 data class TakeOfferRequest(
     val amountAtomic: String,
-    val walletId: String,
     val centsPerXmr: String,
     val fiatCents: String,
     val methodId: String,
     val currency: String,
-    val giftCardTerms: String? = null,
     val lienRecoveryAtomic: String? = null,
     val sellerLienRecoveryAtomic: String? = null,
+    val buyerFeeOwedAtomic: String? = null,
+    val sellerFeeOwedAtomic: String? = null,
+    /** J-17: the gift-card terms version ticked (`gift-card-terms-unsigned-1`); only on a gift-card offer. */
+    val giftCardTerms: String? = null,
+    val walletId: String,
 )
 
-/** `POST /v1/offers/:id/take` answer. */
+/**
+ * `POST /v1/offers/:id/take` answer (trades/take.ts): the trade's code, the rate and total that locked,
+ * and the growth ceiling. Each optional figure is sent only to the taker it concerns (the buyer's lien
+ * recovery and owed fee to a buying taker, the seller's to a selling taker); absent means none. Every
+ * one of them must be read: a figure dropped here would be a reservation the device never checked.
+ */
 @Serializable
 data class TakeOfferDto(
     val code: String,
@@ -1008,6 +1028,8 @@ data class TakeOfferDto(
     val maxFiatCents: String,
     val lienRecoveryAtomic: String? = null,
     val sellerLienRecoveryAtomic: String? = null,
+    val buyerFeeOwedAtomic: String? = null,
+    val sellerFeeOwedAtomic: String? = null,
 )
 
 // ---------------------------------------------------------------------------------------------
