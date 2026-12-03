@@ -8,6 +8,7 @@ import com.x2f.demo.core.crypto.VerifiedAttestation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -43,7 +44,9 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
         check(jobs.isEmpty()) { "party: already started" }
         transport.onReconnect { scope.launch { step { reconnected() } } }
         jobs = listOf(
-            scope.launch {
+            // Undispatched: the start step holds the mutex before start() returns, so a read (funds()) or a
+            // settle() called right after queues behind it, never meets a party that has not started.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 step { start() }
                 while (isActive && !stopped && party.failure == null) {
                     val raw = try {
