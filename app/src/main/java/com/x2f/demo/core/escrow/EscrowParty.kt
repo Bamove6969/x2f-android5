@@ -332,7 +332,10 @@ class EscrowParty internal constructor(
         if (!this::session.isInitialized) return
         withContext(NonCancellable) {
             try {
-                withTimeoutOrNull(daemonTimeoutMs) { session.close() } // bounded, as in [stop]: a hung close never holds the mutex
+                // Bounded, as in [stop]. A native session's close waits for the wallet thread at most
+                // NATIVE_CLOSE_WAIT_MS of real time and leaves the close queued there, so a call that hangs wallet2
+                // (it cannot be interrupted) never holds this mutex past that bound.
+                withTimeoutOrNull(daemonTimeoutMs) { session.close() }
             } catch (_: Exception) {
             }
         }

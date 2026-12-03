@@ -26,9 +26,11 @@ fun selectEscrowWalletEngine(
     nativeWalletPasswords: NativeWalletPasswords? = null,
     /** The monerod native settlement uses; null (no daemon configured yet) refuses settlement with `unsupported`. */
     nativeDaemonUri: String? = null,
+    /** PEM CA bundle for an https [nativeDaemonUri] (native OpenSSL has no CA store on Android). */
+    nativeDaemonCaFile: String? = null,
 ): EscrowWalletEngine = when (mode) {
     WalletEngineMode.STAGING_TEST ->
         stagingEngineFactory?.invoke()
             ?: throw WalletEngineUnavailableException(mode, "staging test wallet is excluded from release builds")
-    WalletEngineMode.NATIVE_MONERO_JNI -> NativeMoneroWalletEngine(bridge = nativeBridge, walletPasswords = nativeWalletPasswords, daemonUri = nativeDaemonUri)
+    WalletEngineMode.NATIVE_MONERO_JNI -> NativeMoneroWalletEngine(bridge = nativeBridge, walletPasswords = nativeWalletPasswords, daemonUri = nativeDaemonUri, daemonCaFile = nativeDaemonCaFile)
 }

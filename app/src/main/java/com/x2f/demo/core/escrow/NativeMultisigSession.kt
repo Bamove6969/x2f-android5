@@ -3,10 +3,13 @@ package com.x2f.demo.core.escrow
 import com.x2f.demo.core.security.KeystoreVault
 import java.security.SecureRandom
 import java.util.Base64
-import kotlinx.coroutines.CoroutineDispatcher
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withContext
 import com.x2f.demo.core.security.PayoutOutput
 import java.math.BigInteger
@@ -50,7 +53,9 @@ enum class MoneroNetwork(val code: Int, internal val addressTag: Int) {
 
     /**
      * monerod --regtest: a MAINNET wallet (the mainnet address format) that accepts the regtest hard forks at refresh,
-     * as wallet2's own --regtest makes it. Tests only (the web's `regtest` network); the app never selects it.
+     * as wallet2's own --regtest makes it. Tests only (the web's `regtest` network); the app never selects it, and a
+     * library built for the app refuses it (`BAD_ARGUMENT`): only a host test build with -DX2F_ALLOW_REGTEST accepts
+     * network code 3.
      */
     REGTEST(3, 18),
 }
@@ -125,11 +130,43 @@ class NativeWalletPasswords(
     }
 }
 
-/** Process-wide: one native wallet thread however many engines and sessions exist (X2F invariant I15). */
-private val nativeWalletLane = Mutex()
+/**
+ * Process-wide: one native wallet thread however many engines and sessions exist (X2F invariant I15). A wallet2 call
+ * cannot be interrupted (a hung daemon holds it for wallet2's rpc_timeout, 3.5 min, a compile-time constant), so the
+ * calls run on this thread and the caller only waits for them: a caller that is cancelled or times out returns at
+ * once while the call it started finishes on the lane, and a call still queued when its caller goes away never runs.
+ */
+private val nativeWalletThread: ExecutorService = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "x2f-native-wallet").apply { isDaemon = true }
+}
 
-internal suspend fun <T> onNativeWalletLane(dispatcher: CoroutineDispatcher, block: suspend () -> T): T =
-    nativeWalletLane.withLock { withContext(dispatcher) { block() } }
+/** Real-time bound for [queueOnNativeWalletLane] (independent of the caller's dispatcher and its clock). */
+private val nativeWalletTimer: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+    Thread(r, "x2f-native-wallet-timer").apply { isDaemon = true }
+}
+
+/** Runs [block] on the native wallet thread; the caller's cancellation never interrupts a call that started. */
+internal suspend fun <T> onNativeWalletLane(block: () -> T): T =
+    CompletableFuture.supplyAsync(block, nativeWalletThread).await()
+
+/**
+ * Queues [block] on the native wallet thread, where it runs whatever the caller does next (a wallet close must never
+ * be dropped), and waits for it at most [waitMs] of real time, ignoring cancellation. True when it ran in time.
+ */
+internal suspend fun queueOnNativeWalletLane(waitMs: Long, block: () -> Unit): Boolean {
+    val task = CompletableFuture.runAsync(block, nativeWalletThread)
+    val done = CompletableFuture<Boolean>()
+    task.whenComplete { _, _ -> done.complete(true) }
+    val timer = nativeWalletTimer.schedule({ done.complete(false) }, waitMs, TimeUnit.MILLISECONDS)
+    return try {
+        withContext(NonCancellable) { done.await() }
+    } finally {
+        timer.cancel(false)
+    }
+}
+
+/** How long a close waits for the native wallet thread before its caller goes on (the close still runs). */
+internal const val NATIVE_CLOSE_WAIT_MS = 20_000L
 
 /** wallet2's kex message of a round after the first ("MultisigxV2Rn", multisig_kex_msg.cpp). */
 internal const val NATIVE_KEX_ROUND_N_PREFIX = "MultisigxV2Rn"
@@ -182,9 +219,10 @@ class NativeMultisigSession internal constructor(
     private val bridge: MoneroNativeBridge,
     internal val walletId: String,
     private val network: MoneroNetwork,
-    private val walletDispatcher: CoroutineDispatcher,
     /** The monerod the settlement calls use; null refuses them (`unsupported`) before any native call. */
     private val daemonUri: String? = null,
+    /** PEM CA bundle for an https [daemonUri] (see [MoneroNativeBridge.walletConnect]); null: OpenSSL's defaults. */
+    private val daemonCaFile: String? = null,
 ) : MultisigSession {
 
     private data class Info(val isMultisig: Boolean, val ready: Boolean, val threshold: Int, val total: Int) {
@@ -220,7 +258,7 @@ class NativeMultisigSession internal constructor(
         return f[0] to keyHex
     }
 
-    private suspend fun <T> lane(block: suspend () -> T): T = onNativeWalletLane(walletDispatcher, block)
+    private suspend fun <T> lane(block: () -> T): T = onNativeWalletLane(block)
 
     override suspend fun prepare(): String = lane { firstKexMessage().first }
 
@@ -294,7 +332,7 @@ class NativeMultisigSession internal constructor(
         if (connected) return
         val uri = daemonUri ?: throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, NATIVE_NO_DAEMON)
         if (!isDaemonAddress(uri)) throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, "the configured Monero daemon address is refused")
-        ok(bridge.walletConnect(walletId, uri), 0)
+        ok(bridge.walletConnect(walletId, uri, daemonCaFile), 0)
         connected = true
     }
 
@@ -469,6 +507,12 @@ class NativeMultisigSession internal constructor(
             inputSum = tx.inputSum!!.toLongOrRefused(::refuse),
             destinations = outputs,
         )
+        // CheckedTxSet is the only token the native sign accepts. Its expected payouts are the described destinations
+        // themselves, which is sound only because checkLocked above already matched those exact destinations to
+        // the outcome (ReleaseMath.checkTxSet: addresses, amounts after the fee shares, sweep of the whole escrow).
+        // Here it re-checks the shape (one tx, no change, no unlock time, fee within the bound, inputs = payouts +
+        // fee) and carries destinations and fee to C++, which decodes the same hex again and refuses unless they
+        // are what wallet2 will sign.
         val checked = when (val c = CheckedTxSet.check(txSet, description, outputs, bound.min(ReleaseMath.MAX_NETWORK_FEE).toLong())) {
             is TxSetCheckResult.Rejected -> refuse(c.reason)
             is TxSetCheckResult.Passed -> c.txSet
@@ -542,13 +586,15 @@ class NativeMultisigSession internal constructor(
 
     /**
      * Drops the native wallet and wipes its password (wallet2 runs unattended, so its spend key is decrypted in the
-     * native heap until then). Idempotent; runs even when the caller is cancelled. Every call after it refuses
-     * (`native-error:WALLET_NOT_OPEN`).
+     * native heap until then). Idempotent; runs even when the caller is cancelled. It is queued on the wallet thread
+     * and waited for at most [NATIVE_CLOSE_WAIT_MS] (it still runs after a call that hangs the lane). Every call after
+     * it refuses (`native-error:WALLET_NOT_OPEN`).
      */
     override suspend fun close() {
         if (closed) return
         closed = true
-        withContext(NonCancellable) { lane { bridge.walletClose(walletId) } }
+        // Queued, so it runs even when a hung call holds the lane past the wait (or the caller gives up waiting).
+        queueOnNativeWalletLane(NATIVE_CLOSE_WAIT_MS) { bridge.walletClose(walletId) }
     }
 
     override fun toString(): String = "NativeMultisigSession(${network.name})"
@@ -581,9 +627,21 @@ internal fun isBoundedHex(value: String, max: Int, magicHex: String): Boolean =
     value.length in (magicHex.length + 2)..max && value.length % 2 == 0 && value.startsWith(magicHex) &&
         value.all { it in '0'..'9' || it in 'a'..'f' }
 
-/** An http(s) daemon address with a host, no credentials, no whitespace, at most 256 chars. */
-internal fun isDaemonAddress(uri: String): Boolean =
-    uri.length <= 256 && Regex("^https?://[A-Za-z0-9.\\-]+(:[0-9]{1,5})?/?$").matches(uri)
+/**
+ * A daemon address with a host, no credentials, no whitespace, at most 256 chars: `https://` anywhere (TLS verified
+ * natively, never autodetected), `http://` only to a loopback (`localhost`, 127.0.0.0/8) or `.onion` host. The C++
+ * side (daemonTransport) applies the same rule again.
+ */
+internal fun isDaemonAddress(uri: String): Boolean {
+    if (uri.length > 256) return false
+    val m = DAEMON_ADDRESS.matchEntire(uri) ?: return false
+    if (m.groupValues[1] == "https") return true
+    val host = m.groupValues[2]
+    return host == "localhost" || host.endsWith(".onion") && host.length > 6 || LOOPBACK_V4.matches(host)
+}
+
+private val DAEMON_ADDRESS = Regex("^(https?)://([A-Za-z0-9.\\-]+)(:[0-9]{1,5})?/?$")
+private val LOOPBACK_V4 = Regex("^127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$")
 
 /** A primary (not sub-, not integrated) address of [network]: 95 base58 chars decoding to tag + 2 keys + checksum. */
 internal fun isPrimaryAddress(address: String, network: MoneroNetwork): Boolean {

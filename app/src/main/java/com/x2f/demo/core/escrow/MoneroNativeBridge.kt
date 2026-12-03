@@ -86,7 +86,11 @@ interface MoneroNativeBridge {
         unsignedTxHex: String,
     ): NativeCallResult
 
-    /** Signs exactly [CheckedTxSet.unsignedTxHex], which already passed [CheckedTxSet.check]. */
+    /**
+     * Signs exactly [CheckedTxSet.unsignedTxHex], which already passed [CheckedTxSet.check]. The native side decodes it
+     * again and refuses (`BAD_TX_SET`) unless its destinations, fee and input sum are the checked ones, it has no
+     * change or unlock time, and no paid output goes to the change address.
+     */
     fun signMultisigTxHex(
         tradeCode: String,
         escrowAddress: String,
@@ -129,8 +133,13 @@ interface MoneroNativeBridge {
     // ── contract v3: settlement ([NativeMultisigSession] sync / export / import / build / check / sign / submit) ──
     // The defaults refuse, so a bridge written against v2 can never fake a settlement call.
 
-    /** wallet2 `init(daemonAddress, untrusted)` and `set_offline(false)`. A wallet is offline until this. */
-    fun walletConnect(walletId: String, daemonAddress: String): NativeCallResult = v3Missing()
+    /**
+     * wallet2 `init(daemonAddress, untrusted)` and `set_offline(false)`. A wallet is offline until this. TLS is never
+     * autodetected: `https://` requires a certificate that verifies against the CAs with a host name check, `http://`
+     * is refused (`BAD_ARGUMENT`) unless the host is loopback or `.onion`. [caFile]: an absolute path to a PEM CA
+     * bundle (OpenSSL `SSL_CERT_FILE`); Android gives native OpenSSL no CA store, so https needs one there.
+     */
+    fun walletConnect(walletId: String, daemonAddress: String, caFile: String? = null): NativeCallResult = v3Missing()
 
     /** wallet2 `refresh` (pool included); `DAEMON_UNAVAILABLE` on any failure. */
     fun walletRefresh(walletId: String): NativeCallResult = v3Missing()
@@ -405,6 +414,7 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
             txSet.unsignedTxHex,
             txSet.destinations.map { it.address }.toTypedArray(),
             txSet.destinations.map { it.atomicAmount }.toLongArray(),
+            txSet.fee,
         )
     }
 
@@ -430,8 +440,8 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
 
     override fun multisigAddress(walletId: String): NativeCallResult = call { nativeMultisigAddress(walletId) }
 
-    override fun walletConnect(walletId: String, daemonAddress: String): NativeCallResult =
-        call { nativeWalletConnect(walletId, daemonAddress) }
+    override fun walletConnect(walletId: String, daemonAddress: String, caFile: String?): NativeCallResult =
+        call { nativeWalletConnect(walletId, daemonAddress, caFile ?: "") }
 
     override fun walletRefresh(walletId: String): NativeCallResult = call { nativeWalletRefresh(walletId) }
 
@@ -534,7 +544,7 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
     private external fun nativeMultisigAddress(walletId: String): Array<String?>?
 
     @JvmStatic
-    private external fun nativeWalletConnect(walletId: String, daemonAddress: String): Array<String?>?
+    private external fun nativeWalletConnect(walletId: String, daemonAddress: String, caFile: String): Array<String?>?
 
     @JvmStatic
     private external fun nativeWalletRefresh(walletId: String): Array<String?>?
@@ -578,5 +588,6 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
         unsignedTxHex: String,
         payoutAddresses: Array<String>,
         payoutAtomicAmounts: LongArray,
+        feeAtomic: Long,
     ): Array<String?>?
 }

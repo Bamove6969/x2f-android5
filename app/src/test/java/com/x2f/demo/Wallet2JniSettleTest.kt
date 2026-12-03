@@ -10,7 +10,14 @@ import com.x2f.demo.core.escrow.NativeMoneroWalletEngine
 import com.x2f.demo.core.escrow.NativeWalletPasswords
 import com.x2f.demo.core.escrow.Payout
 import com.x2f.demo.core.escrow.ReleaseMath
+import com.x2f.demo.core.escrow.CheckedTxSet
+import com.x2f.demo.core.escrow.NATIVE_ERR_BAD_TX_SET
+import com.x2f.demo.core.escrow.NativeCallResult
+import com.x2f.demo.core.escrow.NativeMultisigSession
+import com.x2f.demo.core.escrow.TxSetCheckResult
+import com.x2f.demo.core.escrow.TxSetDescription
 import com.x2f.demo.core.escrow.TxStatus
+import com.x2f.demo.core.security.PayoutOutput
 import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.Proxy
@@ -58,6 +65,28 @@ class Wallet2JniSettleTest {
         rpc("generateblocks", """{"amount_of_blocks":$blocks,"wallet_address":"$to","starting_nonce":0}""")
     }
 
+    /**
+     * A fresh regtest chain has too few outputs for a ring (create_transactions_2: "not enough outputs to use"):
+     * mine it to at least [PRE_MINE_HEIGHT] first (the README recipe does the same).
+     */
+    private fun preMine(to: String) {
+        val height = Regex("\"height\"\\s*:\\s*([0-9]+)").find(rpc("get_info", "{}"))!!.groupValues[1].toInt()
+        if (height < PRE_MINE_HEIGHT) mine(PRE_MINE_HEIGHT - height, to)
+    }
+
+    private fun checked(hex: String, d: TxSetDescription): CheckedTxSet =
+        when (val c = CheckedTxSet.check(hex, d, d.destinations, ReleaseMath.MAX_NETWORK_FEE.toLong())) {
+            is TxSetCheckResult.Passed -> c.txSet
+            is TxSetCheckResult.Rejected -> throw AssertionError("the forged description must pass Kotlin's check: ${c.reason}")
+        }
+
+    /** The native sign gate's answer: only `BAD_TX_SET` is a refusal by the gate (anything else got past it). */
+    private fun gate(walletId: String, escrow: String, set: CheckedTxSet): String =
+        when (val r = JniMoneroNativeBridge.signMultisigTxHex(walletId, escrow, set)) {
+            is NativeCallResult.Err -> r.code
+            is NativeCallResult.Ok -> "signed"
+        }
+
     private suspend fun code(block: suspend () -> Unit): String = try {
         block()
         "ok"
@@ -88,6 +117,7 @@ class Wallet2JniSettleTest {
         val buyer = s[0]
         val seller = s[1]
         try {
+            preMine(otherAddress)
             // Funds: one coinbase output to the escrow, then 70 blocks elsewhere (decoys, and the 60-block unlock).
             mine(1, escrow)
             mine(70, otherAddress)
@@ -122,6 +152,41 @@ class Wallet2JniSettleTest {
 
             val bound = buyer.checkRelease(built.txSet, payouts)
             assertTrue(bound >= built.feeAtomic!!)
+
+            // The C++ sign gate on its own, below every Kotlin check: each forged input is BAD_TX_SET there, and
+            // nothing is signed (the real sign below still works with the same nonces).
+            val buyerId = (buyer as NativeMultisigSession).walletId
+            val sellerId = (seller as NativeMultisigSession).walletId
+            val real = TxSetDescription.fromFields((JniMoneroNativeBridge.describeMultisigTxSet(buyerId, built.txSet) as NativeCallResult.Ok).fields)!!
+            assertEquals(built.feeAtomic!!.toLong(), real.fee)
+            val (d0, d1) = real.destinations
+            // A CheckedTxSet whose destinations are not the hex's (amounts moved between the payees).
+            val moved = real.copy(destinations = listOf(PayoutOutput(d0.address, d0.atomicAmount - 1), PayoutOutput(d1.address, d1.atomicAmount + 1)))
+            assertEquals(NATIVE_ERR_BAD_TX_SET, gate(buyerId, escrow, checked(built.txSet, moved)))
+            // The right set for another escrow's wallet.
+            assertEquals(NATIVE_ERR_BAD_TX_SET, gate(buyerId, payeeAddress, checked(built.txSet, real)))
+            // The right destinations with another fee (and the input sum that fee implies).
+            val feePlus = real.copy(fee = real.fee + 1, inputSum = real.inputSum + 1)
+            assertEquals(NATIVE_ERR_BAD_TX_SET, gate(buyerId, escrow, checked(built.txSet, feePlus)))
+            // B1: change_dts pointed at the first payee (amount 0) makes wallet2 derive that payout with the escrow's
+            // view key, so the payee would never see it: describe and sign both refuse it.
+            for (mode in listOf("change-to-first-dest", "change-amount", "unlock-time")) {
+                val forged = Wallet2TestHooks.tamper(sellerId, built.txSet, mode)
+                val described = JniMoneroNativeBridge.describeMultisigTxSet(buyerId, forged)
+                if (mode == "change-to-first-dest") {
+                    assertEquals(mode, NATIVE_ERR_BAD_TX_SET, (described as NativeCallResult.Err).code)
+                } else {
+                    // Described as it is (Kotlin's check refuses it); the gate must refuse it too.
+                    val d = TxSetDescription.fromFields((described as NativeCallResult.Ok).fields)!!
+                    assertTrue(mode, d.changeAmount != 0L || d.unlockTime != 0L)
+                    assertEquals(EscrowEngineException.PAYOUT_MISMATCH, code { buyer.signRelease(forged, payouts, bound) })
+                }
+                assertEquals(mode, NATIVE_ERR_BAD_TX_SET, gate(buyerId, escrow, checked(forged, real)))
+            }
+            // An input whose key image is not the one of the output this wallet holds at that index.
+            val unbound = Wallet2TestHooks.tamper(sellerId, built.txSet, "source-key-image")
+            assertEquals(NATIVE_ERR_BAD_TX_SET, (JniMoneroNativeBridge.describeMultisigTxSet(buyerId, unbound) as NativeCallResult.Err).code)
+            assertEquals(NATIVE_ERR_BAD_TX_SET, gate(buyerId, escrow, checked(unbound, real)))
             val signed = buyer.signRelease(built.txSet, payouts, bound)
             assertEquals(signed.txHash, buyer.submit(signed.signedHex))
             assertEquals(TxStatus.POOL, buyer.txStatus(signed.txHash))
@@ -145,5 +210,9 @@ class Wallet2JniSettleTest {
             payee.forEach { it.close() }
             other.forEach { it.close() }
         }
+    }
+
+    private companion object {
+        const val PRE_MINE_HEIGHT = 300
     }
 }

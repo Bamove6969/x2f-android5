@@ -54,7 +54,7 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
     }
 
     private val wallets = HashMap<String, Wallet>()
-    val calls = mutableListOf<String>()
+    val calls: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
     val overrides = HashMap<String, NativeCallResult>()
 
     /** One-shot answers per call name, used before [overrides] (scripts a sequence of answers). */
@@ -73,6 +73,7 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
     val openWallets: Set<String> get() = wallets.keys
 
     /** Runs right after a create/open succeeded natively (to cancel the caller at the worst moment). */
+    @Volatile
     var afterOpen: (() -> Unit)? = null
 
     /** Create/open succeed natively but answer a field the contract does not have. */
@@ -259,11 +260,15 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
 
     private fun balanceOf(w: Wallet): BigInteger = chain.balances[addressOf(w)] ?: BigInteger.ZERO
 
-    override fun walletConnect(walletId: String, daemonAddress: String): NativeCallResult = call("connect") {
+    override fun walletConnect(walletId: String, daemonAddress: String, caFile: String?): NativeCallResult = call("connect") {
         withWallet(walletId) { w -> w.connected = true; daemons += daemonAddress; ok() }
     }
 
-    override fun walletRefresh(walletId: String): NativeCallResult = call("refresh") { online(walletId) { ok() } }
+    /** Runs inside the native refresh (on the wallet thread), e.g. to block it as a hung daemon would. */
+    @Volatile
+    var beforeRefresh: (() -> Unit)? = null
+
+    override fun walletRefresh(walletId: String): NativeCallResult = call("refresh") { beforeRefresh?.invoke(); online(walletId) { ok() } }
 
     override fun walletBalance(walletId: String): NativeCallResult = call("balance") {
         readyOr(walletId) { w ->

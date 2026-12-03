@@ -65,7 +65,6 @@ private fun nativeEngine(
 ): NativeMoneroWalletEngine {
     return NativeMoneroWalletEngine(
         bridge = bridge,
-        walletDispatcher = Dispatchers.Unconfined,
         walletPasswords = passwords,
         network = network,
         newWalletId = { "w${walletIds.incrementAndGet()}" },
@@ -339,7 +338,7 @@ class NativeMultisigSessionTest {
         bridge.offContractOpenAnswer = false
 
         // The caller is cancelled while the native create runs: the wallet it made is closed, not leaked.
-        val dispatched = NativeMoneroWalletEngine(bridge = bridge, walletDispatcher = Dispatchers.Default, walletPasswords = passwords)
+        val dispatched = NativeMoneroWalletEngine(bridge = bridge, walletPasswords = passwords)
         for (open in listOf<suspend () -> Unit>({ dispatched.createMultisigSession() }, { dispatched.resumeMultisigSession(saved) })) {
             lateinit var job: kotlinx.coroutines.Job
             bridge.afterOpen = { job.cancel() }

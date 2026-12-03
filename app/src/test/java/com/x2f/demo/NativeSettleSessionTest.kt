@@ -14,8 +14,10 @@ import com.x2f.demo.core.escrow.NativeWalletPasswords
 import com.x2f.demo.core.escrow.Payout
 import com.x2f.demo.core.escrow.ReleaseMath
 import com.x2f.demo.core.escrow.TxStatus
+import com.x2f.demo.core.escrow.isDaemonAddress
 import java.math.BigInteger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,7 +35,6 @@ class NativeSettleSessionTest {
 
     private fun engine(daemon: String? = "http://127.0.0.1:18081") = NativeMoneroWalletEngine(
         bridge = bridge,
-        walletDispatcher = Dispatchers.Unconfined,
         walletPasswords = NativeWalletPasswords(MemoryPasswordVault()),
         newWalletId = { "s${ids++}" },
         daemonUri = daemon,
@@ -261,10 +262,47 @@ class NativeSettleSessionTest {
         assertEquals(total, s[0].incoming().single().amountAtomic)
         assertFalse(s[0].spentBy("a".repeat(64)))
         // A daemon address that is not a plain http(s) host is refused the same way.
-        val t = trio(daemon = "http://user:pw@node.example:18081")
+        // So is plain http to anything but loopback or .onion (TLS is never optional off this device or Tor).
+        for (refused in listOf("http://user:pw@node.example:18081", "http://node.example:18081", "http://10.0.0.2:18081", "http://127.0.0.1.example:18081", "ftp://127.0.0.1:18081")) {
+            val t = trio(daemon = refused)
+            bridge.calls.clear()
+            assertEquals(refused, EscrowEngineException.UNSUPPORTED, code { t[0].sync() })
+            assertFalse(refused, bridge.calls.contains("connect"))
+            t.forEach { it.close() }
+        }
+    }
+
+    @Test
+    fun theDaemonAddressRuleIsHttpsOrALocalOrOnionHttp() {
+        for (ok in listOf("https://node.example:18089", "https://node.example", "http://127.0.0.1:18081", "http://127.8.9.10/", "http://localhost:18081", "http://abcdefghijklmnop.onion:18081")) {
+            assertTrue(ok, isDaemonAddress(ok))
+        }
+        for (no in listOf("http://node.example:18081", "http://192.168.1.2:18081", "http://.onion", "http://127.0.0:18081", "https://", "https://a b", "https://user@node.example")) {
+            assertFalse(no, isDaemonAddress(no))
+        }
+    }
+
+    @Test
+    fun aCallerThatGivesUpOnAHungWalletCallReturnsWhileTheCloseStaysQueued() = runBlocking {
+        val s = trio()
+        val release = java.util.concurrent.CountDownLatch(1)
+        bridge.beforeRefresh = { release.await() }
+        // wallet2 blocks (a hung daemon): the caller's timeout returns at once, the lane stays busy.
+        val started = System.nanoTime()
+        assertEquals(null, kotlinx.coroutines.withTimeoutOrNull(200) { s[0].sync() })
+        assertTrue(System.nanoTime() - started < 5_000_000_000L)
+        // A call queued behind it and abandoned never runs.
         bridge.calls.clear()
-        assertEquals(EscrowEngineException.UNSUPPORTED, code { t[0].sync() })
-        assertFalse(bridge.calls.contains("connect"))
+        assertEquals(null, kotlinx.coroutines.withTimeoutOrNull(100) { s[1].exportState() })
+        // The close is queued: it runs once the hung call returns, never dropped.
+        val closing = launch(Dispatchers.Default) { s[0].close() }
+        assertFalse(bridge.calls.contains("close"))
+        bridge.beforeRefresh = null
+        release.countDown()
+        closing.join()
+        assertTrue(bridge.calls.contains("close"))
+        assertFalse("an abandoned queued call ran", bridge.calls.contains("export"))
+        s.drop(1).forEach { it.close() }
     }
 
     @Test

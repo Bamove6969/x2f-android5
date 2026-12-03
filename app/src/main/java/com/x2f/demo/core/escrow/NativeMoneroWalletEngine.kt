@@ -12,10 +12,6 @@ import java.security.PublicKey
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
 
 /**
  * First-round multisig message prefix X2F requires from wallet2
@@ -124,7 +120,6 @@ sealed class NativeMoneroException(
 class NativeMoneroWalletEngine(
     private val bridge: MoneroNativeBridge = JniMoneroNativeBridge,
     private val rulingVerifier: Ed25519RulingVerifier = JcaEd25519RulingVerifier(),
-    private val walletDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxFeeAtomic: Long = MAX_NETWORK_FEE_ATOMIC,
     /** The wallets' password (KeystoreVault); null refuses every multisig session (`unsupported`). */
     private val walletPasswords: NativeWalletPasswords? = null,
@@ -136,6 +131,8 @@ class NativeMoneroWalletEngine(
      * native call; setup never needs it.
      */
     private val daemonUri: String? = null,
+    /** PEM CA bundle for an https [daemonUri] (native OpenSSL has no CA store on Android); see [MoneroNativeBridge.walletConnect]. */
+    private val daemonCaFile: String? = null,
 ) : EscrowWalletEngine {
 
     override val mode: WalletEngineMode = WalletEngineMode.NATIVE_MONERO_JNI
@@ -314,9 +311,11 @@ class NativeMoneroWalletEngine(
                 refused = result is NativeCallResult.Err
                 expectEmptyOk(result)
             }
-            return NativeMultisigSession(bridge, walletId, network, walletDispatcher, daemonUri)
+            return NativeMultisigSession(bridge, walletId, network, daemonUri, daemonCaFile)
         } catch (e: Throwable) {
-            if (!refused) withContext(NonCancellable) { onWalletLane { bridge.walletClose(walletId) } }
+            // Queued behind the create/open (which finishes on the wallet thread even when this caller was
+            // cancelled), so it always runs; the wait for it is bounded in real time.
+            if (!refused) queueOnNativeWalletLane(NATIVE_CLOSE_WAIT_MS) { bridge.walletClose(walletId) }
             throw e
         }
     }
@@ -410,7 +409,7 @@ class NativeMoneroWalletEngine(
     }
 
     /** The process-wide lane shared with every [NativeMultisigSession] (one wallet thread, I15). */
-    private suspend fun <T> onWalletLane(block: suspend () -> T): T = onNativeWalletLane(walletDispatcher, block)
+    private suspend fun <T> onWalletLane(block: () -> T): T = onNativeWalletLane(block)
 
     private fun okFieldsOrThrow(result: NativeCallResult, expected: Int): List<String> = when (result) {
         is NativeCallResult.Err -> throw NativeMoneroException.NativeError(result.code, result.message)
