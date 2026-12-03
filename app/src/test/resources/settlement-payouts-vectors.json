@@ -1,0 +1,1275 @@
+{
+  "source": "Bamove6969/X2F@a412b7c5f41ab069901b8c24bdf6d38ccba6ed2b packages/trade/src/payouts.ts, money.ts, feeOwed.ts; packages/core/src/fees.ts",
+  "generator": "payoutsFor over each input (sellerFundsAtomic and feeAtomic from escrowPlan); result is payouts or error (a RangeError message)",
+  "maxNetworkFeeAtomic": "10000000000",
+  "scalars": {
+    "feeFor": [
+      {
+        "amountAtomic": "0",
+        "feeAtomic": "0"
+      },
+      {
+        "amountAtomic": "1",
+        "feeAtomic": "0"
+      },
+      {
+        "amountAtomic": "99",
+        "feeAtomic": "0"
+      },
+      {
+        "amountAtomic": "100",
+        "feeAtomic": "1"
+      },
+      {
+        "amountAtomic": "199",
+        "feeAtomic": "1"
+      },
+      {
+        "amountAtomic": "1000000000300",
+        "feeAtomic": "10000000003"
+      }
+    ],
+    "feeSplit": [
+      {
+        "feeAtomic": "0",
+        "feeWalletAtomic": "0",
+        "payrollAtomic": "0"
+      },
+      {
+        "feeAtomic": "1",
+        "feeWalletAtomic": "1",
+        "payrollAtomic": "0"
+      },
+      {
+        "feeAtomic": "2",
+        "feeWalletAtomic": "1",
+        "payrollAtomic": "1"
+      },
+      {
+        "feeAtomic": "3",
+        "feeWalletAtomic": "2",
+        "payrollAtomic": "1"
+      },
+      {
+        "feeAtomic": "10000000003",
+        "feeWalletAtomic": "5000000002",
+        "payrollAtomic": "5000000001"
+      }
+    ],
+    "lienRecoveryCap": [
+      {
+        "proceedsAtomic": "0",
+        "capAtomic": "0"
+      },
+      {
+        "proceedsAtomic": "10000000001",
+        "capAtomic": "0"
+      },
+      {
+        "proceedsAtomic": "10000000002",
+        "capAtomic": "1"
+      },
+      {
+        "proceedsAtomic": "1000000000000",
+        "capAtomic": "989999999999"
+      }
+    ],
+    "sellerLienRecoveryCap": [
+      {
+        "takeAmountAtomic": "0",
+        "capAtomic": "0"
+      },
+      {
+        "takeAmountAtomic": "1",
+        "capAtomic": "1"
+      },
+      {
+        "takeAmountAtomic": "1000000000000",
+        "capAtomic": "1000000000000"
+      }
+    ],
+    "escrowPlan": [
+      {
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "sellerLienRecoveryAtomic": "0",
+        "sellerFeeOwedAtomic": "0",
+        "sellerFundsAtomic": "1010000000000",
+        "feeAtomic": "10000000000"
+      },
+      {
+        "amountAtomic": "1000000000000",
+        "poster": "buyer",
+        "sellerLienRecoveryAtomic": "0",
+        "sellerFeeOwedAtomic": "0",
+        "sellerFundsAtomic": "1000000000000",
+        "feeAtomic": "10000000000"
+      },
+      {
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "sellerLienRecoveryAtomic": "30000000000",
+        "sellerFeeOwedAtomic": "4000000000",
+        "sellerFundsAtomic": "1044000000000",
+        "feeAtomic": "10000000000"
+      },
+      {
+        "amountAtomic": "1000000000300",
+        "poster": "buyer",
+        "sellerLienRecoveryAtomic": "5",
+        "sellerFeeOwedAtomic": "0",
+        "sellerFundsAtomic": "1000000000305",
+        "feeAtomic": "10000000003"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "release-seller-ad-exact",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "1000000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        }
+      ]
+    },
+    {
+      "name": "release-buyer-ad-surplus",
+      "sellerFundsAtomic": "1000000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "buyer",
+        "balanceAtomic": "1000000000007",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "990000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "7",
+          "bearsNetworkFee": false
+        }
+      ]
+    },
+    {
+      "name": "dispute-buyer-surplus",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "dispute-buyer",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000123",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "1000000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "123",
+          "bearsNetworkFee": false
+        }
+      ]
+    },
+    {
+      "name": "release-underfunded",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1009999999999",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+      },
+      "error": "underfunded"
+    },
+    {
+      "name": "release-odd-fee",
+      "sellerFundsAtomic": "1010000000303",
+      "feeAtomic": "10000000003",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000300",
+        "poster": "seller",
+        "balanceAtomic": "1010000000303",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "1000000000300",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000002",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000001",
+          "bearsNetworkFee": true
+        }
+      ]
+    },
+    {
+      "name": "release-odd-fee-buyer-ad",
+      "sellerFundsAtomic": "1000000000100",
+      "feeAtomic": "10000000001",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000100",
+        "poster": "buyer",
+        "balanceAtomic": "1000000000100",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "990000000099",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000001",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        }
+      ]
+    },
+    {
+      "name": "buyer-recovery-at-cap",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "989999999999"
+        }
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "10000000001",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "989999999999",
+          "bearsNetworkFee": true
+        }
+      ]
+    },
+    {
+      "name": "buyer-recovery-over-cap",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "990000000000"
+        }
+      },
+      "error": "bad recovery amount"
+    },
+    {
+      "name": "buyer-recovery-at-cap-buyer-ad",
+      "sellerFundsAtomic": "1000000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "buyer",
+        "balanceAtomic": "1000000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "979999999999"
+        }
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "10000000001",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "979999999999",
+          "bearsNetworkFee": true
+        }
+      ]
+    },
+    {
+      "name": "buyer-recovery-over-cap-buyer-ad",
+      "sellerFundsAtomic": "1000000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "buyer",
+        "balanceAtomic": "1000000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "980000000000"
+        }
+      },
+      "error": "bad recovery amount"
+    },
+    {
+      "name": "buyer-recovery-at-min",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "dispute-buyer",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "10000000000"
+        }
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "990000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "10000000000",
+          "bearsNetworkFee": true
+        }
+      ]
+    },
+    {
+      "name": "buyer-recovery-below-min",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "9999999999"
+        }
+      },
+      "error": "bad recovery amount"
+    },
+    {
+      "name": "seller-recovery-at-cap",
+      "sellerFundsAtomic": "2010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "2010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "1000000000000"
+        }
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "1000000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "1000000000000",
+          "bearsNetworkFee": true
+        }
+      ]
+    },
+    {
+      "name": "seller-recovery-over-cap",
+      "sellerFundsAtomic": "2010000000001",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "2010000000001",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "1000000000001"
+        }
+      },
+      "error": "bad recovery amount"
+    },
+    {
+      "name": "seller-recovery-below-min",
+      "sellerFundsAtomic": "1019999999999",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1019999999999",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "9999999999"
+        }
+      },
+      "error": "bad recovery amount"
+    },
+    {
+      "name": "owed-fees-both",
+      "sellerFundsAtomic": "1012000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1012000000005",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "buyerFeeOwedAtomic": "3000000001",
+        "sellerFeeOwedAtomic": "2000000000"
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "996999999999",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "7500000001",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "7500000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "5",
+          "bearsNetworkFee": false
+        }
+      ]
+    },
+    {
+      "name": "buyer-recovery-plus-owed-at-cap",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "989999999992"
+        },
+        "buyerFeeOwedAtomic": "7"
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "10000000001",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000004",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000003",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "989999999992",
+          "bearsNetworkFee": true
+        }
+      ]
+    },
+    {
+      "name": "buyer-recovery-plus-owed-over-cap",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "989999999992"
+        },
+        "buyerFeeOwedAtomic": "8"
+      },
+      "error": "bad owed fee"
+    },
+    {
+      "name": "buyer-owed-alone-over-cap",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "buyerFeeOwedAtomic": "990000000000"
+      },
+      "error": "bad owed fee"
+    },
+    {
+      "name": "seller-recovery-plus-owed-at-cap",
+      "sellerFundsAtomic": "2010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "2010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "999999999991"
+        },
+        "sellerFeeOwedAtomic": "9"
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "1000000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000005",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000004",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "999999999991",
+          "bearsNetworkFee": true
+        }
+      ]
+    },
+    {
+      "name": "seller-recovery-plus-owed-over-cap",
+      "sellerFundsAtomic": "2010000000001",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "2010000000001",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "999999999991"
+        },
+        "sellerFeeOwedAtomic": "10"
+      },
+      "error": "bad owed fee"
+    },
+    {
+      "name": "buyer-recovery-to-buyer-payout",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "10000000000"
+        }
+      },
+      "error": "bad recovery address"
+    },
+    {
+      "name": "seller-recovery-to-buyer-payout",
+      "sellerFundsAtomic": "1020000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1020000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerLienRecovery": {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "10000000000"
+        }
+      },
+      "error": "bad recovery address"
+    },
+    {
+      "name": "buyer-recovery-to-seller-refund",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "10000000000"
+        }
+      },
+      "error": "bad recovery address"
+    },
+    {
+      "name": "seller-recovery-to-seller-refund",
+      "sellerFundsAtomic": "1020000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1020000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerLienRecovery": {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "10000000000"
+        }
+      },
+      "error": "bad recovery address"
+    },
+    {
+      "name": "buyer-recovery-to-fee-wallet",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "10000000000"
+        }
+      },
+      "error": "bad recovery address"
+    },
+    {
+      "name": "seller-recovery-to-fee-wallet",
+      "sellerFundsAtomic": "1020000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1020000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerLienRecovery": {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "10000000000"
+        }
+      },
+      "error": "bad recovery address"
+    },
+    {
+      "name": "buyer-recovery-to-payroll-wallet",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1010000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "10000000000"
+        }
+      },
+      "error": "bad recovery address"
+    },
+    {
+      "name": "seller-recovery-to-payroll-wallet",
+      "sellerFundsAtomic": "1020000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1020000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerLienRecovery": {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "10000000000"
+        }
+      },
+      "error": "bad recovery address"
+    },
+    {
+      "name": "seller-recovery-to-buyer-recovery-address",
+      "sellerFundsAtomic": "1020000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1020000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "10000000000"
+        },
+        "sellerLienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "10000000000"
+        }
+      },
+      "error": "bad recovery address"
+    },
+    {
+      "name": "both-recoveries-exact-funds",
+      "sellerFundsAtomic": "1040000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1040000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "20000000000"
+        },
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "30000000000"
+        }
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "980000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "20000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "30000000000",
+          "bearsNetworkFee": true
+        }
+      ]
+    },
+    {
+      "name": "seller-recovery-surplus",
+      "sellerFundsAtomic": "1030000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "dispute-buyer",
+        "amountAtomic": "1000000000000",
+        "poster": "buyer",
+        "balanceAtomic": "1030000000011",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "30000000000"
+        }
+      },
+      "payouts": [
+        {
+          "address": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "amountAtomic": "990000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "amountAtomic": "5000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "30000000000",
+          "bearsNetworkFee": true
+        },
+        {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "11",
+          "bearsNetworkFee": false
+        }
+      ]
+    },
+    {
+      "name": "seller-recovery-underfunded",
+      "sellerFundsAtomic": "1040000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1039999999999",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "30000000000"
+        }
+      },
+      "error": "underfunded"
+    },
+    {
+      "name": "seller-owed-underfunded",
+      "sellerFundsAtomic": "1014000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "release",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1013999999999",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "sellerFeeOwedAtomic": "4000000000"
+      },
+      "error": "underfunded"
+    },
+    {
+      "name": "mutual-cancel-with-recovery-and-owed",
+      "sellerFundsAtomic": "1042000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "mutual-cancel",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1042000000013",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "20000000000"
+        },
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "30000000000"
+        },
+        "buyerFeeOwedAtomic": "1000000000",
+        "sellerFeeOwedAtomic": "2000000000"
+      },
+      "payouts": [
+        {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "1042000000013",
+          "bearsNetworkFee": false
+        }
+      ]
+    },
+    {
+      "name": "buyer-cancel-with-recovery-and-owed",
+      "sellerFundsAtomic": "1042000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "buyer-cancel",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1042000000013",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "20000000000"
+        },
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "30000000000"
+        },
+        "buyerFeeOwedAtomic": "1000000000",
+        "sellerFeeOwedAtomic": "2000000000"
+      },
+      "payouts": [
+        {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "1042000000013",
+          "bearsNetworkFee": false
+        }
+      ]
+    },
+    {
+      "name": "auto-refund-with-recovery-and-owed",
+      "sellerFundsAtomic": "1042000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "auto-refund",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1042000000013",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "20000000000"
+        },
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "30000000000"
+        },
+        "buyerFeeOwedAtomic": "1000000000",
+        "sellerFeeOwedAtomic": "2000000000"
+      },
+      "payouts": [
+        {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "1042000000013",
+          "bearsNetworkFee": false
+        }
+      ]
+    },
+    {
+      "name": "lapse-refund-with-recovery-and-owed",
+      "sellerFundsAtomic": "1042000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "lapse-refund",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1042000000013",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "20000000000"
+        },
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "30000000000"
+        },
+        "buyerFeeOwedAtomic": "1000000000",
+        "sellerFeeOwedAtomic": "2000000000"
+      },
+      "payouts": [
+        {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "1042000000013",
+          "bearsNetworkFee": false
+        }
+      ]
+    },
+    {
+      "name": "dispute-seller-with-recovery-and-owed",
+      "sellerFundsAtomic": "1042000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "dispute-seller",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "1042000000013",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "lienRecovery": {
+          "address": "8EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "amountAtomic": "20000000000"
+        },
+        "sellerLienRecovery": {
+          "address": "8GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "amountAtomic": "30000000000"
+        },
+        "buyerFeeOwedAtomic": "1000000000",
+        "sellerFeeOwedAtomic": "2000000000"
+      },
+      "payouts": [
+        {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "1042000000013",
+          "bearsNetworkFee": false
+        }
+      ]
+    },
+    {
+      "name": "lapse-refund-underfunded-partial",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "lapse-refund",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "400000000000",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+      },
+      "payouts": [
+        {
+          "address": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "amountAtomic": "400000000000",
+          "bearsNetworkFee": false
+        }
+      ]
+    },
+    {
+      "name": "refund-empty-balance",
+      "sellerFundsAtomic": "1010000000000",
+      "feeAtomic": "10000000000",
+      "input": {
+        "kind": "mutual-cancel",
+        "amountAtomic": "1000000000000",
+        "poster": "seller",
+        "balanceAtomic": "0",
+        "buyerPayout": "8BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "sellerRefund": "8CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "feeWallet": "4DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "payrollWallet": "4FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+      },
+      "error": "nothing-to-pay"
+    }
+  ]
+}
