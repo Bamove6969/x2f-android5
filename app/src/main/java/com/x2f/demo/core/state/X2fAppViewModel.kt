@@ -83,6 +83,10 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
         cookies = cookies,
     )
 
+    /** The live trade room's dependencies (one stream, one PayoutPinStore), on [endpoints] and [cookies]. */
+    private val liveTradeLazy = lazy { LiveTradeGraph.create(vault, endpoints, cookies, ::usedServerUrl, viewModelScope) }
+    val liveTrade: LiveTradeGraph by liveTradeLazy
+
     fun updateServerUrl(url: String) {
         // Only the text and the saved setting change here; cookies are cleared by [activeBaseUrl] when a
         // request actually goes to a different host.
@@ -161,6 +165,7 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         apiClient.close()
+        if (liveTradeLazy.isInitialized()) liveTrade.close()
         endpoints.close()
         super.onCleared()
     }

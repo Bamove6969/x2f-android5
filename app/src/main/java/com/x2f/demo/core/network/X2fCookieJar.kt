@@ -142,6 +142,18 @@ class X2fCookieJar(
         for (key in LEGACY_KEYS) safeWrite(key, null)
     }
 
+    private val _revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
+    /**
+     * Bumped after every change to the jar (a cookie set or removed, a host cleared). For observers that
+     * derive coarse facts from it (e.g. "has a trader session"), never cookie values.
+     */
+    val revision: kotlinx.coroutines.flow.StateFlow<Long> = _revision
+
+    private fun changed() {
+        _revision.value = _revision.value + 1
+    }
+
     override suspend fun get(requestUrl: Url): List<Cookie> = matching(requestUrl).map { it.toKtor() }
 
     override suspend fun addCookie(requestUrl: Url, cookie: Cookie) {
@@ -157,6 +169,7 @@ class X2fCookieJar(
             if (!deleting) list += stored
             if (hadPersistent || stored.expiresAt != null || list.size != before) save(stored.domain, list, now)
         }
+        changed()
     }
 
     /** The `Cookie` header value for [url] (`name=value; ...`), or null when no cookie matches. */
@@ -180,6 +193,7 @@ class X2fCookieJar(
                 if (list.removeAll { it.name == name && it.matches(url) }) save(domain, list, now)
             }
         }
+        changed()
     }
 
     /** Forgets every cookie on [url]'s host and its parent domains (e.g. on a server URL change). */
@@ -214,10 +228,12 @@ class X2fCookieJar(
                 if (dropped) save(domain, list, now)
             }
         }
+        changed()
     }
 
     private fun clearDomains(domains: List<String>) {
         synchronized(lock) { domains.forEach(::clearDomain) }
+        changed()
     }
 
     /**
