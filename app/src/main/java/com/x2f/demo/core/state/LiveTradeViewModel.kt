@@ -416,6 +416,9 @@ class LiveTradeViewModel(
     private val actionLock = Mutex()
     private var lastEnvelopeId: String? = null
 
+    /** [ReturnedDraft.token]s: a new one for every draft handed back, so a cleared one never comes back under an old token. */
+    private val returnedDraftTokens = java.util.concurrent.atomic.AtomicLong()
+
     /** The chat this room has re-read cold and resynced the codec for (guarded by [chatLock]). */
     private var resyncedChat: String? = null
 
@@ -475,6 +478,14 @@ class LiveTradeViewModel(
     /** [expectPrivate]: the lane the draft was started in (the composer's private tint then); null for whichever is current. */
     fun onSendChat(text: String, expectPrivate: Boolean? = null) {
         scope.launch { sendChat(text, expectPrivate) }
+    }
+
+    /**
+     * The composer took back the [LiveTradeUiState.returnedDraft] with [token]: it is cleared, so it is
+     * never put back twice (a rotation, a return to the room). A newer one is kept.
+     */
+    fun onReturnedDraftTaken(token: Long) {
+        _state.update { s -> if (s.returnedDraft?.token == token) s.copy(returnedDraft = null) else s }
     }
 
     /** [confirmFinish]: the user explicitly confirmed finishing a release this device did not start. */
@@ -905,7 +916,7 @@ class LiveTradeViewModel(
                 sealResynced(chat, text, expectPrivate)
             } catch (e: LiveChatUnavailableException) {
                 if (e.reason == ProtocolLiveChatCodec.MODE_CHANGED) {
-                    _state.update { it.copy(returnedDraft = ReturnedDraft(text, expectPrivate == true, (it.returnedDraft?.token ?: 0L) + 1)) }
+                    _state.update { it.copy(returnedDraft = ReturnedDraft(text, expectPrivate == true, returnedDraftTokens.incrementAndGet())) }
                 }
                 return@action LiveActionResult.Refused(e.reason)
             }

@@ -23,6 +23,7 @@ import com.x2f.demo.ui.screens.chatNoticeOf
 import com.x2f.demo.ui.screens.formatFiat
 import com.x2f.demo.ui.screens.formatXmr
 import com.x2f.demo.ui.screens.previewLiveTradeState
+import com.x2f.demo.ui.screens.restoredDraft
 import com.x2f.demo.ui.screens.tradeRoomUiOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -364,5 +365,14 @@ class TradeRoomLiveModelTest {
         )
         assertEquals(listOf("hi"), ui.messages.map { it.body })
         assertEquals("This chat has been closed.", ui.chatNotice!!.text)
+    }
+
+    @Test
+    fun aReturnedDraft_comesBackFirst_andWhatWasTypedSinceIsKeptAfterIt() {
+        assertEquals("secret", restoredDraft("secret", ""))
+        assertEquals("secret and more", restoredDraft("secret", "and more"))
+        assertEquals("secret and more", restoredDraft("secret ", "and more"))
+        assertEquals("secret and more", restoredDraft("secret", " and more"))
+        assertEquals("more", restoredDraft("", "more"))
     }
 }

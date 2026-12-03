@@ -560,6 +560,7 @@ fun TradeRoomScreen(
         onConfirmPayout = viewModel::onConfirmPayout,
         onOpenDispute = onOpenDispute,
         modifier = modifier,
+        onDraftReturned = viewModel::onReturnedDraftTaken,
     )
 }
 
@@ -576,6 +577,8 @@ fun TradeRoomLiveContent(
     /** Null: no "Open dispute" button. */
     onOpenDispute: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    /** The composer took back the [TradeRoomUi.returnedDraft] with this token. */
+    onDraftReturned: (token: Long) -> Unit = {},
 ) {
     val x2f = LocalX2fColors.current
     Column(
@@ -798,12 +801,12 @@ fun TradeRoomLiveContent(
             }
         }
 
-        LiveChatPanel(ui = ui, onSendChat = onSendChat)
+        LiveChatPanel(ui = ui, onSendChat = onSendChat, onDraftReturned = onDraftReturned)
     }
 }
 
 @Composable
-private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String, Boolean?) -> Unit) {
+private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String, Boolean?) -> Unit, onDraftReturned: (Long) -> Unit) {
     val x2f = LocalX2fColors.current
     var draft by remember { mutableStateOf("") }
     // The lane this draft was started in (web ChatPanel `draftLane`, A1): a mode change while typing never
@@ -812,10 +815,12 @@ private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String, Boolean?) -> Uni
     val findings = remember(draft) { detectSensitiveText(draft) }
     val returned = ui.returnedDraft
     LaunchedEffect(returned?.token) {
-        // `mode-changed`: nothing was sent; the draft comes back, and the next Send is a fresh choice.
-        if (returned != null && draft.isBlank()) {
-            draft = returned.text
+        // `mode-changed`: nothing was sent and the draft comes back (web ChatPanel keeps it in the box), with
+        // anything typed since after it, never dropped; the next Send is a fresh choice in the lane shown now.
+        if (returned != null) {
+            draft = restoredDraft(returned.text, draft)
             draftLane = null
+            onDraftReturned(returned.token)
         }
     }
     Surface(
@@ -937,6 +942,17 @@ private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String, Boolean?) -> Uni
             }
         }
     }
+}
+
+/**
+ * The composer's text once a refused draft comes back. On the web the draft never leaves the box, and
+ * typing goes on after it. So the returned text comes first and anything typed since follows,
+ * with a space between when neither side has one.
+ */
+internal fun restoredDraft(returned: String, typed: String): String = when {
+    typed.isEmpty() -> returned
+    returned.isEmpty() || returned.last().isWhitespace() || typed.first().isWhitespace() -> returned + typed
+    else -> "$returned $typed"
 }
 
 /** web ChatPanel `PrivateMarker`: a lock and "Private · only you and the moderator see this", in the private colour. */

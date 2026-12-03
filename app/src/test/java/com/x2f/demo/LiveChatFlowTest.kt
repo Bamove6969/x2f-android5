@@ -1136,7 +1136,14 @@ class LiveChatFlowTest {
         assertTrue(vm.state.value.chatPrivateMode)
         assertEquals(LiveActionResult.Refused("mode-changed"), sendDraft(vm, "secret for the moderator", private = true))
         assertEquals(posts, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
-        assertEquals("secret for the moderator", vm.state.value.returnedDraft?.text)
+        val returned = vm.state.value.returnedDraft!!
+        assertEquals("secret for the moderator", returned.text)
+        assertTrue(returned.private)
+        // The composer takes it back once: it is cleared then, and a stale token clears nothing newer.
+        vm.onReturnedDraftTaken(returned.token - 1)
+        assertEquals(returned, vm.state.value.returnedDraft)
+        vm.onReturnedDraftTaken(returned.token)
+        assertNull(vm.state.value.returnedDraft)
         assertFalse(vm.state.value.chatPrivateMode)
         assertEquals("Not sent: the moderator's private conversation changed while you were typing. Check who will see it, then send again.", tradeRoomUiOf(vm.state.value).errorText)
         await(vm, "off line") { vm.state.value.messages.any { it.mode == false } }
@@ -1149,6 +1156,11 @@ class LiveChatFlowTest {
         assertEquals(LiveActionResult.Refused("mode-changed"), sendDraft(vm, "meant for both", private = false))
         assertEquals(laneBefore, lastLaneOwn())
         assertEquals(1, ownSeqs().size)
+        // Handed back again, under a new token (the composer's effect runs again for it).
+        val again = vm.state.value.returnedDraft!!
+        assertEquals("meant for both", again.text)
+        assertFalse(again.private)
+        assertTrue(again.token > returned.token)
     }
 
     @Test
