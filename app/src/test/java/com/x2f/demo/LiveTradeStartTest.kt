@@ -1,0 +1,511 @@
+package com.x2f.demo
+
+import com.x2f.demo.core.escrow.ConfirmedDealRecord
+import com.x2f.demo.core.escrow.ConfirmedTradeRecord
+import com.x2f.demo.core.escrow.LocalEscrowException
+import com.x2f.demo.core.escrow.LocalEscrowStore
+import com.x2f.demo.core.escrow.LocalEscrowVault
+import com.x2f.demo.core.network.TakeOfferDto
+import com.x2f.demo.core.network.X2fApiEndpoints
+import com.x2f.demo.core.network.X2fCookieJar
+import com.x2f.demo.core.network.X2fSite
+import com.x2f.demo.core.security.SENSITIVE_ROUTES
+import com.x2f.demo.core.state.LiveTradeStartState
+import com.x2f.demo.core.state.LiveTradeStartViewModel
+import com.x2f.demo.core.state.OfferRange
+import com.x2f.demo.core.state.TakeLock
+import com.x2f.demo.core.state.TakeQuote
+import com.x2f.demo.core.state.TradeEscrowStarter
+import com.x2f.demo.core.state.asTradeStartApi
+import com.x2f.demo.core.state.fiatCentsOf
+import com.x2f.demo.core.state.liveSecureRoute
+import com.x2f.demo.core.state.lockTaken
+import com.x2f.demo.core.state.lockedWithinQuote
+import com.x2f.demo.core.state.takeRequestOf
+import com.x2f.demo.core.state.tradeMaxFiatCents
+import com.x2f.demo.model.DemoRoute
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpRequestData
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import io.ktor.http.headersOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.math.BigInteger
+
+class LiveTradeStartTest {
+
+    private companion object {
+        const val CODE = "AB12-CD34-EF56-GH78"
+        const val OFFER = "8c1f2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"
+        const val WALLET = "0f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d"
+        val ADDRESS = "4" + "A".repeat(94)
+        const val FUNDING_ADDRESS = "8FundingAddressFromTheApiThatTheDeviceNeverDerived"
+        val XMR: BigInteger = BigInteger.TEN.pow(12)
+        val RATE: BigInteger = BigInteger.valueOf(2_500_000) // 25,000.00 CAD per XMR
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Fixtures
+    // -----------------------------------------------------------------------------------------
+
+    private class MemoryVault : LocalEscrowVault {
+        val map = linkedMapOf<String, String>()
+        var failWrites = false
+        override fun read(key: String): String? = map[key]
+        override fun write(key: String, value: String) {
+            if (failWrites) error("disk")
+            map[key] = value
+        }
+    }
+
+    private fun quote(
+        adSide: String = "sell",
+        amount: BigInteger = XMR,
+        rate: BigInteger = RATE,
+        range: OfferRange = OfferRange("fiat", BigInteger.valueOf(5_000), BigInteger.valueOf(200_000)),
+        giftCard: Boolean = false,
+        lien: BigInteger = BigInteger.ZERO,
+        fee: BigInteger = BigInteger.ZERO,
+        walletId: String = WALLET,
+    ) = TakeQuote(
+        offerId = OFFER, adSide = adSide, amountAtomic = amount, centsPerXmr = rate, fiatCents = fiatCentsOf(amount, rate),
+        methodId = "interac", currency = "CAD", range = range, giftCard = giftCard, lienAccepted = lien, feeOwedAccepted = fee,
+        walletId = walletId, walletAddress = ADDRESS,
+    )
+
+    private fun takeAnswer(
+        rate: String = RATE.toString(),
+        max: String = "200000",
+        extra: String = "",
+        code: String = CODE,
+    ) = """{"code":"$code","centsPerXmr":"$rate","fiatCents":"2500000","maxFiatCents":"$max"$extra}"""
+
+    private fun tradeView(
+        role: String = "buyer",
+        poster: String = "seller",
+        amount: String = XMR.toString(),
+        rate: String = RATE.toString(),
+        max: String = "200000",
+        currency: String = "CAD",
+    ) = """{"code":"$CODE","role":"$role","poster":"$poster","state":"setup","counterparty":{"displayName":"bob","completedTrades":1,"online":false,"lastSeenAt":null,"typicalMinutes":4.5,"positivePct":100,"badges":[],"featuredBadges":1,"stage":"starter","tradedOverXmr":null,"imported":[],"disputes":{"won":0,"lost":0}},"methodId":"interac","amountAtomic":"$amount","fiatCents":"2500000","lockedRate":{"currency":"$currency","centsPerXmr":"$rate"},"maxFiatCents":"$max","receivedAtomic":"0","funding":{"sellerFundsAtomic":"$amount","escrowAddress":"$FUNDING_ADDRESS","uri":"monero:$FUNDING_ADDRESS"},"takenAt":"2026-12-01T00:00:00.000Z","serverNow":"2026-12-01T00:00:05.000Z"}"""
+
+    /** One test's server: the take and trade-view answers, every request kept. */
+    private inner class Server(
+        var take: Pair<HttpStatusCode, String> = HttpStatusCode.OK to takeAnswer(),
+        var view: Pair<HttpStatusCode, String> = HttpStatusCode.OK to tradeView(),
+    ) {
+        val requests = mutableListOf<HttpRequestData>()
+        val api = X2fApiEndpoints(
+            trader = X2fSite(baseUrlProvider = { "https://x2f.example" }),
+            engine = MockEngine { req ->
+                requests += req
+                val (status, body) = when {
+                    req.method == HttpMethod.Post && req.url.encodedPath == "/v1/offers/$OFFER/take" -> take
+                    req.method == HttpMethod.Get && req.url.encodedPath == "/v1/trades/$CODE" -> view
+                    else -> HttpStatusCode.NotFound to """{"error":"not-found"}"""
+                }
+                respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
+            },
+            cookies = X2fCookieJar(),
+        )
+        val takes get() = requests.count { it.url.encodedPath.endsWith("/take") }
+    }
+
+    private class Starter : TradeEscrowStarter {
+        val started = mutableListOf<Pair<String, ConfirmedTradeRecord>>()
+        var fail: String? = null
+        override suspend fun start(code: String, confirmed: ConfirmedTradeRecord) {
+            fail?.let { error(it) }
+            started += code to confirmed
+        }
+    }
+
+    private class Flow(val vm: LiveTradeStartViewModel, val vault: MemoryVault, val store: LocalEscrowStore, val starter: Starter)
+
+    private fun flow(server: Server, starter: Starter? = Starter(), configComplete: Boolean = true): Flow {
+        val vault = MemoryVault()
+        val store = LocalEscrowStore(vault, Dispatchers.Unconfined)
+        val s = starter ?: Starter()
+        val vm = LiveTradeStartViewModel(
+            api = server.api.asTradeStartApi(),
+            store = store,
+            escrowStarter = starter,
+            configComplete = configComplete,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        return Flow(vm, vault, store, s)
+    }
+
+    private val busyStates = setOf(
+        LiveTradeStartState.Taking::class, LiveTradeStartState.Recording::class,
+        LiveTradeStartState.CheckingTrade::class, LiveTradeStartState.HandingOff::class,
+    )
+
+    /**
+     * Waits for the step an accepted tap started to end. The VM moves the state to a busy one with
+     * compareAndSet before take()/retry() return, and the step's last write is its resting result, so
+     * after an accepted tap the state is either busy (wait) or already the step's result: never the
+     * resting state from before the tap. (Waiting for "not busy" without knowing the tap was accepted
+     * could return that stale state.)
+     */
+    private suspend fun Flow.settled(accepted: Boolean): LiveTradeStartState {
+        assertTrue("tap was not accepted: state is ${vm.state.value}", accepted)
+        return withTimeout(5_000) { vm.state.first { it::class !in busyStates } }
+    }
+
+    /** Taps Trade on [q] and returns the state the take ends in. */
+    private suspend fun Flow.taken(q: TakeQuote): LiveTradeStartState = settled(vm.take(q))
+
+    /** Taps Retry and returns the state the repeated step ends in. */
+    private suspend fun Flow.retried(): LiveTradeStartState = settled(vm.retry())
+
+    private fun bodyText(r: HttpRequestData): String = (r.body as TextContent).text
+
+    // -----------------------------------------------------------------------------------------
+    // The take's body: byte-for-byte the web's
+    // -----------------------------------------------------------------------------------------
+
+    @Test
+    fun buyingTakerSendsTheWebBodyExactly() = runBlocking {
+        val server = Server()
+        val f = flow(server)
+        f.taken(quote())
+        val take = server.requests.first()
+        assertEquals(HttpMethod.Post, take.method)
+        assertEquals("/v1/offers/$OFFER/take", take.url.encodedPath)
+        assertEquals("https://x2f.example", take.headers[HttpHeaders.Origin])
+        // Quote.tsx startTake `sent` (signed in, buyer: lien and owed fee "0" for none) + useTake `walletId` last.
+        assertEquals(
+            """{"amountAtomic":"1000000000000","centsPerXmr":"2500000","fiatCents":"2500000","methodId":"interac","currency":"CAD",""" +
+                """"lienRecoveryAtomic":"0","buyerFeeOwedAtomic":"0","walletId":"$WALLET"}""",
+            bodyText(take),
+        )
+    }
+
+    @Test
+    fun sellingTakerOnAGiftCardSendsItsOwnFiguresAndTheTermsVersion() {
+        val req = takeRequestOf(quote(adSide = "buy", giftCard = true, lien = BigInteger.valueOf(5), fee = BigInteger.valueOf(7)))
+        val json = com.x2f.demo.core.network.X2fJson.encodeToString(com.x2f.demo.core.network.TakeOfferRequest.serializer(), req)
+        assertEquals(
+            """{"amountAtomic":"1000000000000","centsPerXmr":"2500000","fiatCents":"2500000","methodId":"interac","currency":"CAD",""" +
+                """"sellerLienRecoveryAtomic":"5","sellerFeeOwedAtomic":"7","giftCardTerms":"gift-card-terms-unsigned-1","walletId":"$WALLET"}""",
+            json,
+        )
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The whole slice
+    // -----------------------------------------------------------------------------------------
+
+    @Test
+    fun takeRecordsChecksAndHandsOffWithoutEverKeepingTheApiDepositAddress() = runBlocking {
+        val server = Server(take = HttpStatusCode.OK to takeAnswer(rate = "2510000", max = "150000"), view = HttpStatusCode.OK to tradeView(rate = "2510000", max = "150000"))
+        val f = flow(server)
+        val end = f.taken(quote())
+        assertTrue(end.toString(), end is LiveTradeStartState.Started)
+        // Stored before the trade view was read (web: storeConfirmed before the room; the record before the API sees an identity).
+        val stored = f.store.readConfirmed(CODE)!!
+        assertEquals("buyer", stored.role)
+        assertEquals(ADDRESS, stored.ownAddress)
+        assertEquals(ConfirmedDealRecord("seller", XMR.toString(), "CAD", "2510000", "150000"), stored.deal)
+        assertNull(stored.lienRecoveryAtomic)
+        assertEquals(listOf(CODE to stored), f.starter.started)
+        assertEquals(listOf("POST /v1/offers/$OFFER/take", "GET /v1/trades/$CODE"), server.requests.map { "${it.method.value} ${it.url.encodedPath}" })
+        // Never a deposit address the device did not derive: not in the state, not on disk, and no escrow record.
+        assertFalse(end.toString().contains(FUNDING_ADDRESS))
+        assertFalse(f.vault.map.values.any { it.contains(FUNDING_ADDRESS) })
+        assertNull(f.store.read(CODE))
+        // The address is in the vault (encrypted at rest by KeystoreVault), never in the state beyond its end.
+        assertFalse(end.toString().contains(ADDRESS))
+    }
+
+    @Test
+    fun theStarterReceivesTheStoredRecord() = runBlocking {
+        val server = Server()
+        val starter = Starter()
+        val f = flow(server, starter)
+        f.taken(quote())
+        assertEquals(listOf(CODE to f.store.readConfirmed(CODE)!!), starter.started)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The gate: no escrow runtime, no take
+    // -----------------------------------------------------------------------------------------
+
+    @Test
+    fun withoutAnEscrowRuntimeNoTakeIsEverSent() = runBlocking {
+        val server = Server()
+        val f = flow(server, starter = null)
+        assertEquals(LiveTradeStartState.Unavailable(LiveTradeStartViewModel.ESCROW_RUNTIME_MISSING), f.vm.state.value)
+        assertFalse(f.vm.take(quote()))
+        assertFalse(f.vm.retry())
+        assertEquals(0, server.requests.size)
+        assertTrue(f.vault.map.isEmpty())
+        assertEquals(LiveTradeStartState.Unavailable(LiveTradeStartViewModel.ESCROW_RUNTIME_MISSING), f.vm.state.value)
+    }
+
+    @Test
+    fun anUnconfiguredBuildSendsNoTake() = runBlocking {
+        val server = Server()
+        val f = flow(server, configComplete = false)
+        assertFalse(f.vm.take(quote()))
+        assertEquals(0, server.requests.size)
+        assertEquals(LiveTradeStartState.Unavailable(LiveTradeStartViewModel.BUILD_UNCONFIGURED), f.vm.state.value)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The take's answer: checked before anything is recorded
+    // -----------------------------------------------------------------------------------------
+
+    @Test
+    fun aLockedRateBeyondHalfAPercentIsNotRecorded() = runBlocking {
+        // 0.5% of the locked rate is the bound: 2,500,000 quoted vs 2,512,563 locked is 12,563 * 1000 > 2,512,563 * 5.
+        val server = Server(take = HttpStatusCode.OK to takeAnswer(rate = "2512563"))
+        val f = flow(server)
+        assertEquals(LiveTradeStartState.NotRecorded("locked-rate"), f.taken(quote()))
+        assertTrue(f.vault.map.isEmpty())
+        assertTrue(f.starter.started.isEmpty())
+        assertEquals(1, server.requests.size) // no trade view read either
+    }
+
+    @Test
+    fun lockedWithinQuoteIsTheServersBound() {
+        assertTrue(lockedWithinQuote(BigInteger.valueOf(1_005), BigInteger.valueOf(1_000)))
+        assertFalse(lockedWithinQuote(BigInteger.valueOf(1_006), BigInteger.valueOf(1_000)))
+        assertTrue(lockedWithinQuote(BigInteger.valueOf(995), BigInteger.valueOf(1_000)))
+        assertFalse(lockedWithinQuote(BigInteger.valueOf(994), BigInteger.valueOf(1_000)))
+    }
+
+    @Test
+    fun aReservationTheTakerDidNotAcceptIsNotRecorded() {
+        // Buyer accepted none: a lien recovery or an owed fee on the answer is refused.
+        assertEquals(TakeLock.Refused("figures-changed"), lockTaken(quote(), dto(lien = "100")))
+        assertEquals(TakeLock.Refused("figures-changed"), lockTaken(quote(), dto(buyerFee = "100")))
+        // Buyer accepted 100: the answer must carry exactly 100 (absent is none, so refused too).
+        assertEquals(TakeLock.Refused("figures-changed"), lockTaken(quote(lien = BigInteger.valueOf(100)), dto()))
+        assertTrue(lockTaken(quote(lien = BigInteger.valueOf(100)), dto(lien = "100")) is TakeLock.Locked)
+        // Seller side: its own figures only.
+        assertEquals(TakeLock.Refused("figures-changed"), lockTaken(quote(adSide = "buy"), dto(sellerLien = "1")))
+        assertEquals(TakeLock.Refused("figures-changed"), lockTaken(quote(adSide = "buy"), dto(sellerFee = "1")))
+        val seller = lockTaken(quote(adSide = "buy", fee = BigInteger.valueOf(9)), dto(sellerFee = "9")) as TakeLock.Locked
+        assertEquals("seller", seller.record.role)
+        assertEquals("buyer", seller.record.deal.poster)
+        assertEquals("9", seller.record.sellerFeeOwedAtomic)
+        assertNull(seller.record.buyerFeeOwedAtomic)
+    }
+
+    @Test
+    fun theOwedFeeOnTheAnswerIsDecodedNotDropped() = runBlocking {
+        // The DTO used to have no buyerFeeOwedAtomic: an unknown key was ignored and the reservation went unchecked.
+        val server = Server(take = HttpStatusCode.OK to takeAnswer(extra = ""","buyerFeeOwedAtomic":"4200""""))
+        val f = flow(server)
+        assertEquals(LiveTradeStartState.NotRecorded("figures-changed"), f.taken(quote()))
+        assertTrue(f.vault.map.isEmpty())
+    }
+
+    @Test
+    fun aMalformedAnswerIsNotRecorded() {
+        assertEquals(TakeLock.Refused("bad-answer"), lockTaken(quote(), dto(code = "X2F-1001-NW")))
+        assertEquals(TakeLock.Refused("bad-answer"), lockTaken(quote(), dto(rate = "2.5e6")))
+        assertEquals(TakeLock.Refused("bad-answer"), lockTaken(quote(), dto(rate = "0")))
+        assertEquals(TakeLock.Refused("bad-answer"), lockTaken(quote(), dto(lien = "-1")))
+        assertEquals(TakeLock.Refused("bad-answer"), lockTaken(quote(), dto(sellerFee = "x")))
+    }
+
+    @Test
+    fun theDealMaximumIsTheBandsAtTheLockedRateClampedToTheCeiling() {
+        val xmrRange = OfferRange("xmr", XMR / BigInteger.TEN, XMR * BigInteger.valueOf(4)) // 0.1 - 4 XMR
+        // At 2,500,000 the band's maximum is 4 XMR = 10,000,000 minor units.
+        assertEquals(BigInteger.valueOf(10_000_000), tradeMaxFiatCents(xmrRange, RATE))
+        val above = lockTaken(quote(range = xmrRange), dto(max = "99999999")) as TakeLock.Locked
+        assertEquals("10000000", above.record.deal.maxFiatCents)
+        val below = lockTaken(quote(range = xmrRange), dto(max = "500000")) as TakeLock.Locked
+        assertEquals("500000", below.record.deal.maxFiatCents)
+        // A fiat band keeps its own maximum whatever the rate.
+        assertEquals(BigInteger.valueOf(200_000), tradeMaxFiatCents(OfferRange("fiat", BigInteger.ONE, BigInteger.valueOf(200_000)), RATE))
+    }
+
+    @Test
+    fun fiatCentsRoundsHalfUpAsMoneyTs() {
+        assertEquals(RATE, fiatCentsOf(XMR, RATE))
+        assertEquals(BigInteger.ONE, fiatCentsOf(BigInteger.ONE, BigInteger.valueOf(500_000_000_000)))
+        assertEquals(BigInteger.ZERO, fiatCentsOf(BigInteger.ONE, BigInteger.valueOf(499_999_999_999)))
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The trade view: checked against what was confirmed
+    // -----------------------------------------------------------------------------------------
+
+    @Test
+    fun aTradeViewThatDisagreesStopsBeforeTheEscrowAndRetryReadsItAgain() = runBlocking {
+        for (bad in listOf(
+            tradeView(amount = "1000000000001"), tradeView(max = "200001"), tradeView(rate = "2500001"),
+            tradeView(role = "seller"), tradeView(poster = "buyer"), tradeView(currency = "USD"),
+        )) {
+            val server = Server(view = HttpStatusCode.OK to bad)
+            val f = flow(server)
+            assertTrue(bad, f.taken(quote()) is LiveTradeStartState.DealMismatch)
+            assertTrue(f.starter.started.isEmpty())
+            // The view is fixed: Retry reads it again (never a second take) and goes on.
+            server.view = HttpStatusCode.OK to tradeView()
+            assertTrue(f.retried() is LiveTradeStartState.Started)
+            assertEquals(1, server.takes)
+            assertEquals(1, f.starter.started.size)
+        }
+    }
+
+    @Test
+    fun anUnreadableViewIsRetriedWithoutASecondTake() = runBlocking {
+        val server = Server(view = HttpStatusCode.ServiceUnavailable to """{"error":"busy"}""")
+        val f = flow(server)
+        val s = f.taken(quote())
+        assertTrue(s.toString(), s is LiveTradeStartState.TradeUnreadable && s.errorCode == "busy")
+        assertFalse(f.vm.take(quote())) // a trade exists: no new take
+        assertEquals(s, f.vm.state.value)
+        assertEquals(1, server.takes)
+        server.view = HttpStatusCode.OK to tradeView()
+        assertTrue(f.retried() is LiveTradeStartState.Started)
+        assertEquals(1, server.takes)
+    }
+
+    @Test
+    fun aStoreFailureStopsBeforeTheViewAndRetryStoresAgain() = runBlocking {
+        val server = Server()
+        val f = flow(server)
+        f.vault.failWrites = true
+        val s = f.taken(quote())
+        assertTrue(s.toString(), s is LiveTradeStartState.StoreFailed && s.errorCode == LocalEscrowException.UNAVAILABLE)
+        assertEquals(1, server.requests.size)
+        f.vault.failWrites = false
+        assertTrue(f.retried() is LiveTradeStartState.Started)
+        assertEquals(1, server.takes)
+        assertTrue(f.store.readConfirmed(CODE) != null)
+    }
+
+    @Test
+    fun anEscrowStartFailureIsShownAndRetried() = runBlocking {
+        val server = Server()
+        val starter = Starter().apply { fail = "no-identity" }
+        val f = flow(server, starter)
+        assertEquals("no-identity", (f.taken(quote()) as LiveTradeStartState.EscrowFailed).errorCode)
+        starter.fail = null
+        assertTrue(f.retried() is LiveTradeStartState.Started)
+        assertEquals(1, server.takes)
+    }
+
+    @Test
+    fun noSecondTakeOnceATradeIsStarted() = runBlocking {
+        val server = Server()
+        val f = flow(server)
+        val started = f.taken(quote())
+        assertTrue(started is LiveTradeStartState.Started)
+        assertFalse(f.vm.take(quote()))
+        assertFalse(f.vm.retry())
+        assertEquals(started, f.vm.state.value) // both ignored synchronously: nothing was launched
+        assertEquals(1, server.takes)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Refusals (useTake.tsx error branch) and quotes the device refuses to send
+    // -----------------------------------------------------------------------------------------
+
+    @Test
+    fun refusalsMapAsTheWebAndATakeMayBeSentAgain() = runBlocking {
+        val server = Server(take = HttpStatusCode.Conflict to """{"error":"price-changed"}""")
+        val f = flow(server)
+        assertEquals(LiveTradeStartState.QuoteMoved("price-changed"), f.taken(quote()))
+        server.take = HttpStatusCode.Conflict to """{"error":"fee-owed-changed"}"""
+        assertEquals(LiveTradeStartState.QuoteMoved("fee-owed-changed"), f.taken(quote()))
+        server.take = HttpStatusCode.Unauthorized to """{"error":"not-authenticated"}"""
+        assertEquals(LiveTradeStartState.SignedOut, f.taken(quote()))
+        server.take = HttpStatusCode.Conflict to """{"error":"offer-busy"}"""
+        assertEquals(LiveTradeStartState.Refused("offer-busy"), f.taken(quote()))
+        assertTrue(f.vault.map.isEmpty())
+        server.take = HttpStatusCode.OK to takeAnswer()
+        assertTrue(f.taken(quote()) is LiveTradeStartState.Started)
+        assertEquals(5, server.takes)
+    }
+
+    @Test
+    fun aQuoteTheServerWouldRefuseIsNeverSent() = runBlocking {
+        val server = Server()
+        val f = flow(server)
+        assertTrue(f.vm.take(quote(walletId = "w1")))
+        assertEquals(LiveTradeStartState.Invalid("bad-wallet"), f.vm.state.value)
+        assertTrue(f.vm.take(quote(adSide = "both")))
+        assertEquals(LiveTradeStartState.Invalid("bad-side"), f.vm.state.value)
+        assertTrue(f.vm.take(quote().copy(fiatCents = BigInteger.valueOf(2_500_001))))
+        assertEquals(LiveTradeStartState.Invalid("bad-total"), f.vm.state.value)
+        assertTrue(f.vm.take(quote(lien = BigInteger.valueOf(-1))))
+        assertEquals(LiveTradeStartState.Invalid("bad-figure"), f.vm.state.value)
+        assertEquals(0, server.requests.size)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The confirmed record in LocalEscrowStore
+    // -----------------------------------------------------------------------------------------
+
+    private fun record(role: String = "buyer", lien: String? = null, sellerLien: String? = null, max: String = "200000") = ConfirmedTradeRecord(
+        code = CODE, role = role, ownAddress = ADDRESS,
+        deal = ConfirmedDealRecord("seller", XMR.toString(), "CAD", RATE.toString(), max),
+        lienRecoveryAtomic = lien, sellerLienRecoveryAtomic = sellerLien,
+    )
+
+    @Test
+    fun theConfirmedRecordIsWriteOnce() = runBlocking {
+        val vault = MemoryVault()
+        val store = LocalEscrowStore(vault, Dispatchers.Unconfined)
+        store.putConfirmed(record())
+        store.putConfirmed(record()) // the same again: a no-op
+        val e = runCatching { store.putConfirmed(record(max = "300000")) }.exceptionOrNull() as LocalEscrowException
+        assertEquals(LocalEscrowException.CONFIRMED_DIFFERS, e.code)
+        assertEquals("200000", store.readConfirmed(CODE)!!.deal.maxFiatCents)
+        // Its own key: never an escrow record (no escrow address), so the room still holds none.
+        assertEquals(setOf(LocalEscrowStore.confirmedKeyOf(CODE)), vault.map.keys)
+        assertNull(store.read(CODE))
+    }
+
+    @Test
+    fun aConfirmedRecordOutOfShapeIsRefusedOrIgnored() = runBlocking {
+        val vault = MemoryVault()
+        val store = LocalEscrowStore(vault, Dispatchers.Unconfined)
+        for (bad in listOf(record(lien = "0"), record(role = "seller", lien = "5"), record(sellerLien = "5"), record(role = "mod"), record(max = "0"))) {
+            val e = runCatching { store.putConfirmed(bad) }.exceptionOrNull() as LocalEscrowException
+            assertEquals(LocalEscrowException.BAD_RECORD, e.code)
+        }
+        assertTrue(vault.map.isEmpty())
+        // A record copied under another trade's key is none.
+        store.putConfirmed(record())
+        val other = "ZZ12-CD34-EF56-GH78"
+        vault.map[LocalEscrowStore.confirmedKeyOf(other)] = vault.map.getValue(LocalEscrowStore.confirmedKeyOf(CODE))
+        assertNull(store.readConfirmed(other))
+    }
+
+    @Test
+    fun theLiveQuoteIsBehindFlagSecure() {
+        assertTrue(liveSecureRoute(DemoRoute.OFFER_QUOTE, liveMode = true) in SENSITIVE_ROUTES)
+        assertEquals(DemoRoute.OFFER_QUOTE, liveSecureRoute(DemoRoute.OFFER_QUOTE, liveMode = false))
+    }
+
+    private fun dto(
+        code: String = CODE,
+        rate: String = RATE.toString(),
+        max: String = "200000",
+        lien: String? = null,
+        sellerLien: String? = null,
+        buyerFee: String? = null,
+        sellerFee: String? = null,
+    ) = TakeOfferDto(code, rate, "2500000", max, lien, sellerLien, buyerFee, sellerFee)
+}
