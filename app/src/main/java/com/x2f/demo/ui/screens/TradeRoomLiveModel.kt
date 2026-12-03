@@ -1,0 +1,295 @@
+package com.x2f.demo.ui.screens
+
+import com.x2f.demo.core.network.X2fStreamState
+import com.x2f.demo.core.security.EscrowOutcome
+import com.x2f.demo.core.state.LiveChatMessage
+import com.x2f.demo.core.state.LiveSessionProblem
+import com.x2f.demo.core.state.LiveTradeAction
+import com.x2f.demo.core.state.LiveTradeUiState
+import com.x2f.demo.core.state.ReleaseGate
+import com.x2f.demo.core.state.RulingCheck
+import java.math.BigDecimal
+
+/*
+ * What the live trade room shows, worked out from [LiveTradeUiState] (core/state/LiveTradeViewModel.kt)
+ * as plain data so it can be unit tested without Compose.
+ *
+ * Nothing here decides anything about money: the release gate, the ruling check and the payout
+ * prompt are the ViewModel's. This only maps them to labels. [LiveTradeUiState] holds no addresses
+ * or payout amounts (they stay inside the device's escrow store), so neither does this.
+ */
+
+/** One step of the room's progress row. */
+enum class TradeRoomStep(val label: String) {
+    FUNDING("Funding"),
+    SECURED("Secured"),
+    PAID("Paid"),
+    SETTLING("Settling"),
+    CLOSED("Closed"),
+}
+
+/** The dispute ruling as the room shows it. */
+sealed interface TradeRoomRulingUi {
+    /** No dispute, or no statement yet: nothing to show. */
+    data object Hidden : TradeRoomRulingUi
+
+    /** A statement exists but this device holds no escrow to check it against: never acted on. */
+    data object Unverifiable : TradeRoomRulingUi
+
+    /** Verified on this device against the pinned moderation key. */
+    data class Verified(val winner: String, val round: Int, val paysYou: Boolean, val headline: String, val detail: String) : TradeRoomRulingUi
+
+    /** Refused on this device: never co-signed against. */
+    data class Unverified(val reason: String, val detail: String) : TradeRoomRulingUi
+}
+
+/** The device-computed payout check and the signing action it allows. */
+sealed interface TradeRoomReleaseUi {
+    /** Nothing this device may sign in this state (closed, unfunded, ...). */
+    data object Hidden : TradeRoomReleaseUi
+
+    /**
+     * The settlement offered for signing equals the payout set this device worked out itself.
+     * [needsConfirmation]: a seller's release this device did not start; holding the button is the
+     * explicit confirmation ([com.x2f.demo.core.state.LiveTradeViewModel.onRelease] with `confirmFinish`).
+     */
+    data class Ready(val outcome: EscrowOutcome, val actionLabel: String, val needsConfirmation: Boolean) : TradeRoomReleaseUi
+
+    /** Signing is refused; [reason] is the ViewModel's code, [detail] the text shown. */
+    data class Blocked(val reason: String, val detail: String) : TradeRoomReleaseUi
+}
+
+data class TradeRoomChatLine(val id: String, val header: String, val body: String, val mine: Boolean, val unreadable: Boolean)
+
+data class TradeRoomUi(
+    val code: String,
+    val loading: Boolean,
+    /** Null until the trade has loaded. */
+    val counterparty: String?,
+    val role: String?,
+    val state: String?,
+    val stateLabel: String,
+    val step: TradeRoomStep?,
+    val closed: Boolean,
+    val xmrAmount: String?,
+    val fiatAmount: String?,
+    /** A connection or session notice, or null while connected. */
+    val connectionNotice: String?,
+    /** True when the session needs the user (logged out / blocked): every action is locked. */
+    val sessionBlocked: Boolean,
+    val ruling: TradeRoomRulingUi,
+    val release: TradeRoomReleaseUi,
+    /** Ask the buyer to confirm and pin the payout address before anything pays it. */
+    val payoutPrompt: Boolean,
+    val showMarkPaid: Boolean,
+    val markPaidEnabled: Boolean,
+    val markPaidBlockedText: String?,
+    val busyLabel: String?,
+    val errorText: String?,
+    val lastTxHash: String?,
+    val messages: List<TradeRoomChatLine>,
+    val canSendChat: Boolean,
+)
+
+private const val ROLE_BUYER = "buyer"
+private const val ROLE_SELLER = "seller"
+private val CLOSED = setOf("released", "refunded", "cancelled", "lapsed")
+private val ATOMIC_PER_XMR = BigDecimal("1000000000000")
+private val HUNDRED = BigDecimal(100)
+
+/** Maps the ViewModel's state to what the trade room renders. Pure: no I/O, no decisions about money. */
+fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
+    val trade = s.trade
+    val ruling = rulingUiOf(s.ruling)
+    val closed = trade != null && trade.state in CLOSED
+    val sessionBlocked = s.sessionProblem != null
+    val release = when {
+        trade == null || closed -> TradeRoomReleaseUi.Hidden
+        else -> releaseUiOf(s.releaseGate, trade.role)
+    }
+    val showMarkPaid = trade?.role == ROLE_BUYER && trade.state == "secured"
+    return TradeRoomUi(
+        code = trade?.code ?: s.tradeCode,
+        loading = s.loading && trade == null,
+        counterparty = trade?.counterparty?.displayName,
+        role = trade?.role,
+        state = trade?.state,
+        stateLabel = trade?.state?.let(::stateLabelOf) ?: if (s.loading) "Loading" else "Unavailable",
+        step = trade?.state?.let(::stepOf),
+        closed = closed,
+        xmrAmount = trade?.amountAtomic?.let(::formatXmr),
+        fiatAmount = trade?.let { formatFiat(it.fiatCents, it.lockedRate.currency) },
+        connectionNotice = connectionNoticeOf(s.sessionProblem, s.stream),
+        sessionBlocked = sessionBlocked,
+        ruling = ruling,
+        release = release,
+        payoutPrompt = payoutPromptOf(s),
+        showMarkPaid = showMarkPaid,
+        markPaidEnabled = showMarkPaid && s.canMarkPaid && s.busy == null,
+        markPaidBlockedText = if (showMarkPaid) s.markPaidBlock?.let(::markPaidBlockText) else null,
+        busyLabel = s.busy?.let(::busyLabelOf),
+        errorText = s.lastError?.let(::errorTextOf),
+        lastTxHash = s.lastTxHash,
+        messages = s.messages.map(::chatLineOf),
+        canSendChat = trade != null && !sessionBlocked && s.busy == null,
+    )
+}
+
+/**
+ * The ViewModel's prompt flag, never widened. Defensively also never shown under a verified seller
+ * ruling (rounds 1 and 2) that does not pay this device (CLAUDE.md security invariant; the
+ * ViewModel already applies [com.x2f.demo.core.security.shouldPromptPayoutConfirmation]).
+ */
+internal fun payoutPromptOf(s: LiveTradeUiState): Boolean {
+    if (!s.promptPayoutConfirmation) return false
+    if (s.trade?.role != ROLE_BUYER) return false
+    val r = s.ruling
+    if (r is RulingCheck.Verified && r.summary.winner == ROLE_SELLER && r.summary.round in 1..2 && !r.summary.paysThisDevice) return false
+    return true
+}
+
+internal fun rulingUiOf(r: RulingCheck): TradeRoomRulingUi = when (r) {
+    RulingCheck.None -> TradeRoomRulingUi.Hidden
+    RulingCheck.NoLocalEscrow -> TradeRoomRulingUi.Unverifiable
+    is RulingCheck.Verified -> TradeRoomRulingUi.Verified(
+        winner = r.summary.winner,
+        round = r.summary.round,
+        paysYou = r.summary.paysThisDevice,
+        headline = "Ruling verified on this device: ${r.summary.winner} wins (round ${r.summary.round})",
+        detail = if (r.summary.paysThisDevice) {
+            "The signed payout set pays your pinned address."
+        } else {
+            "The signed payout set does not pay your address."
+        },
+    )
+    is RulingCheck.Refused -> TradeRoomRulingUi.Unverified(r.reason, rulingRefusalText(r.reason))
+}
+
+internal fun releaseUiOf(gate: ReleaseGate, role: String): TradeRoomReleaseUi = when (gate) {
+    is ReleaseGate.Ready -> TradeRoomReleaseUi.Ready(
+        outcome = gate.outcome,
+        actionLabel = when {
+            gate.needsConfirmation -> "Hold to confirm and finish release"
+            gate.outcome == EscrowOutcome.RELEASE -> "Hold to sign release"
+            else -> "Hold to co-sign ruling payout"
+        },
+        needsConfirmation = gate.needsConfirmation,
+    )
+    is ReleaseGate.Blocked -> when {
+        // Not something to explain: there is simply nothing for this side to sign yet.
+        gate.reason in QUIET_GATE_REASONS -> TradeRoomReleaseUi.Hidden
+        gate.reason == "not-releasable" && role != ROLE_SELLER -> TradeRoomReleaseUi.Hidden
+        else -> TradeRoomReleaseUi.Blocked(gate.reason, releaseBlockText(gate.reason))
+    }
+}
+
+private val QUIET_GATE_REASONS = setOf("not-loaded", "wrong-state", "not-a-release")
+
+internal fun releaseBlockText(reason: String): String = when (reason) {
+    "session" -> "Sign in again before signing anything."
+    "missing-ruling" -> "Waiting for a moderation ruling this device can verify."
+    "not-releasable" -> "Not releasable yet: the escrow is still confirming."
+    "no-local-escrow" -> "This device holds no escrow keys for this trade."
+    "no-settlement-facts", "no-payout-set" -> "This device cannot work out the payout set yet, so nothing is signed."
+    "no-balance" -> "The escrow balance on this device is empty or still locked."
+    "deal-mismatch" -> "The server's trade does not match the deal stored on this device."
+    "terms-not-accepted" -> "The signed terms differ from what you accepted."
+    "no-settlement" -> "No settlement is waiting for your signature yet."
+    "settlement-mismatch" -> "The offered settlement does not match the payout set this device computed. Not signed."
+    "ruling-winner-flip" -> "The ruling winner changed from the one first verified. Not signed."
+    "confirm-required" -> "Confirm that you want to finish this release."
+    else -> "Signing refused on this device ($reason)."
+}
+
+internal fun rulingRefusalText(reason: String): String = when (reason) {
+    "ruling-winner-flip" -> "The ruling names a different winner than the one first verified on this device."
+    "amount-out-of-range" -> "The ruling's amounts are out of range."
+    "ruling-not-recorded" -> "The ruling could not be recorded on this device; it will be checked again."
+    else -> "The ruling failed verification on this device ($reason). It is not acted on."
+}
+
+internal fun markPaidBlockText(reason: String): String = when (reason) {
+    "payout-not-confirmed" -> "Confirm your payout address first."
+    "no-local-escrow" -> "This device holds no escrow for this trade."
+    "not-secured" -> "Wait until the escrow is secured."
+    "no-amount" -> "This device does not know the total you agreed to pay."
+    "amount-differs", "total-wrong" -> "The server's total differs from the one on this device."
+    "not-buyer" -> "Only the buyer marks paid."
+    "not-loaded" -> "Loading the trade."
+    else -> "\"I've paid\" is locked ($reason)."
+}
+
+internal fun connectionNoticeOf(problem: LiveSessionProblem?, stream: X2fStreamState): String? = when (problem) {
+    is LiveSessionProblem.LoggedOut -> if (problem.needsSessionProof) "Session needs renewing on this device." else "Signed out. Sign in again to continue."
+    is LiveSessionProblem.Blocked -> "Account action required (${problem.errorCode})."
+    null -> when (stream) {
+        X2fStreamState.Connected, X2fStreamState.Idle -> null
+        X2fStreamState.Connecting -> "Connecting to live updates…"
+        is X2fStreamState.Waiting -> "Live updates paused, reconnecting…"
+        is X2fStreamState.LoggedOut -> "Signed out. Sign in again to continue."
+        is X2fStreamState.Blocked -> "Account action required (${stream.errorCode})."
+    }
+}
+
+internal fun stepOf(state: String): TradeRoomStep? = when (state) {
+    "setup", "funding", "securing" -> TradeRoomStep.FUNDING
+    "secured" -> TradeRoomStep.SECURED
+    "paid" -> TradeRoomStep.PAID
+    "settling" -> TradeRoomStep.SETTLING
+    in CLOSED -> TradeRoomStep.CLOSED
+    else -> null // disputed: off the happy path
+}
+
+internal fun stateLabelOf(state: String): String = when (state) {
+    "setup" -> "Setting up"
+    "funding" -> "Funding"
+    "securing" -> "Securing"
+    "secured" -> "Secured"
+    "paid" -> "Paid"
+    "settling" -> "Settling"
+    "released" -> "Released"
+    "refunded" -> "Refunded"
+    "lapsed" -> "Lapsed"
+    "cancelled" -> "Cancelled"
+    "disputed" -> "Disputed"
+    else -> state
+}
+
+private fun busyLabelOf(a: LiveTradeAction): String = when (a) {
+    LiveTradeAction.MARK_PAID -> "Marking paid…"
+    LiveTradeAction.SEND_CHAT -> "Sending…"
+    LiveTradeAction.RELEASE -> "Signing on this device…"
+}
+
+private fun errorTextOf(code: String): String = when (code) {
+    "network" -> "Could not reach X2F. Tap Refresh to retry."
+    "busy" -> "Another action is still running."
+    else -> code
+}
+
+private fun chatLineOf(m: LiveChatMessage) = TradeRoomChatLine(
+    id = m.id,
+    header = buildString {
+        append(if (m.mine) "you" else m.senderRole)
+        if (m.privateLane) append(" · private")
+        append(" · ")
+        append(m.at)
+    },
+    body = m.text ?: "Could not decrypt this message on this device.",
+    mine = m.mine,
+    unreadable = m.text == null,
+)
+
+/** Atomic units (1e-12 XMR) as an XMR decimal, at least 4 places; null when not a number. */
+internal fun formatXmr(atomic: String): String? {
+    val v = atomic.toBigIntegerOrNull()?.toBigDecimal() ?: return null
+    val xmr = v.divide(ATOMIC_PER_XMR).stripTrailingZeros()
+    val scaled = if (xmr.scale() < 4) xmr.setScale(4) else xmr
+    return scaled.toPlainString()
+}
+
+/** Minor units as "12.34 USD"; null when not a number. */
+internal fun formatFiat(cents: String, currency: String): String? {
+    val v = cents.toBigIntegerOrNull()?.toBigDecimal() ?: return null
+    return "${v.divide(HUNDRED).setScale(2).toPlainString()} $currency"
+}
