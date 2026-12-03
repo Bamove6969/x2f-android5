@@ -2,6 +2,7 @@ package com.x2f.demo.core.security
 
 import com.x2f.demo.core.crypto.Ed25519RulingVerifier
 import com.x2f.demo.core.crypto.JcaEd25519RulingVerifier
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -184,10 +185,55 @@ fun normalizeTradeCode(input: String): String? {
     return "${s.substring(0, 4)}-${s.substring(4, 8)}-${s.substring(8, 12)}-${s.substring(12, 16)}"
 }
 
-/** `canonicalJson` of packages/protocol/src/payload.ts: keys sorted by UTF-16 code units, no whitespace. */
-fun canonicalJson(element: JsonElement): String = StringBuilder().also { writeCanonical(element, it) }.toString()
+/**
+ * The deepest nesting of arrays and objects [canonicalJson] writes (the outermost container is depth 1).
+ * The deepest legitimate input is a chat plaintext: `{type, payload}` around a payload of at most
+ * payload.ts `MAX_DEPTH` (64), so 65; every signed statement, attestation, key record and envelope is
+ * at most 4. Anything deeper is hostile: kotlinx.serialization parses it without recursion, and
+ * writing it recursively would throw StackOverflowError, an Error that no verifier's
+ * `catch (e: Exception)` sees. The web's recursive canonicalJson throws a catchable RangeError there.
+ */
+const val CANONICAL_JSON_MAX_DEPTH = 128
 
-private fun writeCanonical(element: JsonElement, sb: StringBuilder) {
+/**
+ * Refuses JSON text whose arrays and objects nest deeper than [max] (SerializationException, an
+ * IllegalArgumentException), before it is parsed. kotlinx.serialization 1.7.3's JsonTreeReader reads
+ * objects past 200 deep without recursion but arrays always recursively, so `[[[[…` 100k deep
+ * overflows the stack inside `parseToJsonElement` / `decodeFromString` (any `JsonElement` field),
+ * before a verifier sees it. Counts brackets outside strings only; it validates nothing else.
+ */
+fun requireJsonTextDepth(text: String, max: Int = CANONICAL_JSON_MAX_DEPTH) {
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (c in text) {
+        if (inString) {
+            when {
+                escaped -> escaped = false
+                c == '\\' -> escaped = true
+                c == '"' -> inString = false
+            }
+            continue
+        }
+        when (c) {
+            '"' -> inString = true
+            '[', '{' -> if (++depth > max) throw SerializationException("JSON nested too deeply")
+            ']', '}' -> depth--
+        }
+    }
+}
+
+/**
+ * `canonicalJson` of packages/protocol/src/payload.ts: keys sorted by UTF-16 code units, no whitespace.
+ * Throws IllegalArgumentException for a non-finite number or nesting deeper than
+ * [CANONICAL_JSON_MAX_DEPTH], which every verifier maps to its refusal.
+ */
+fun canonicalJson(element: JsonElement): String = StringBuilder().also { writeCanonical(element, it, 0) }.toString()
+
+private fun writeCanonical(element: JsonElement, sb: StringBuilder, depth: Int) {
+    if (element is JsonArray || element is JsonObject) {
+        require(depth < CANONICAL_JSON_MAX_DEPTH) { "canonicalJson: nested too deeply" }
+    }
     when (element) {
         is JsonNull -> sb.append("null")
         is JsonPrimitive -> when {
@@ -199,7 +245,7 @@ private fun writeCanonical(element: JsonElement, sb: StringBuilder) {
             sb.append('[')
             element.forEachIndexed { i, e ->
                 if (i > 0) sb.append(',')
-                writeCanonical(e, sb)
+                writeCanonical(e, sb, depth + 1)
             }
             sb.append(']')
         }
@@ -209,7 +255,7 @@ private fun writeCanonical(element: JsonElement, sb: StringBuilder) {
                 if (i > 0) sb.append(',')
                 writeCanonicalString(k, sb)
                 sb.append(':')
-                writeCanonical(element.getValue(k), sb)
+                writeCanonical(element.getValue(k), sb, depth + 1)
             }
             sb.append('}')
         }

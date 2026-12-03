@@ -1,5 +1,6 @@
 package com.x2f.demo.core.auth
 
+import com.x2f.demo.core.security.requireJsonTextDepth
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -38,6 +39,7 @@ object PasskeyJson {
 
     /** Parses a JSON object, or null when [text] is not one. */
     fun parseObject(text: String): JsonObject? = try {
+        requireJsonTextDepth(text)
         json.parseToJsonElement(text) as? JsonObject
     } catch (_: SerializationException) {
         null

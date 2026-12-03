@@ -454,6 +454,33 @@ class X2fApiEndpointsTest {
         assertNull(e.body)
     }
 
+    /**
+     * A hostile API nesting arrays 100k deep in a raw `JsonElement` field (a ruling statement, a chat
+     * envelope, a key record): kotlinx's tree reader recurses on arrays, so this must be refused as a
+     * SerializationException before parsing, never a StackOverflowError out of every fetch.
+     */
+    @Test
+    fun hostileNestingIsASerializationErrorNotAStackOverflow() = runBlocking {
+        val deep = "[".repeat(100_000) + "]".repeat(100_000)
+        val bodies = listOf<suspend () -> Unit>(
+            { api(body = """{"statement":$deep,"sig":"00"}""").trades.rulingStatement("AB12-CD34") },
+            { api(body = """{"envelopes":[{"id":"e1","senderRole":"buyer","envelope":$deep,"at":"t"}],"more":false}""").chat.envelopes("C") },
+            { api(body = """{"record":$deep}""").chat.key("C") },
+        )
+        for (call in bodies) {
+            val thrown = try {
+                call()
+                null
+            } catch (e: Throwable) {
+                e
+            }
+            assertTrue("got $thrown", thrown is kotlinx.serialization.SerializationException)
+        }
+        // An error body nested as deep is just unparsed.
+        val e = expectError { api(HttpStatusCode.BadGateway, """{"error":"x","detail":$deep}""").trades.list() }
+        assertEquals(X2fApiError.Unparsed(502), e.error)
+    }
+
     private suspend fun expectError(block: suspend () -> Unit): X2fApiException {
         try {
             block()

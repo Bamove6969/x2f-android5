@@ -1,5 +1,6 @@
 package com.x2f.demo.core.network
 
+import com.x2f.demo.core.security.requireJsonTextDepth
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.cookies.CookiesStorage
 import io.ktor.http.Cookie
@@ -292,7 +293,7 @@ class X2fCookieJar(
             return pendingUnreadable.getOrPut(domain) { mutableListOf() }
         }
         val raw = read.getOrNull()
-        val loaded = raw?.let { runCatching { json.decodeFromString(listSerializer, it) }.getOrNull() }
+        val loaded = raw?.let { runCatching { requireJsonTextDepth(it); json.decodeFromString(listSerializer, it) }.getOrNull() }
             ?.filter { it.domain == domain && it.expiresAt != null }
             .orEmpty()
         // Cookies set or deleted while the entry was unreadable win over the disk copy.

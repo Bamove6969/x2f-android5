@@ -369,6 +369,19 @@ class X2fEventStreamTest {
     }
 
     @Test
+    fun hostileNestingInARefusalBodyOrADataFrame_isNoCodeAndUnknown_neverAStackOverflow() = runTest {
+        // A refusal body is read up to 4 KiB, so nesting there is bounded; past the cap it carries no code.
+        val deepBody = """{"error":"busy","x":""" + "[".repeat(1_500) + "]".repeat(1_500) + "}"
+        val connector = FakeConnector(this, listOf(Step.Status(429, body = deepBody), Step.Stream(emptyList(), hang = true)))
+        val wait = collect(stream(connector), 40_000).states().filterIsInstance<X2fStreamState.Waiting>().single()
+        assertEquals(429, wait.httpStatus)
+        assertEquals(null, wait.errorCode)
+        // A data frame has no such bound: 100k-deep arrays become Unknown, not a crash.
+        val frame = """{"type":"chat","chat":"C","x":""" + "[".repeat(100_000) + "]".repeat(100_000) + "}"
+        assertEquals(X2fLiveEvent.Unknown(null, frame), X2fLiveEvent.decode(frame))
+    }
+
+    @Test
     fun busyBacksOffHarder() = runTest {
         val connector = FakeConnector(
             this,
