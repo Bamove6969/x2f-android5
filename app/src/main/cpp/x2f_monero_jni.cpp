@@ -60,6 +60,16 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeMakeMultisig(
     return notBuilt(env);
 }
 
+// Decode only, never sign. A real implementation returns
+// ["OK", txCount, fee, unlockTime, changeAmount, inputSum, addr0, amt0, ...] for the exact hex.
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeDescribeMultisigTxSet(
+    JNIEnv* env, jclass, jstring /*tradeCode*/, jstring /*unsignedTxHex*/) {
+    return notBuilt(env);
+}
+
+// A real implementation must re-describe unsignedTxHex and refuse unless its destinations
+// equal payoutAddresses/payoutAtomicAmounts exactly, then sign that exact hex.
 JNIEXPORT jobjectArray JNICALL
 Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeSignMultisigTxHex(
     JNIEnv* env, jclass, jstring /*tradeCode*/, jstring /*escrowAddress*/,

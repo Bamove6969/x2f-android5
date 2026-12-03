@@ -1,5 +1,8 @@
 package com.x2f.demo.core.escrow
 
+import com.x2f.demo.core.security.PayoutOutput
+import kotlin.coroutines.cancellation.CancellationException
+
 /**
  * Whether the native `libx2f_monero.so` (JNI shim over monero_c / Wallet2 API) is usable.
  */
@@ -21,14 +24,27 @@ sealed interface NativeCallResult {
 /**
  * Narrow Stage-2 contract between [NativeMoneroWalletEngine] and native `wallet2`.
  *
- * Every call is synchronous and blocking (JNI). The engine serialises calls onto one
- * wallet lane, never retries a call that is still running, and runs the
- * [com.x2f.demo.core.security.evaluateCosign] policy gate in Kotlin before any signing call.
+ * Every call is synchronous and blocking (JNI). The engine serialises all calls on one
+ * process-wide wallet lane (X2F invariant I15), never retries a call that is still running,
+ * and runs the [com.x2f.demo.core.security.evaluateCosign] policy gate in Kotlin first.
  *
  * Result field order (an [NativeCallResult.Ok] carries exactly these):
- * - [prepareMultisig]: `[localMultisigInfo, localPublicKeyHex]`
- * - [makeMultisig]: `[escrowAddress, threshold, totalSigners]`
- * - [signMultisigTxHex]: `[signedTxHex, txHash]`
+ *
+ * | Call | OK fields |
+ * |---|---|
+ * | [prepareMultisig] | `localMultisigInfo`, `localPublicKeyHex` |
+ * | [makeMultisig] | `escrowAddress`, `threshold`, `totalSigners` |
+ * | [describeMultisigTxSet] | `txCount`, `fee`, `unlockTime`, `changeAmount`, `inputSum`, then `address`, `amount` per destination (amounts: decimal piconero) |
+ * | [signMultisigTxHex] | `signedTxHex`, `txHash` |
+ *
+ * **Tx-set binding (plan doc 1.6, invariants I8 and I12).** [evaluateCosign] only checks the
+ * payouts the caller *claims*; nothing in it ties `unsignedTxHex` to them. So signing takes a
+ * [CheckedTxSet], which only [CheckedTxSet.check] can create, from what native
+ * [describeMultisigTxSet] decoded out of the exact hex being signed: exactly one tx, no change
+ * output, unlock time 0, destinations exactly equal to the payouts, and a bounded fee.
+ * A real native signer must additionally refuse unless its own decode of `unsignedTxHex`
+ * yields exactly `payoutAddresses`/`payoutAtomicAmounts`, and must sign that exact hex
+ * (never a re-fetched or rebuilt one).
  */
 interface MoneroNativeBridge {
     fun loadState(): NativeLoadState
@@ -41,13 +57,102 @@ interface MoneroNativeBridge {
         threshold: Int,
     ): NativeCallResult
 
+    /** Decodes (never signs) the multisig tx set; see the field table above. */
+    fun describeMultisigTxSet(
+        tradeCode: String,
+        unsignedTxHex: String,
+    ): NativeCallResult
+
+    /** Signs exactly [CheckedTxSet.unsignedTxHex], which already passed [CheckedTxSet.check]. */
     fun signMultisigTxHex(
         tradeCode: String,
         escrowAddress: String,
-        unsignedTxHex: String,
-        payoutAddresses: List<String>,
-        payoutAtomicAmounts: List<Long>,
+        txSet: CheckedTxSet,
     ): NativeCallResult
+}
+
+/** Network fee bound X2F applies to every escrow tx (`MAX_NETWORK_FEE`, 0.01 XMR). */
+const val MAX_NETWORK_FEE_ATOMIC = 10_000_000_000L
+
+/** Decoded native description of a multisig tx set (see [MoneroNativeBridge.describeMultisigTxSet]). */
+data class TxSetDescription(
+    val txCount: Int,
+    val fee: Long,
+    val unlockTime: Long,
+    val changeAmount: Long,
+    val inputSum: Long,
+    val destinations: List<PayoutOutput>,
+) {
+    companion object {
+        /** Parses the describe fields; null when they break the field contract. */
+        fun fromFields(fields: List<String>): TxSetDescription? {
+            if (fields.size < 5 || (fields.size - 5) % 2 != 0) return null
+            val txCount = fields[0].toIntOrNull() ?: return null
+            val fee = fields[1].toNonNegativeLong() ?: return null
+            val unlockTime = fields[2].toNonNegativeLong() ?: return null
+            val change = fields[3].toNonNegativeLong() ?: return null
+            val inputSum = fields[4].toNonNegativeLong() ?: return null
+            val destinations = fields.drop(5).chunked(2).map { (address, amount) ->
+                PayoutOutput(address, amount.toNonNegativeLong() ?: return null)
+            }
+            return TxSetDescription(txCount, fee, unlockTime, change, inputSum, destinations)
+        }
+
+        private fun String.toNonNegativeLong(): Long? =
+            if (isNotEmpty() && all { it in '0'..'9' }) toLongOrNull() else null
+    }
+}
+
+/** Outcome of [CheckedTxSet.check]. */
+sealed interface TxSetCheckResult {
+    data class Passed(val txSet: CheckedTxSet) : TxSetCheckResult
+
+    data class Rejected(val reason: String) : TxSetCheckResult
+}
+
+/**
+ * An unsigned multisig tx set whose native description passed X2F's co-signer check
+ * (`checkTxSet`, X2F web `packages/escrow/src/verify.ts`). The constructor is private:
+ * the only way to obtain one, and so the only way to reach
+ * [MoneroNativeBridge.signMultisigTxHex], is [check].
+ */
+class CheckedTxSet private constructor(
+    val unsignedTxHex: String,
+    val destinations: List<PayoutOutput>,
+    val fee: Long,
+) {
+    companion object {
+        fun check(
+            unsignedTxHex: String,
+            description: TxSetDescription,
+            expectedPayouts: List<PayoutOutput>,
+            maxFeeAtomic: Long = MAX_NETWORK_FEE_ATOMIC,
+        ): TxSetCheckResult {
+            if (unsignedTxHex.isBlank()) return TxSetCheckResult.Rejected("missing-unsigned-tx")
+            if (description.txCount != 1) return TxSetCheckResult.Rejected("txset-not-single-tx")
+            if (description.changeAmount != 0L) return TxSetCheckResult.Rejected("txset-change-output")
+            if (description.unlockTime != 0L) return TxSetCheckResult.Rejected("txset-unlock-time")
+            if (description.fee <= 0L || description.fee > maxFeeAtomic) {
+                return TxSetCheckResult.Rejected("txset-fee-out-of-bounds")
+            }
+            if (expectedPayouts.isEmpty() || !samePayouts(description.destinations, expectedPayouts)) {
+                return TxSetCheckResult.Rejected("txset-payout-mismatch")
+            }
+            val spent = try {
+                description.destinations.fold(description.fee) { acc, it -> Math.addExact(acc, it.atomicAmount) }
+            } catch (_: ArithmeticException) {
+                return TxSetCheckResult.Rejected("txset-amount-overflow")
+            }
+            if (description.inputSum != spent) return TxSetCheckResult.Rejected("txset-input-sum-mismatch")
+            return TxSetCheckResult.Passed(CheckedTxSet(unsignedTxHex, description.destinations, description.fee))
+        }
+
+        private fun samePayouts(a: List<PayoutOutput>, b: List<PayoutOutput>): Boolean {
+            if (a.size != b.size) return false
+            val order = compareBy<PayoutOutput>({ it.address }, { it.atomicAmount })
+            return a.sortedWith(order) == b.sortedWith(order)
+        }
+    }
 }
 
 /** JNI wire status for a successful call: `["OK", field0, field1, ...]`. */
@@ -64,6 +169,9 @@ const val NATIVE_ERR_MALFORMED = "MALFORMED_RESULT"
 
 /** Error code for a JNI symbol missing from a loaded library. */
 const val NATIVE_ERR_LINK = "LINK_ERROR"
+
+/** Error code for any other exception thrown across the JNI boundary. */
+const val NATIVE_ERR_EXCEPTION = "NATIVE_EXCEPTION"
 
 /**
  * Decodes the JNI wire format. Anything that is not a well-formed `OK` or `ERR` array is
@@ -122,19 +230,22 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
         nativeMakeMultisig(tradeCode, peerMultisigInfos.toTypedArray(), threshold)
     }
 
+    override fun describeMultisigTxSet(
+        tradeCode: String,
+        unsignedTxHex: String,
+    ): NativeCallResult = call { nativeDescribeMultisigTxSet(tradeCode, unsignedTxHex) }
+
     override fun signMultisigTxHex(
         tradeCode: String,
         escrowAddress: String,
-        unsignedTxHex: String,
-        payoutAddresses: List<String>,
-        payoutAtomicAmounts: List<Long>,
+        txSet: CheckedTxSet,
     ): NativeCallResult = call {
         nativeSignMultisigTxHex(
             tradeCode,
             escrowAddress,
-            unsignedTxHex,
-            payoutAddresses.toTypedArray(),
-            payoutAtomicAmounts.toLongArray(),
+            txSet.unsignedTxHex,
+            txSet.destinations.map { it.address }.toTypedArray(),
+            txSet.destinations.map { it.atomicAmount }.toLongArray(),
         )
     }
 
@@ -148,8 +259,10 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
         }
     } catch (e: UnsatisfiedLinkError) {
         NativeLoadState.Unavailable("library-not-loaded: lib$LIBRARY_NAME.so (${e.message})")
-    } catch (e: SecurityException) {
-        NativeLoadState.Unavailable("library-load-denied: ${e.message}")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        NativeLoadState.Unavailable("library-load-failed: ${e.javaClass.simpleName}: ${e.message}")
     }
 
     private inline fun call(block: () -> Array<String?>?): NativeCallResult {
@@ -161,6 +274,10 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
             decodeNativeResult(block())
         } catch (e: UnsatisfiedLinkError) {
             NativeCallResult.Err(NATIVE_ERR_LINK, e.message.orEmpty())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            NativeCallResult.Err(NATIVE_ERR_EXCEPTION, "${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -175,6 +292,12 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
         tradeCode: String,
         peerMultisigInfos: Array<String>,
         threshold: Int,
+    ): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeDescribeMultisigTxSet(
+        tradeCode: String,
+        unsignedTxHex: String,
     ): Array<String?>?
 
     @JvmStatic

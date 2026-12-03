@@ -6,15 +6,16 @@ Kotlin side: `app/src/main/java/com/x2f/demo/core/escrow/`
 - `MoneroNativeBridge.kt`: the narrow contract (`MoneroNativeBridge`), the wire-format decoder,
   and `JniMoneroNativeBridge` (the `external fun` declarations).
 - `NativeMoneroWalletEngine.kt`: the engine. It runs `evaluateCosign` in Kotlin before any
-  signing call, validates every native field, and fails closed with typed errors.
+  native call, binds the tx set to the payouts (below), validates every native field, and
+  fails closed with typed errors.
 
 The background and the full call map are in the X2F repo: `docs/android-monero-jni-plan.md`.
 
 ## Current state: stub only
 
 `x2f_monero_jni.cpp` links no Monero code. Every wallet call returns
-`["ERR", "NOT_BUILT", ...]`, so the engine throws `NativeMoneroException.NativeError` or
-refuses with `native-error:NOT_BUILT`. It never fakes success and never moves funds.
+`["ERR", "NOT_BUILT", ...]`, so the engine throws `NativeMoneroException.NativeError`
+(prepare, make) or refuses with `native-txset-unverified` (cosign, at the describe step). It never fakes success and never moves funds.
 
 ## Build gating
 
@@ -48,10 +49,31 @@ order changes.
 |---|---|---|
 | `nativePrepareMultisig` | `tradeCode` | `localMultisigInfo` (must start `MultisigxV2R1`), `localPublicKeyHex` (64 lowercase hex) |
 | `nativeMakeMultisig` | `tradeCode`, `String[2]` peer infos, `threshold` (2) | `escrowAddress` (valid Monero address), `threshold` ("2"), `totalSigners` ("3") |
-| `nativeSignMultisigTxHex` | `tradeCode`, `escrowAddress`, `unsignedTxHex`, `String[]` payout addresses, `long[]` atomic amounts | `signedTxHex` (lowercase hex), `txHash` (64 lowercase hex) |
+| `nativeDescribeMultisigTxSet` | `tradeCode`, `unsignedTxHex` | `txCount`, `fee`, `unlockTime`, `changeAmount`, `inputSum`, then `address`, `amount` per destination (decimal piconero). Decode only, never signs |
+| `nativeSignMultisigTxHex` | `tradeCode`, `escrowAddress`, `unsignedTxHex`, `String[]` payout addresses, `long[]` atomic amounts (all from a `CheckedTxSet`) | `signedTxHex` (lowercase hex), `txHash` (64 lowercase hex) |
 
 Every function returns `String[]`: `["OK", fields...]` or `["ERR", CODE, message]`.
 Anything else is decoded as `MALFORMED_RESULT` and refused.
+
+### Tx-set binding (plan doc 1.6, invariants I8 and I12)
+
+`evaluateCosign` checks the payouts the caller *claims*. Nothing in it ties `unsignedTxHex`
+to those payouts, so signing is gated twice:
+
+1. **Kotlin.** `cosignTransaction` calls `nativeDescribeMultisigTxSet` on the exact hex and
+   runs `CheckedTxSet.check` (port of X2F `checkTxSet`, `packages/escrow/src/verify.ts`):
+   exactly 1 tx, no change output, unlock time 0, destinations exactly equal to the payouts,
+   fee > 0 and at most `MAX_NETWORK_FEE` (0.01 XMR), `inputSum == payouts + fee`.
+   `signMultisigTxHex` only accepts a `CheckedTxSet`, whose constructor is private, so it
+   cannot be called with an unchecked set. A describe error or malformed description is
+   refused as `native-txset-unverified`; a failed check as `txset-*`.
+2. **C++.** The real `nativeSignMultisigTxHex` must decode `unsignedTxHex` itself and refuse
+   unless its destinations equal `payoutAddresses`/`payoutAtomicAmounts` exactly, then sign
+   that exact hex, never a re-fetched or rebuilt one.
+
+Still to add before a real signer ships (plan doc Phase 1): the daemon-derived `feeCeiling`
+(`get_fee_estimate`) and the `inputSum == balance` full-sweep check, which need balance and
+fee-estimate inputs this contract does not carry yet.
 
 ## Linking monero_c later (not done here)
 
@@ -70,9 +92,16 @@ No monero_c or Monero source is vendored in this repository. When Stage 2 procee
    with an `IMPORTED` library, `#define X2F_HAVE_MONERO_C`, and package the `.so` via
    `jniLibs`.
 4. **Replace the stub bodies** one call at a time with `MONERO_Wallet_*` /
-   `MONERO_WalletManager_*` calls. Keep the X2F checks in Kotlin (the engine already
-   enforces them); C++ only marshals arguments and results. Each wallet must run on one
-   thread (plan doc invariant I15), and a password is 32 random bytes per trade, held in
+   `MONERO_WalletManager_*` calls. The X2F policy checks stay in Kotlin (the engine already
+   enforces them), but **C++ is not just a marshaller**: `nativeDescribeMultisigTxSet` must
+   report what wallet2 actually decodes from the hex, and `nativeSignMultisigTxHex` must
+   re-describe the hex and refuse unless it matches the passed payouts exactly (see
+   "Tx-set binding"). Each wallet runs on one thread (plan doc invariant I15; the Kotlin
+   lane is process-wide). The wallet password is 32 random bytes per trade, held in
    `KeystoreVault`, never on disk in plaintext.
-5. **Do not enable `-Px2f.nativeMonero=true` in CI** until the NDK is provisioned there and the
+5. **Contract v2: pass the password as `ByteArray`, not `String`.** Java strings are
+   immutable and cannot be wiped; a `byte[]` can be zeroed in Kotlin after the call and
+   copied then wiped (`memset_s`/`explicit_bzero`) in C++. Bump `CONTRACT_VERSION` and
+   `X2F_MONERO_CONTRACT_VERSION` together when adding wallet open/create calls.
+6. **Do not enable `-Px2f.nativeMonero=true` in CI** until the NDK is provisioned there and the
    regtest exit tests in the plan doc (phases 1 to 4) pass.

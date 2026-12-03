@@ -10,6 +10,7 @@ import com.x2f.demo.core.security.PayoutOutput
 import com.x2f.demo.core.security.VerifiedRuling
 import com.x2f.demo.core.security.evaluateCosign
 import java.security.PublicKey
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -22,6 +23,22 @@ import kotlinx.coroutines.withContext
  */
 internal const val NATIVE_MULTISIG_INFO_PREFIX = "MultisigxV2R1"
 
+/** A round-1 kex message body decodes to this many bytes; the signer key is bytes 32 until 64. */
+private const val KEX_MESSAGE_BYTES = 128
+private const val KEX_SIGNER_KEY_START = 32
+private const val KEX_SIGNER_KEY_END = 64
+
+/**
+ * The signer public key inside a `MultisigxV2R1` round-1 message, or null when the message
+ * is not one (X2F web: `kexSignerKey`, `packages/escrow/src/monero.ts`).
+ */
+internal fun kexSignerKey(multisigInfo: String): ByteArray? {
+    if (!multisigInfo.startsWith(NATIVE_MULTISIG_INFO_PREFIX)) return null
+    val body = MoneroBase58.decode(multisigInfo.removePrefix(NATIVE_MULTISIG_INFO_PREFIX)) ?: return null
+    if (body.size != KEX_MESSAGE_BYTES) return null
+    return body.copyOfRange(KEX_SIGNER_KEY_START, KEX_SIGNER_KEY_END)
+}
+
 /** [SignTxResult.Refused] reason when `libx2f_monero.so` is not loaded. */
 const val REFUSED_NATIVE_UNAVAILABLE = "native-wallet-unavailable"
 
@@ -30,6 +47,12 @@ const val REFUSED_NATIVE_MALFORMED = "native-malformed-result"
 
 /** [SignTxResult.Refused] reason prefix for a native error code (`native-error:<CODE>`). */
 const val REFUSED_NATIVE_ERROR_PREFIX = "native-error:"
+
+/**
+ * [SignTxResult.Refused] reason when the tx set could not be described natively, so it was
+ * never checked against the payouts and must not be signed.
+ */
+const val REFUSED_NATIVE_TXSET_UNVERIFIED = "native-txset-unverified"
 
 /**
  * Typed fail-closed errors from [NativeMoneroWalletEngine]. None of them is ever turned
@@ -63,20 +86,27 @@ sealed class NativeMoneroException(
  * - When the library is not loaded, [prepareMultisig] / [makeMultisig] throw
  *   [NativeMoneroException.Unavailable] and [cosignTransaction] returns
  *   [SignTxResult.Refused] with [REFUSED_NATIVE_UNAVAILABLE]. The bridge is never called.
- * - [evaluateCosign] runs in Kotlin before any native signing call; a policy refusal never
- *   reaches native code.
+ * - [evaluateCosign] runs in Kotlin before any native call; a policy refusal never reaches
+ *   native code.
+ * - Tx-set binding: the exact `unsignedTxHex` is described natively and must pass
+ *   [CheckedTxSet.check] (one tx, no change, unlock 0, exact payouts, bounded fee) before
+ *   [MoneroNativeBridge.signMultisigTxHex] can even be called; otherwise
+ *   [REFUSED_NATIVE_TXSET_UNVERIFIED] or a `txset-*` reason.
  * - Native results are validated field by field; anything off-contract is an error.
- * - All native calls are serialised on one lane (one wallet thread, X2F invariant I15).
+ * - All native calls, from every engine instance, are serialised on one process-wide lane
+ *   (one wallet thread, X2F invariant I15).
  */
 class NativeMoneroWalletEngine(
     private val bridge: MoneroNativeBridge = JniMoneroNativeBridge,
     private val rulingVerifier: Ed25519RulingVerifier = JcaEd25519RulingVerifier(),
     private val walletDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val maxFeeAtomic: Long = MAX_NETWORK_FEE_ATOMIC,
 ) : EscrowWalletEngine {
 
     override val mode: WalletEngineMode = WalletEngineMode.NATIVE_MONERO_JNI
 
-    private val walletLane = Mutex()
+    /** Own round-1 message per trade, to refuse a peer that replays this device's signer key. */
+    private val localInfos = ConcurrentHashMap<String, String>()
 
     /** True only when `libx2f_monero.so` loaded and its contract version matches. */
     val isNativeAvailable: Boolean
@@ -88,12 +118,15 @@ class NativeMoneroWalletEngine(
 
         val fields = okFieldsOrThrow(onWalletLane { bridge.prepareMultisig(tradeCode) }, expected = 2)
         val (info, publicKeyHex) = fields
-        if (!info.startsWith(NATIVE_MULTISIG_INFO_PREFIX) || info.length <= NATIVE_MULTISIG_INFO_PREFIX.length) {
-            throw NativeMoneroException.MalformedResult("multisig info lacks $NATIVE_MULTISIG_INFO_PREFIX prefix")
+        if (kexSignerKey(info) == null) {
+            throw NativeMoneroException.MalformedResult(
+                "multisig info is not a $NATIVE_MULTISIG_INFO_PREFIX round-1 message",
+            )
         }
         if (!isLowerHex(publicKeyHex, length = 64)) {
             throw NativeMoneroException.MalformedResult("public key is not 32-byte lowercase hex")
         }
+        localInfos[tradeCode] = info
         return MultisigPrepareResult(
             tradeCode = tradeCode,
             localMultisigInfo = info,
@@ -114,6 +147,16 @@ class NativeMoneroWalletEngine(
         }
         require(peerMultisigInfos.toSet().size == peerMultisigInfos.size) {
             "peerMultisigInfos must be distinct"
+        }
+        val peerKeys = peerMultisigInfos.map { info ->
+            requireNotNull(kexSignerKey(info)) {
+                "peer multisig info is not a $NATIVE_MULTISIG_INFO_PREFIX round-1 message"
+            }
+        }
+        val ownKey = localInfos[tradeCode]?.let(::kexSignerKey)
+        val allKeys = (peerKeys + listOfNotNull(ownKey)).map { it.toList() }
+        require(allKeys.toSet().size == allKeys.size) {
+            "multisig signer keys must be distinct (own and both peers)"
         }
         requireLoaded()
 
@@ -173,24 +216,31 @@ class NativeMoneroWalletEngine(
             return SignTxResult.Refused(REFUSED_NATIVE_UNAVAILABLE)
         }
 
-        val result = onWalletLane {
-            bridge.signMultisigTxHex(
-                tradeCode = tradeCode,
-                escrowAddress = escrowAddress,
-                unsignedTxHex = unsignedTxHex,
-                payoutAddresses = outputs.map { it.address },
-                payoutAtomicAmounts = outputs.map { it.atomicAmount },
-            )
+        // Describe, check, and sign under one hold of the lane so nothing interleaves.
+        return onWalletLane {
+            val description = when (val described = bridge.describeMultisigTxSet(tradeCode, unsignedTxHex)) {
+                is NativeCallResult.Err -> return@onWalletLane SignTxResult.Refused(REFUSED_NATIVE_TXSET_UNVERIFIED)
+                is NativeCallResult.Ok -> TxSetDescription.fromFields(described.fields)
+                    ?: return@onWalletLane SignTxResult.Refused(REFUSED_NATIVE_TXSET_UNVERIFIED)
+            }
+            val checked = when (
+                val check = CheckedTxSet.check(unsignedTxHex, description, outputs, maxFeeAtomic)
+            ) {
+                is TxSetCheckResult.Rejected -> return@onWalletLane SignTxResult.Refused(check.reason)
+                is TxSetCheckResult.Passed -> check.txSet
+            }
+            mapSigned(bridge.signMultisigTxHex(tradeCode, escrowAddress, checked))
         }
-        return when (result) {
-            is NativeCallResult.Err -> SignTxResult.Refused("$REFUSED_NATIVE_ERROR_PREFIX${result.code}")
-            is NativeCallResult.Ok -> {
-                val fields = result.fields
-                if (fields.size != 2 || !isLowerHex(fields[0]) || !isLowerHex(fields[1], length = 64)) {
-                    SignTxResult.Refused(REFUSED_NATIVE_MALFORMED)
-                } else {
-                    SignTxResult.Signed(signedTxHex = fields[0], txHash = fields[1])
-                }
+    }
+
+    private fun mapSigned(result: NativeCallResult): SignTxResult = when (result) {
+        is NativeCallResult.Err -> SignTxResult.Refused("$REFUSED_NATIVE_ERROR_PREFIX${result.code}")
+        is NativeCallResult.Ok -> {
+            val fields = result.fields
+            if (fields.size != 2 || !isLowerHex(fields[0]) || !isLowerHex(fields[1], length = 64)) {
+                SignTxResult.Refused(REFUSED_NATIVE_MALFORMED)
+            } else {
+                SignTxResult.Signed(signedTxHex = fields[0], txHash = fields[1])
             }
         }
     }
@@ -245,8 +295,13 @@ class NativeMoneroWalletEngine(
         }
     }
 
-    private suspend fun <T> onWalletLane(block: () -> T): T =
+    private suspend fun <T> onWalletLane(block: suspend () -> T): T =
         walletLane.withLock { withContext(walletDispatcher) { block() } }
+
+    private companion object {
+        /** Process-wide: one native wallet thread no matter how many engines exist (I15). */
+        val walletLane = Mutex()
+    }
 
     private fun okFieldsOrThrow(result: NativeCallResult, expected: Int): List<String> = when (result) {
         is NativeCallResult.Err -> throw NativeMoneroException.NativeError(result.code, result.message)
