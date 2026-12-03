@@ -38,7 +38,11 @@ import kotlinx.coroutines.cancel
  *                    only and signs nothing real; the native engine fails closed when libx2f_monero.so is
  *                    not packaged.
  *  - escrow:         DeviceLiveTradeEscrowSource over LocalEscrowStore (KeystoreVault).
- *  - chat:           UnavailableLiveChatCodec (see LiveChatCodecs.kt for why).
+ *  - chat:           UnavailableLiveChatCodec. The real codec (ProtocolLiveChatCodec, envelope v2 byte-for-byte
+ *                    the web's) is ready but needs a LiveChatSession per chat, and this device cannot make one
+ *                    yet: nothing here verifies the moderation attestation (the participants' keys), registers
+ *                    the chat identity, or fetches/creates and verifies the signed key record (TK). Wire it in
+ *                    once those land; never with keys taken from the API unverified.
  *  - modSigningPublic and the fee/payroll wallets: build config only, never the API (web: VITE_MOD_SIGNING_PUBLIC,
  *                    VITE_FEE_WALLET, VITE_PAYROLL_WALLET in apps/web/src/escrow/worker.ts).
  *  - payoutPins:     ONE PayoutPinStore(keystoreVault.asPayoutPinVault()) shared by every room.
