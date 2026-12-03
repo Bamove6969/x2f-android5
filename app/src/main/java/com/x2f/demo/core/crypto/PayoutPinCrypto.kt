@@ -1,0 +1,189 @@
+package com.x2f.demo.core.crypto
+
+import com.x2f.demo.core.security.PayoutOutput
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.security.GeneralSecurityException
+import java.security.KeyFactory
+import java.security.MessageDigest
+import java.security.PublicKey
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
+
+private const val PAYOUT_PIN_DOMAIN = "x2f:payout-pin:v1"
+private const val MODERATION_RULING_DOMAIN = "x2f:moderation-ruling:v1"
+
+private const val MONERO_STANDARD_OR_SUBADDRESS_LEN = 95
+private const val MONERO_INTEGRATED_ADDRESS_LEN = 106
+private const val ED25519_SIGNATURE_LEN = 64
+private const val ED25519_RAW_PUBLIC_KEY_LEN = 32
+
+/**
+ * Monero Base58 alphabet (excludes ambiguous characters `0`, `O`, `I`, `l`).
+ */
+private val MONERO_BASE58_CHARS: Set<Char> =
+    "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".toSet()
+
+/**
+ * RFC 8410 ASN.1 SubjectPublicKeyInfo DER header for a 32-byte Ed25519 public key.
+ */
+private val ED25519_X509_PREFIX: ByteArray = byteArrayOf(
+    0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00,
+)
+
+/**
+ * Structural validator for Monero mainnet addresses:
+ * - 95-character Base58 standard address starting with `4`
+ * - 95-character Base58 subaddress starting with `8`
+ * - 106-character Base58 integrated address starting with `4`
+ *
+ * Rejects any character outside the Monero Base58 alphabet (including `0`, `O`, `I`, `l`,
+ * whitespace, and punctuation).
+ */
+fun isValidMoneroAddress(address: String): Boolean {
+    val validLengthAndPrefix = when (address.length) {
+        MONERO_STANDARD_OR_SUBADDRESS_LEN -> address[0] == '4' || address[0] == '8'
+        MONERO_INTEGRATED_ADDRESS_LEN -> address[0] == '4'
+        else -> false
+    }
+    if (!validLengthAndPrefix) return false
+    return address.all { it in MONERO_BASE58_CHARS }
+}
+
+/**
+ * Computes the deterministic SHA-256 hex digest binding a trade's pinned payout address
+ * to its trade code and multisig escrow address under domain `"x2f:payout-pin:v1"`.
+ */
+fun computePayoutPinHash(
+    tradeCode: String,
+    escrowAddress: String,
+    payoutAddress: String,
+): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.updateLengthPrefixedUtf8(PAYOUT_PIN_DOMAIN)
+    digest.updateLengthPrefixedUtf8(tradeCode)
+    digest.updateLengthPrefixedUtf8(escrowAddress)
+    digest.updateLengthPrefixedUtf8(payoutAddress)
+    return digest.digest().toLowerHex()
+}
+
+/**
+ * Builds the canonical, length-prefixed UTF-8/big-endian byte representation of a moderation
+ * ruling signed by the pinned moderation Ed25519 key.
+ */
+fun canonicalRulingBytes(
+    tradeCode: String,
+    escrowAddress: String,
+    round: Int,
+    winner: String,
+    outputs: List<PayoutOutput>,
+): ByteArray {
+    val out = ByteArrayOutputStream()
+    out.writeLengthPrefixedUtf8(MODERATION_RULING_DOMAIN)
+    out.writeLengthPrefixedUtf8(tradeCode)
+    out.writeLengthPrefixedUtf8(escrowAddress)
+    out.writeIntBigEndian(round)
+    out.writeLengthPrefixedUtf8(winner)
+    out.writeIntBigEndian(outputs.size)
+    for (output in outputs) {
+        out.writeLengthPrefixedUtf8(output.address)
+        out.writeLongBigEndian(output.atomicAmount)
+    }
+    return out.toByteArray()
+}
+
+/**
+ * On-device Ed25519 signature verifier for moderation dispute rulings.
+ */
+interface Ed25519RulingVerifier {
+    /**
+     * Verifies [signature] over arbitrary [message] bytes against [publicKey].
+     */
+    fun verify(
+        publicKey: PublicKey,
+        message: ByteArray,
+        signature: ByteArray,
+    ): Boolean
+
+    /**
+     * Verifies [signature] over the canonical encoding of a moderation ruling.
+     */
+    fun verifyRuling(
+        publicKey: PublicKey,
+        tradeCode: String,
+        escrowAddress: String,
+        round: Int,
+        winner: String,
+        outputs: List<PayoutOutput>,
+        signature: ByteArray,
+    ): Boolean = verify(
+        publicKey = publicKey,
+        message = canonicalRulingBytes(
+            tradeCode = tradeCode,
+            escrowAddress = escrowAddress,
+            round = round,
+            winner = winner,
+            outputs = outputs,
+        ),
+        signature = signature,
+    )
+}
+
+/**
+ * JCA-backed [Ed25519RulingVerifier] using Java 17 / Android `Signature.getInstance("Ed25519")`.
+ *
+ * Fails closed (returns `false`) on malformed keys, non-64-byte signatures, or JCA errors.
+ */
+class JcaEd25519RulingVerifier : Ed25519RulingVerifier {
+    override fun verify(
+        publicKey: PublicKey,
+        message: ByteArray,
+        signature: ByteArray,
+    ): Boolean {
+        if (signature.size != ED25519_SIGNATURE_LEN) return false
+        return try {
+            val verifier = Signature.getInstance("Ed25519")
+            verifier.initVerify(publicKey)
+            verifier.update(message)
+            verifier.verify(signature)
+        } catch (_: GeneralSecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    companion object {
+        /**
+         * Wraps a raw 32-byte Ed25519 public key into a JCA [PublicKey] using its RFC 8410
+         * X.509 SubjectPublicKeyInfo encoding.
+         */
+        fun publicKeyFromRaw32Bytes(rawPublicKey: ByteArray): PublicKey {
+            require(rawPublicKey.size == ED25519_RAW_PUBLIC_KEY_LEN) {
+                "Expected $ED25519_RAW_PUBLIC_KEY_LEN-byte raw Ed25519 public key, got ${rawPublicKey.size}"
+            }
+            val x509Bytes = ED25519_X509_PREFIX + rawPublicKey
+            return publicKeyFromX509Bytes(x509Bytes)
+        }
+
+        /**
+         * Decodes an X.509 SubjectPublicKeyInfo DER-encoded Ed25519 [PublicKey].
+         */
+        fun publicKeyFromX509Bytes(x509Bytes: ByteArray): PublicKey =
+            KeyFactory.getInstance("Ed25519").generatePublic(X509EncodedKeySpec(x509Bytes))
+    }
+}
+
+private fun ByteArrayOutputStream.writeLengthPrefixedUtf8(value: String) {
+    val bytes = value.toByteArray(Charsets.UTF_8)
+    writeIntBigEndian(bytes.size)
+    write(bytes)
+}
+
+private fun ByteArrayOutputStream.writeIntBigEndian(value: Int) {
+    write(ByteBuffer.allocate(Int.SIZE_BYTES).putInt(value).array())
+}
+
+private fun ByteArrayOutputStream.writeLongBigEndian(value: Long) {
+    write(ByteBuffer.allocate(Long.SIZE_BYTES).putLong(value).array())
+}
