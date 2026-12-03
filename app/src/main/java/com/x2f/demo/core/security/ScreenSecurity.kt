@@ -1,0 +1,57 @@
+package com.x2f.demo.core.security
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.WindowManager
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import com.x2f.demo.model.DemoRoute
+
+/**
+ * Routes that display sensitive cryptographic material, recovery codes, or escrow keys.
+ * When active (and FLAG_SECURE is enabled), Android blocks screenshots, screen recordings,
+ * and recent-apps thumbnail previews natively.
+ */
+val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
+    DemoRoute.RECOVERY_CODE,
+    DemoRoute.SETUP_BACKUP,
+    DemoRoute.SETUP_PGP_KEY,
+    DemoRoute.SETUP_PGP_CHALLENGE,
+    DemoRoute.LOGIN_BACKUP,
+    DemoRoute.WALLETS,
+    DemoRoute.TRADE_FUND,
+    DemoRoute.TRADE_ROOM,
+    DemoRoute.REFUNDED,
+    DemoRoute.SELF_DESTRUCT,
+    DemoRoute.OWNER_KEYS,
+    DemoRoute.STAFF_IMPORT_VERIFY,
+)
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+@Composable
+fun SecureScreenEffect(
+    route: DemoRoute,
+    enforceFlagSecure: Boolean,
+) {
+    val context = LocalContext.current
+    val shouldSecure = enforceFlagSecure && route in SENSITIVE_ROUTES
+
+    DisposableEffect(shouldSecure) {
+        val window = context.findActivity()?.window
+        if (shouldSecure) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            // Keep clean state when composable leaves composition
+        }
+    }
+}

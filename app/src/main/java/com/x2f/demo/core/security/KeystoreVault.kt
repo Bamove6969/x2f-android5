@@ -1,0 +1,81 @@
+package com.x2f.demo.core.security
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Hardware-backed Android Keystore (AES-256-GCM) vault for sensitive local state:
+ * session tokens, pinned Monero payout subaddress, and server endpoint config.
+ * Never writes plaintext secrets to SharedPreferences or disk.
+ */
+class KeystoreVault(context: Context) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun getOrCreateKey(): SecretKey {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    fun putSecret(key: String, value: String) {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        val encoded = Base64.encodeToString(iv + ciphertext, Base64.NO_WRAP)
+        prefs.edit().putString(key, encoded).apply()
+    }
+
+    fun getSecret(key: String): String? {
+        val encoded = prefs.getString(key, null) ?: return null
+        return runCatching {
+            val raw = Base64.decode(encoded, Base64.NO_WRAP)
+            if (raw.size <= GCM_IV_LEN) return null
+            val iv = raw.copyOfRange(0, GCM_IV_LEN)
+            val ciphertext = raw.copyOfRange(GCM_IV_LEN, raw.size)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun remove(key: String) {
+        prefs.edit().remove(key).apply()
+    }
+
+    fun wipeAll() {
+        prefs.edit().clear().apply()
+    }
+
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "x2f_vault_aes256_gcm"
+        private const val PREFS_NAME = "x2f_encrypted_vault"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_IV_LEN = 12
+        private const val GCM_TAG_BITS = 128
+
+        const val KEY_SERVER_URL = "server_url"
+        const val KEY_SESSION_COOKIE = "session_cookie"
+        const val KEY_PINNED_PAYOUT = "pinned_payout_subaddress"
+    }
+}

@@ -151,6 +151,11 @@ import com.x2f.demo.ui.screens.TraderProfileScreen
 import com.x2f.demo.ui.screens.WalletsScreen
 import com.x2f.demo.ui.screens.WarnPaidScreen
 import com.x2f.demo.ui.screens.WarnReleaseScreen
+import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.x2f.demo.core.security.SecureScreenEffect
+import com.x2f.demo.core.state.ConnectionState
+import com.x2f.demo.core.state.X2fAppViewModel
 import com.x2f.demo.ui.theme.LocalX2fColors
 import com.x2f.demo.ui.theme.X2fTheme
 import java.util.Locale
@@ -178,7 +183,8 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun X2fDemoApp() {
+fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
+    val appState by appViewModel.uiState.collectAsState()
     var nightTheme by remember { mutableStateOf(true) }
     var showDirectory by remember { mutableStateOf(false) }
     var directoryQuery by remember { mutableStateOf("") }
@@ -186,6 +192,8 @@ fun X2fDemoApp() {
 
     val backStack = remember { mutableStateListOf(DemoRoute.BROWSE) }
     val currentRoute = backStack.lastOrNull() ?: DemoRoute.BROWSE
+
+    SecureScreenEffect(route = currentRoute, enforceFlagSecure = appState.enforceFlagSecure)
 
     var selectedOffer by remember { mutableStateOf(DemoFixtures.offers.first()) }
     var activeTrade by remember { mutableStateOf(DemoFixtures.initialTrade) }
@@ -654,6 +662,71 @@ fun X2fDemoApp() {
                         fontSize = 13.sp,
                         color = x2f.inkMuted,
                     )
+                    Spacer(Modifier.height(10.dp))
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = x2f.surfaceRaised,
+                        border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = appState.connectionMessage,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = when (appState.connectionState) {
+                                        ConnectionState.CONNECTED -> x2f.good
+                                        ConnectionState.ERROR -> x2f.danger
+                                        ConnectionState.CHECKING -> x2f.caution
+                                        ConnectionState.OFFLINE_DEMO -> x2f.escrow
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                FilterChipPill(
+                                    label = if (appState.enforceFlagSecure) "FLAG_SECURE: ON" else "FLAG_SECURE: OFF",
+                                    selected = appState.enforceFlagSecure,
+                                    onClick = { appViewModel.setEnforceFlagSecure(!appState.enforceFlagSecure) },
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = appState.serverUrl,
+                                    onValueChange = { appViewModel.updateServerUrl(it) },
+                                    placeholder = { Text("https://staging.x2f.example", fontSize = 12.sp, color = x2f.inkMuted) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = x2f.escrow,
+                                        unfocusedBorderColor = x2f.line.copy(alpha = 0.3f),
+                                        focusedTextColor = x2f.ink,
+                                        unfocusedTextColor = x2f.ink,
+                                    ),
+                                )
+                                FilterChipPill(
+                                    label = "Ping",
+                                    selected = appState.liveMode,
+                                    onClick = { appViewModel.pingServerAndRefreshOffers() },
+                                )
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
 
                     OutlinedTextField(
