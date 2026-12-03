@@ -5,7 +5,9 @@ import com.x2f.demo.core.crypto.ChatParticipants
 import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.crypto.ChatRole
 import com.x2f.demo.core.crypto.EscrowEnvelopeV1
+import com.x2f.demo.core.escrow.BuiltRelease
 import com.x2f.demo.core.escrow.DerivedEscrowAddress
+import com.x2f.demo.core.escrow.EscrowBalance
 import com.x2f.demo.core.escrow.EscrowEngineException
 import com.x2f.demo.core.escrow.EscrowParty
 import com.x2f.demo.core.escrow.EscrowPartyChannel
@@ -15,17 +17,22 @@ import com.x2f.demo.core.escrow.KexResult
 import com.x2f.demo.core.escrow.MultisigSession
 import com.x2f.demo.core.escrow.NativeMoneroWalletEngine
 import com.x2f.demo.core.escrow.NativeWalletPasswords
+import com.x2f.demo.core.escrow.Outcome
 import com.x2f.demo.core.escrow.PartyError
 import com.x2f.demo.core.escrow.PartyListener
 import com.x2f.demo.core.escrow.PartyState
 import com.x2f.demo.core.escrow.PartyStore
+import com.x2f.demo.core.escrow.Payout
 import com.x2f.demo.core.escrow.SavedMultisigSession
+import com.x2f.demo.core.escrow.SignedRelease
 import com.x2f.demo.core.escrow.StagingEscrowWalletEngine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
@@ -37,6 +44,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.math.BigInteger
 import java.security.MessageDigest
 
 /**
@@ -482,5 +490,152 @@ class EscrowPartyTest {
         delay(100)
         assertEquals(PartyError.STOPPED, (ch.party.failure as? PartyError)?.code)
         assertEquals(listOf(PartyError.STOPPED), refusals.toList())
+    }
+
+    /** Records the session calls a settlement makes; [hold], when set, holds the next sync() (a step in progress). */
+    private class Recorder {
+        val calls: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
+        @Volatile var hold: CompletableDeferred<Unit>? = null
+        val entered = CompletableDeferred<Unit>()
+        @Volatile var hangClose = false
+    }
+
+    private class RecordingSession(val inner: MultisigSession, val rec: Recorder) : MultisigSession by inner {
+        override suspend fun sync(): EscrowBalance {
+            rec.calls += "sync"
+            rec.hold?.let { h ->
+                rec.hold = null
+                rec.entered.complete(Unit)
+                h.await()
+            }
+            return inner.sync()
+        }
+        override suspend fun exportState(): String = inner.exportState().also { rec.calls += "exportState" }
+        override suspend fun buildRelease(payouts: List<Payout>): BuiltRelease = inner.buildRelease(payouts).also { rec.calls += "buildRelease" }
+        override suspend fun checkRelease(txSet: String, expected: List<Payout>, maxFee: BigInteger?): BigInteger = inner.checkRelease(txSet, expected, maxFee).also { rec.calls += "checkRelease" }
+        override suspend fun signRelease(txSet: String, expected: List<Payout>, maxFee: BigInteger?): SignedRelease = inner.signRelease(txSet, expected, maxFee).also { rec.calls += "signRelease" }
+        override suspend fun submit(signedHex: String): String = inner.submit(signedHex).also { rec.calls += "submit" }
+        override suspend fun close() {
+            if (rec.hangClose) awaitCancellation()
+            inner.close()
+        }
+    }
+
+    private class RecordingEngine(val inner: StagingEscrowWalletEngine, val rec: Recorder) : EscrowWalletEngine by inner {
+        override suspend fun createMultisigSession(): MultisigSession = RecordingSession(inner.createMultisigSession(), rec)
+    }
+
+    @Test
+    fun aSettleQueuedBehindARunningStepNeverRunsOnceStopWasCalled() = runBlocking(Dispatchers.Default) {
+        val relay = mutableMapOf<ChatRole, MemTransport>()
+        ChatRole.entries.forEach { relay[it] = MemTransport(it, relay) }
+        val rec = Recorder()
+        val saves = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val readies = java.util.Collections.synchronizedSet(mutableSetOf<ChatRole>())
+        val channels = ChatRole.entries.associateWith { role ->
+            EscrowPartyChannel.forParty(relay.getValue(role), 50) { send, close ->
+                val staging = StagingEscrowWalletEngine(multisigSeed = { sha("wallet/${role.wire}") })
+                EscrowParty(
+                    role, channel, ids.getValue(role.wire), participants,
+                    if (role == ChatRole.BUYER) RecordingEngine(staging, rec) else staging,
+                    object : PartyStore {
+                        var s: String? = null
+                        override suspend fun load() = s
+                        override suspend fun save(wire: String) {
+                            s = wire
+                            if (role == ChatRole.BUYER) saves += wire
+                        }
+                    },
+                    send, close,
+                    object : PartyListener {
+                        override fun onReady(address: DerivedEscrowAddress) { readies += role }
+                    },
+                    resendMs = 50, resendMaxMs = 200,
+                )
+            }
+        }
+        channels.values.forEach { it.start(this) }
+        withTimeout(10_000) { while (readies.size < 3) delay(10) }
+        val buyer = channels.getValue(ChatRole.BUYER)
+        // A step in progress (funds(), held inside its daemon read), a settle() queued behind it, then stop().
+        rec.hold = CompletableDeferred()
+        val held = rec.hold!!
+        val funds = async { buyer.funds() }
+        withTimeout(5_000) { rec.entered.await() }
+        val settle = async { buyer.settle(Outcome(listOf(Payout("4" + "B".repeat(94), BigInteger.ONE, true)), ChatRole.SELLER, ChatRole.BUYER)) }
+        delay(100)
+        val stopping = launch { buyer.stop() }
+        delay(100)
+        val savedBefore = saves.size
+        rec.calls.clear()
+        held.complete(Unit)
+        funds.await() // the step that was running finishes
+        withTimeout(5_000) { stopping.join() }
+        val result = withTimeout(5_000) { settle.await() }
+        val refused = runCatching { withTimeout(5_000) { result.await() } }.exceptionOrNull()
+        assertEquals(PartyError.STOPPED, (refused as? PartyError)?.code)
+        // Nothing of the release ran: no wallet call past the held read, no state with a release saved.
+        assertEquals(emptyList<String>(), rec.calls.filter { it != "sync" })
+        assertTrue(saves.drop(savedBefore).none { it.contains("\"release\":{") })
+        assertEquals(PartyError.STOPPED, (runCatching { buyer.funds() }.exceptionOrNull() as? PartyError)?.code)
+        channels.values.forEach { it.stop() }
+    }
+
+    @Test
+    fun settleBeforeStartIsRefusedAndThePartyLivesOn() = runBlocking {
+        val party = EscrowParty(
+            ChatRole.BUYER, channel, ids.getValue("buyer"), participants, StagingEscrowWalletEngine(),
+            object : PartyStore {
+                override suspend fun load(): String? = null
+                override suspend fun save(wire: String) {}
+            },
+            {}, {}, object : PartyListener {}, resendMs = 50, resendMaxMs = 200,
+        )
+        val refused = runCatching { withTimeout(5_000) { party.settle(Outcome(listOf(Payout("4" + "B".repeat(94), BigInteger.ONE)), ChatRole.SELLER, ChatRole.BUYER)).await() } }.exceptionOrNull()
+        assertEquals(PartyError.BAD_STATE, (refused as? PartyError)?.code)
+        assertNull(party.failure)
+    }
+
+    @Test
+    fun onceAStopIsRequestedNoSettleOrReadRunsEvenBeforeStopItself() = runBlocking {
+        var saves = 0
+        var sends = 0
+        var now = 0L
+        val party = EscrowParty(
+            ChatRole.BUYER, channel, ids.getValue("buyer"), participants, StagingEscrowWalletEngine(multisigSeed = { sha("wallet/buyer") }),
+            object : PartyStore {
+                override suspend fun load(): String? = null
+                override suspend fun save(wire: String) { saves++ }
+            },
+            { sends++ }, {}, object : PartyListener {}, 50, 200, { now }, { n -> ByteArray(n) },
+        )
+        party.start()
+        party.requestStop()
+        val (savedBefore, sentBefore) = saves to sends
+        now += 10_000
+        party.tick() // a due resend: no step runs any more
+        assertEquals(savedBefore to sentBefore, saves to sends)
+        val refused = runCatching { withTimeout(5_000) { party.settle(Outcome(listOf(Payout("4" + "B".repeat(94), BigInteger.ONE)), ChatRole.SELLER, ChatRole.BUYER)).await() } }.exceptionOrNull()
+        assertEquals(PartyError.STOPPED, (refused as? PartyError)?.code)
+        assertEquals(PartyError.STOPPED, (runCatching { party.funds() }.exceptionOrNull() as? PartyError)?.code)
+        assertNull(party.failure) // stop() itself (the party's failure) has not run yet
+    }
+
+    @Test
+    fun stopIsBoundedWhenTheSessionsCloseNeverReturns() = runBlocking(Dispatchers.Default) {
+        val rec = Recorder().also { it.hangClose = true }
+        val party = EscrowParty(
+            ChatRole.BUYER, channel, ids.getValue("buyer"), participants,
+            RecordingEngine(StagingEscrowWalletEngine(multisigSeed = { sha("wallet/buyer") }), rec),
+            object : PartyStore {
+                override suspend fun load(): String? = null
+                override suspend fun save(wire: String) {}
+            },
+            {}, {}, object : PartyListener {}, 50, 200, { System.currentTimeMillis() }, { n -> ByteArray(n) }, daemonTimeoutMs = 200,
+        )
+        party.start()
+        assertNull(party.failure)
+        withTimeout(5_000) { party.stop() }
+        assertEquals(PartyError.STOPPED, (party.failure as? PartyError)?.code)
     }
 }
