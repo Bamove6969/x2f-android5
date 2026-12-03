@@ -47,6 +47,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -818,7 +821,17 @@ private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String) -> Unit) {
                 color = x2f.inkMuted,
             )
             ui.chatNotice?.let { notice ->
-                LiveNotice(text = notice.text, tint = if (notice.danger) x2f.danger else x2f.caution)
+                if (notice.status) {
+                    // Web ChatPanel's status line (a state to wait out), not an alert.
+                    Text(
+                        text = notice.text,
+                        fontSize = 12.sp,
+                        color = x2f.inkMuted,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                } else {
+                    LiveNotice(text = notice.text, tint = if (notice.danger) x2f.danger else x2f.caution)
+                }
             }
             if (ui.messages.isEmpty() && ui.chatNotice == null) {
                 Text(text = "No messages yet.", fontSize = 13.sp, color = x2f.inkMuted)

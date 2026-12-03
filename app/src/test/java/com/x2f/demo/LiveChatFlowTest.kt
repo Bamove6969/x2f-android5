@@ -1,5 +1,6 @@
 package com.x2f.demo
 
+import com.x2f.demo.ui.screens.tradeRoomUiOf
 import com.x2f.demo.core.crypto.ChatIdentity
 import com.x2f.demo.core.crypto.ChatParticipants
 import com.x2f.demo.core.crypto.ChatProtocolV2
@@ -133,6 +134,9 @@ class LiveChatFlowTest {
      * envelopes), answer 410; `404`: all answer 404 `not-found` (not a purge).
      */
     @Volatile private var purge: String? = null
+
+    /** The chat view (`GET /v1/chats/:chat`, read on every chat refresh) gets no answer: a transient network failure. */
+    @Volatile private var chatViewDown = false
     private val envelopes = Collections.synchronizedList(mutableListOf<Env>())
     private var nextId = 100L
     private val pageSize = 2
@@ -189,6 +193,7 @@ class LiveChatFlowTest {
                         (purge == "post" && !get && path == "/v1/chats/$chat/envelopes")
                     ) -> err(HttpStatusCode.Gone, "chat-purged")
                 path.startsWith("/v1/chats/$chat") && purge == "404" -> err(HttpStatusCode.NotFound, "not-found")
+                path == "/v1/chats/$chat" && get && chatViewDown -> throw java.io.IOException("offline")
                 path == "/v1/trades/$TRADE/chat" -> respond("""{"chat":"$chat","role":"buyer"}""", HttpStatusCode.OK, json)
                 path == "/v1/chats/$chat" -> {
                     val mine = if (hideMySignPublic) null else mySignPublicOverride ?: registered?.get("signPublic")?.jsonPrimitive?.content
@@ -863,6 +868,61 @@ class LiveChatFlowTest {
         purge = "post"
         assertEquals(LiveActionResult.Refused(LiveChatProblem.PURGED), send(vm, "after"))
         assertPurged(vm)
+    }
+
+    // ----- transient load failures (web ChatPanel `loadFailed` with a snapshot on screen) ----------
+
+    @Test
+    fun aNetworkFailureAfterTheChatLoaded_keepsItsLinesAndComposer_andNoCantOpenLine() {
+        val vm = readyChatWithALine()
+        val views = count(HttpMethod.Get, "/v1/chats/$chat")
+        chatViewDown = true
+        runBlocking { vm.reload() }
+        assertTrue(count(HttpMethod.Get, "/v1/chats/$chat") > views)
+        // As the web: a failed re-sync keeps the last snapshot; "Couldn't open the chat" is only for snap === null.
+        assertNull(vm.state.value.chatProblem)
+        val ui = tradeRoomUiOf(vm.state.value)
+        assertNull(ui.chatNotice)
+        assertTrue(ui.canSendChat)
+        assertTrue(ui.messages.any { it.body == "before the purge" })
+        // The session set up before is still held: a line still goes out.
+        val posts = count(HttpMethod.Post, "/v1/chats/$chat/envelopes")
+        assertEquals(LiveActionResult.Done, send(vm, "while offline"))
+        assertEquals(posts + 1, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
+        chatViewDown = false
+        runBlocking { vm.reload() }
+        assertNull(vm.state.value.chatProblem)
+    }
+
+    @Test
+    fun aNetworkFailureBeforeTheChatLoaded_isCantOpen_withNoComposer() {
+        chatViewDown = true
+        val vm = room()
+        loaded(vm)
+        await(vm, "network") { vm.state.value.chatProblem == LiveChatProblem.NETWORK }
+        val ui = tradeRoomUiOf(vm.state.value)
+        assertEquals("Couldn't open the chat. Check your connection and try again.", ui.chatNotice!!.text)
+        assertFalse(ui.canSendChat)
+        noEnvelopeRead()
+        chatViewDown = false
+        runBlocking { vm.reload() }
+        assertNull(vm.state.value.chatProblem)
+        assertTrue(tradeRoomUiOf(vm.state.value).canSendChat)
+    }
+
+    @Test
+    fun aNetworkFailureWhileSecuring_keepsTheSecuringStatus() {
+        attestMode = "pending"
+        val vm = room()
+        loaded(vm)
+        await(vm, "pending") { vm.state.value.chatProblem == LiveChatProblem.PENDING }
+        chatViewDown = true
+        runBlocking { vm.reload() }
+        assertEquals(LiveChatProblem.PENDING, vm.state.value.chatProblem)
+        val ui = tradeRoomUiOf(vm.state.value)
+        assertEquals("Securing this chat…", ui.chatNotice!!.text)
+        assertTrue(ui.chatNotice!!.status)
+        assertFalse(ui.canSendChat)
     }
 
     @Test

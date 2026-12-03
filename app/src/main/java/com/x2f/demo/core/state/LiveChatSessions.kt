@@ -87,6 +87,19 @@ object LiveChatProblem {
 
     /** web engine.ts `isPurged`: the API answered 410 (`chat-purged`) for the chat. */
     fun isPurged(e: Throwable?): Boolean = e is X2fApiException && e.status == 410
+
+    /** A 404 for the chat (web ChatPanel `gone`: purged, or a block between the two). */
+    const val NOT_FOUND = "not-found"
+
+    /** What a chat read settles (a web ChatSnapshot's phase, or a gone or chat-less build); never a load failure. */
+    private val SETTLED = setOf(UNCONFIGURED, PENDING, REFUSED, SECURITY, OTHER_DEVICE, PURGED, NOT_FOUND)
+
+    /**
+     * A read that failed to load ([NETWORK], or any other API refusal): web ChatPanel's `loadFailed`
+     * other than `not-found`. It keeps the last snapshot (its lines, phase and composer) once one has
+     * loaded; "Couldn't open the chat" shows only before the first one.
+     */
+    fun isLoadFailure(problem: String?): Boolean = problem != null && problem !in SETTLED
 }
 
 /**

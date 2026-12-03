@@ -280,7 +280,11 @@ data class LiveTradeUiState(
     val trade: TradeViewDto? = null,
     val chatId: String? = null,
     val messages: List<LiveChatMessage> = emptyList(),
-    /** Why this device has no chat session now ([LiveChatProblem]), or null. */
+    /**
+     * Why this device has no chat session now ([LiveChatProblem]), or null. A load failure
+     * ([LiveChatProblem.isLoadFailure]) shows here only until a chat read has settled once; after that
+     * the last settled value stays (web ChatPanel keeps its last snapshot on a failed re-sync).
+     */
     val chatProblem: String? = null,
     val stream: X2fStreamState = X2fStreamState.Idle,
     val sessionProblem: LiveSessionProblem? = null,
@@ -369,6 +373,9 @@ class LiveTradeViewModel(
 
     /** The chat this room has re-read cold and resynced the codec for (guarded by [chatLock]). */
     private var resyncedChat: String? = null
+
+    /** A chat read has settled once in this room (web ChatPanel: `snap !== null`). */
+    private var chatSettled = false
     private var handledResync: Long = events.resync.value?.connection ?: Long.MIN_VALUE
 
     /** From the stream (cleared when it leaves its terminal state) and from REST (cleared by a successful load). */
@@ -507,7 +514,10 @@ class LiveTradeViewModel(
         val status = chatCodec.refresh(chat)
         // The refresh met a purge and the codec erased the chat: what this room held for it goes too.
         if (status.problem == LiveChatProblem.PURGED) return purgedLocked(chat, erased = true)
-        _state.update { it.copy(chatProblem = status.problem) }
+        // As the web ChatPanel: a failed re-sync keeps the last snapshot (its lines, its phase and the
+        // composer); "Couldn't open the chat" is only for a chat that never loaded.
+        if (!LiveChatProblem.isLoadFailure(status.problem)) chatSettled = true
+        if (!(chatSettled && LiveChatProblem.isLoadFailure(status.problem))) _state.update { it.copy(chatProblem = status.problem) }
         // As the web (engine.ts syncLocked): no session, no read. Envelopes read now could not be opened,
         // and moving the cursor past them would leave them unreadable once the session comes up.
         status.problem?.let { return ChatRead(false, null, it) }
@@ -581,6 +591,7 @@ class LiveTradeViewModel(
         }
         lastEnvelopeId = null
         resyncedChat = null
+        chatSettled = true
         _state.update { it.copy(chatProblem = LiveChatProblem.PURGED) }
         return ChatRead(false, null, LiveChatProblem.PURGED)
     }
