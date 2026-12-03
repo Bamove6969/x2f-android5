@@ -1,0 +1,388 @@
+package com.x2f.demo.core.state
+
+import com.x2f.demo.core.crypto.AttestationContext
+import com.x2f.demo.core.crypto.AttestationSelf
+import com.x2f.demo.core.crypto.AttestationVerdict
+import com.x2f.demo.core.crypto.ChatIdentity
+import com.x2f.demo.core.crypto.ChatParticipants
+import com.x2f.demo.core.crypto.ChatProtocolException
+import com.x2f.demo.core.crypto.ChatProtocolV2
+import com.x2f.demo.core.crypto.ChatRole
+import com.x2f.demo.core.crypto.ChatSodium
+import com.x2f.demo.core.crypto.ModAttestation
+import com.x2f.demo.core.network.ChatApi
+import com.x2f.demo.core.network.ChatEnvelopeDto
+import com.x2f.demo.core.network.ChatIdentityRequest
+import com.x2f.demo.core.network.ChatViewDto
+import com.x2f.demo.core.network.X2fApiException
+import com.x2f.demo.core.security.CANONICAL_JSON_MAX_DEPTH
+import com.x2f.demo.core.security.normalizeTradeCode
+import com.x2f.demo.core.security.requireJsonTextDepth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.util.concurrent.ConcurrentHashMap
+
+/*
+ * Where a live trade chat's session comes from: a port of the web's chat engine set-up
+ * (Bamove6969/X2F apps/web/src/chat/engine.ts `ensureIdentity`, `participantsOf`, `chatKey`, over
+ * http.ts), so the sealed envelopes are ones the web and the moderator read.
+ *
+ *  1. `GET /v1/chats/:chat`: this device's role, which chat key the API holds for the role
+ *     (`mySignPublic`) and whether a dispute is open (moderator lines are shown only then).
+ *  2. The chat identity: a 32-byte seed in the vault (LiveChatIdentityStore), made on the first read
+ *     and registered with `POST /v1/chats/:chat/identity { signPublic, boxPublic, proof }` (the web's
+ *     exact body). If the API already holds another key for the role, the chat is open on another
+ *     device: no session, nothing is ever sealed here.
+ *  3. The moderation attestation (`GET /v1/chats/:chat/attestation`: 202 pending, 409 refused),
+ *     verified on every start against the build's pinned `modSigningPublic` in the chat context
+ *     (`channels.chat === chatChannel(chat)`, this identity in its own slot, no terms, not older than
+ *     the identity). The participants' keys come only from it, never from the API. A build without
+ *     the key gets no session at all and makes no request.
+ *  4. The chat key: `GET /v1/chats/:chat/key`; none yet (404 `no-key`): made here and its signed record
+ *     posted (`POST …/key`, the record itself as the body); 409 `key-exists`: the other side's came
+ *     first and is read. A record is taken only when signed by the ATTESTED identity of the trader it
+ *     names, for this chat's channel, with this device's copy hashing to its tkh. The first tkh is
+ *     pinned in the vault before the key is used; another one later (or none) is the `security`
+ *     failure. The key itself is kept in memory only.
+ *
+ * Network calls happen only in [ApiLiveChatSessionSource.refresh] (once per chat read, by the room);
+ * [ApiLiveChatSessionSource.session] only hands out what that set up, so opening a page of envelopes
+ * never makes a request per line.
+ */
+
+/** Why a chat has no session now; null in [LiveChatStatus.problem] when it has one. */
+object LiveChatProblem {
+    /** The build has no pinned moderation key (or no vault): chat stays off. */
+    const val UNCONFIGURED = UnavailableLiveChatCodec.REASON
+
+    /** Moderation has not attested the chat yet (both traders must register first). */
+    const val PENDING = "attestation-pending"
+
+    /** Moderation refused to attest the chat (409 `attestation-refused`). */
+    const val REFUSED = "attestation-refused"
+
+    /** The attestation, the key record or the pinned key did not check out: nothing is read or sent. */
+    const val SECURITY = "security"
+
+    /** Another device of this account holds the chat for this role. */
+    const val OTHER_DEVICE = "other-device"
+
+    /** No answer from the API (or one that was not JSON). */
+    const val NETWORK = "network"
+}
+
+/**
+ * Per chat, what must outlive a restart besides the identity seed (the web's ChatRecord minus state,
+ * cursor and receipts): the role, when the identity was made (the attestation may not be older), that
+ * it was registered, the verified attestation and the pinned key fingerprint. Never a key or any text.
+ */
+class LiveChatRecordStore(private val vault: LiveChatVault) {
+    @Serializable
+    data class Record(
+        val role: String,
+        val identityCreatedAtMs: Long,
+        val registered: Boolean = false,
+        val tkh: String? = null,
+        val attestation: JsonObject? = null,
+        val sig: String? = null,
+    )
+
+    private val json = Json { ignoreUnknownKeys = false }
+
+    private fun key(chat: String): String = "x2f.chat.record.v1." + (normalizeTradeCode(chat) ?: throw IllegalArgumentException("not a chat code"))
+
+    /**
+     * Null only when no entry exists. One that exists but cannot be decrypted or parsed throws
+     * [ChatProtocolException] `bad-record` (fail closed: its pin and attestation would be lost).
+     */
+    fun load(chat: String): Record? {
+        val k = key(chat)
+        val raw = vault.read(k) ?: if (vault.contains(k)) throw unreadable() else return null
+        return try {
+            requireJsonTextDepth(raw, CANONICAL_JSON_MAX_DEPTH)
+            json.decodeFromString(Record.serializer(), raw).also { check(ChatRole.of(it.role) != null && it.role != ChatRole.MOD.wire) }
+        } catch (_: Exception) {
+            throw unreadable()
+        }
+    }
+
+    private fun unreadable() = ChatProtocolException(LiveChatIdentityStore.BAD_RECORD, "the saved chat record is unreadable")
+
+    fun save(chat: String, record: Record) = vault.write(key(chat), json.encodeToString(Record.serializer(), record))
+
+    fun erase(chat: String) = vault.remove(key(chat))
+}
+
+/**
+ * The real [LiveChatSessionSource] (see the top of this file). One per vault, shared by every room,
+ * so two rooms never register or key one chat twice.
+ *
+ * @param modSigningPublicHex the build's pinned moderation key; anything but 64 lower-case hex means no
+ *   session ever (and no request).
+ * @param now this device's clock (ms).
+ * @param newSeed a fresh identity seed (a test pins it).
+ */
+class ApiLiveChatSessionSource(
+    private val api: ChatApi,
+    private val identities: LiveChatIdentityStore,
+    private val records: LiveChatRecordStore,
+    private val modSigningPublicHex: String,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val newSeed: () -> ByteArray = { ChatSodium.randomBytes(32) },
+) : LiveChatSessionSource {
+    /** The build pins a moderation key: without one, no chat session is ever made. */
+    val configured: Boolean = MOD_KEY.matches(modSigningPublicHex)
+
+    private val lock = Mutex()
+    private val live = ConcurrentHashMap<String, LiveChatSession>()
+
+    private class NoSession(val problem: String) : Exception(problem, null, false, false)
+
+    private fun keyOf(chat: String): String = normalizeTradeCode(chat) ?: chat
+
+    /** The session [refresh] set up for [chat], or null. Never makes a request. */
+    override suspend fun session(chat: String): LiveChatSession? = if (configured) live[keyOf(chat)] else null
+
+    /**
+     * Re-reads the chat view and, once, sets the session up (identity, attestation, key). Returns
+     * whether a moderator line may be shown now (`disputeOpen`) or why there is no session. Never throws
+     * but for cancellation.
+     */
+    suspend fun refresh(chat: String): LiveChatStatus {
+        if (!configured) return LiveChatStatus(problem = LiveChatProblem.UNCONFIGURED)
+        return lock.withLock {
+            try {
+                val view = api.get(chat)
+                val held = live[keyOf(chat)]
+                val s = if (held != null && sameHolder(held, view)) held else {
+                    held?.let { drop(chat) }
+                    establish(chat, view)
+                }
+                live[keyOf(chat)] = LiveChatSession(s.role, s.channel, s.identity, s.participants, s.tk, view.disputeOpen)
+                LiveChatStatus(modMayPost = view.disputeOpen)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NoSession) {
+                drop(chat)
+                LiveChatStatus(problem = e.problem)
+            } catch (e: ChatProtocolException) {
+                drop(chat)
+                LiveChatStatus(problem = LiveChatProblem.SECURITY)
+            } catch (e: X2fApiException) {
+                LiveChatStatus(problem = e.error.code)
+            } catch (_: Exception) {
+                LiveChatStatus(problem = LiveChatProblem.NETWORK)
+            }
+        }
+    }
+
+    /** The API still holds this device's key for the same role (web: the view's `mySignPublic`). */
+    private fun sameHolder(s: LiveChatSession, view: ChatViewDto): Boolean =
+        ChatRole.of(view.role) == s.role && (view.mySignPublic == null || view.mySignPublic == s.identity.signPublic)
+
+    /**
+     * Forgets the chat's session. The key is not wiped here: a seal or open under the codec's own lock
+     * may still hold this session, and sealing under a zeroed key would post a line no one can read.
+     */
+    private fun drop(chat: String) {
+        live.remove(keyOf(chat))
+    }
+
+    private suspend fun establish(chat: String, view: ChatViewDto): LiveChatSession {
+        val role = ChatRole.of(view.role)?.takeIf { it != ChatRole.MOD } ?: throw NoSession(LiveChatProblem.SECURITY)
+        val (identity, rec0) = ensureIdentity(chat, role, view)
+        var rec = rec0
+
+        // The attestation: the stored one (verified again on every start) or the API's.
+        val attestation: JsonObject
+        val sig: String
+        if (rec.attestation != null && rec.sig != null) {
+            attestation = rec.attestation!!
+            sig = rec.sig!!
+        } else {
+            val got = try {
+                api.attestation(chat)
+            } catch (e: X2fApiException) {
+                if (e.error.code == LiveChatProblem.REFUSED) throw NoSession(LiveChatProblem.REFUSED)
+                throw e
+            }
+            if (got.pending) throw NoSession(LiveChatProblem.PENDING)
+            attestation = got.attestation as? JsonObject ?: throw NoSession(LiveChatProblem.SECURITY)
+            sig = got.sig ?: throw NoSession(LiveChatProblem.SECURITY)
+        }
+        val verdict = ModAttestation.verifyAttestation(
+            attestation,
+            sig,
+            ModAttestation.attestationKeys(modSigningPublicHex),
+            AttestationSelf(
+                trade = chat,
+                role = role,
+                signPublic = identity.signPublic,
+                boxPublic = identity.boxPublic,
+                context = AttestationContext.CHAT,
+                nowMs = now(),
+                identityCreatedAtMs = rec.identityCreatedAtMs,
+            ),
+        )
+        val verified = (verdict as? AttestationVerdict.Verified)?.attestation ?: throw NoSession(LiveChatProblem.SECURITY)
+        val participants = verified.participants
+        val channel = ChatProtocolV2.chatChannel(chat)
+        if (verified.channels["chat"] != channel) throw NoSession(LiveChatProblem.SECURITY)
+        if (rec.attestation == null) {
+            rec = rec.copy(attestation = attestation, sig = sig)
+            records.save(chat, rec)
+        }
+
+        val tk = chatKey(chat, channel, role, identity, participants, rec)
+        return LiveChatSession(role, channel, identity, participants, tk, view.disputeOpen)
+    }
+
+    /**
+     * engine.ts `ensureIdentity`: the stored identity for [role], or a new one saved first (its record,
+     * with the time it was made, before its seed), then registered. [NoSession] `other-device` when the
+     * API holds another key for the role.
+     */
+    private suspend fun ensureIdentity(chat: String, role: ChatRole, view: ChatViewDto): Pair<ChatIdentity, LiveChatRecordStore.Record> {
+        // Both throw `bad-record` (→ security) for an entry that exists but cannot be read: a lost seed or
+        // record is never taken for a missing one, so its pin and attestation are never written over.
+        var rec = records.load(chat)
+        if (rec != null && rec.role != role.wire) throw NoSession(LiveChatProblem.OTHER_DEVICE)
+        var identity = identities.get(chat)
+        if (rec == null && identity != null) {
+            // A seed without its record cannot be told apart from a lost pin: fail closed.
+            throw NoSession(LiveChatProblem.SECURITY)
+        }
+        if (identity == null) {
+            // A registered record whose seed is gone: this device's registered identity is lost; never make another.
+            if (rec != null && rec.registered) throw NoSession(LiveChatProblem.SECURITY)
+            if (view.mySignPublic != null) throw NoSession(LiveChatProblem.OTHER_DEVICE)
+            // Nothing, or a record never registered (its seed not saved yet): a fresh identity, timed now.
+            rec = LiveChatRecordStore.Record(role = role.wire, identityCreatedAtMs = now())
+            records.save(chat, rec)
+            identity = identities.getOrCreate(chat, newSeed)
+        }
+        checkNotNull(rec) // made above when it was missing
+        if (!rec.registered) {
+            if (view.mySignPublic != null && view.mySignPublic != identity.signPublic) throw NoSession(LiveChatProblem.OTHER_DEVICE)
+            if (view.mySignPublic == null) {
+                val proof = ChatProtocolV2.signChatIdentity(identity, chat, role)
+                try {
+                    api.postIdentity(chat, ChatIdentityRequest(signPublic = identity.signPublic, boxPublic = identity.boxPublic, proof = proof))
+                } catch (e: X2fApiException) {
+                    if (e.status != 409 || e.error.code != "identity-exists") throw e
+                    // Another device won the race: re-read who holds the role.
+                    if (api.get(chat).mySignPublic != identity.signPublic) throw NoSession(LiveChatProblem.OTHER_DEVICE)
+                }
+            }
+            rec = rec.copy(registered = true)
+            records.save(chat, rec)
+        } else if (view.mySignPublic != null && view.mySignPublic != identity.signPublic) {
+            throw NoSession(LiveChatProblem.OTHER_DEVICE)
+        }
+        return identity to rec
+    }
+
+    /** engine.ts `chatKey`: read, or make and post, the signed key record; pin its tkh before use. */
+    private suspend fun chatKey(
+        chat: String,
+        channel: String,
+        role: ChatRole,
+        me: ChatIdentity,
+        participants: ChatParticipants,
+        rec: LiveChatRecordStore.Record,
+    ): ByteArray {
+        var raw = readKey(chat)
+        if (raw == null) {
+            if (rec.tkh != null) throw ChatProtocolException("bad-signature", "the pinned chat key record is gone")
+            val tk = ChatSodium.randomBytes(ChatProtocolV2.CHAT_KEY_BYTES)
+            val record = ChatProtocolV2.makeChatKeyRecord(channel, role, tk, me, participants)
+            val posted = try {
+                api.postKey(chat, record)
+                true
+            } catch (e: X2fApiException) {
+                if (e.status != 409 || e.error.code != "key-exists") {
+                    tk.fill(0)
+                    throw e
+                }
+                false
+            }
+            if (posted) return pin(chat, rec, tk, record.getValue("tkh").jsonPrimitive.content)
+            tk.fill(0)
+            raw = readKey(chat) ?: throw ChatProtocolException("bad-signature", "key record missing after key-exists")
+        }
+        val tk = ChatProtocolV2.chatKeyOf(raw, channel, role, me, participants)
+        return pin(chat, rec, tk, ChatProtocolV2.chatKeyHash(tk))
+    }
+
+    private suspend fun readKey(chat: String) = try {
+        api.key(chat).record
+    } catch (e: X2fApiException) {
+        if (e.status == 404 && e.error.code == "no-key") null else throw e
+    }
+
+    private fun pin(chat: String, rec: LiveChatRecordStore.Record, tk: ByteArray, tkh: String): ByteArray {
+        if (rec.tkh != null && rec.tkh != tkh) {
+            tk.fill(0)
+            throw ChatProtocolException("bad-signature", "the chat key is not the one this device pinned")
+        }
+        if (rec.tkh == null) {
+            try {
+                records.save(chat, rec.copy(tkh = tkh))
+            } catch (e: Exception) {
+                tk.fill(0)
+                throw e
+            }
+        }
+        return tk
+    }
+
+    override fun toString(): String = "ApiLiveChatSessionSource(configured=$configured)"
+
+    companion object {
+        private val MOD_KEY = Regex("^[0-9a-f]{64}$")
+    }
+}
+
+/**
+ * The live room's chat codec: [ProtocolLiveChatCodec] over an [ApiLiveChatSessionSource], with the
+ * session refreshed once per read ([refresh]) and the codec's resync passed through.
+ */
+class LiveTradeChatCodec(
+    private val sessions: ApiLiveChatSessionSource,
+    private val codec: ProtocolLiveChatCodec,
+) : LiveChatCodec {
+    override suspend fun refresh(chat: String): LiveChatStatus = sessions.refresh(chat)
+
+    override suspend fun seal(chat: String, text: String): JsonObject = codec.seal(chat, text)
+
+    override suspend fun open(chat: String, envelope: ChatEnvelopeDto): String? = codec.open(chat, envelope)
+
+    override suspend fun resynced(chat: String, highestOwnSeq: Long?) = codec.resynced(chat, highestOwnSeq)
+
+    override fun toString(): String = "LiveTradeChatCodec($sessions)"
+
+    companion object {
+        /**
+         * The codec for a graph: the real one over [vault] when the build pins a moderation key, else
+         * [UnavailableLiveChatCodec] (never plaintext, never demo lines). One per vault: the codec's lock
+         * and the sessions are shared by every room.
+         */
+        fun over(
+            api: ChatApi,
+            vault: LiveChatVault?,
+            modSigningPublicHex: String,
+            now: () -> Long = System::currentTimeMillis,
+            newSeed: () -> ByteArray = { ChatSodium.randomBytes(32) },
+        ): LiveChatCodec {
+            if (vault == null) return UnavailableLiveChatCodec
+            val sessions = ApiLiveChatSessionSource(api, LiveChatIdentityStore(vault), LiveChatRecordStore(vault), modSigningPublicHex, now, newSeed)
+            if (!sessions.configured) return UnavailableLiveChatCodec
+            return LiveTradeChatCodec(sessions, ProtocolLiveChatCodec(sessions, LiveChatStateStore(vault)))
+        }
+    }
+}

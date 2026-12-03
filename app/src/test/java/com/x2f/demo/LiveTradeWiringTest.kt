@@ -291,11 +291,13 @@ class LiveTradeWiringTest {
         val vm = g.factory(CODE).create(LiveTradeViewModel::class.java)
         assertEquals(1, streamStarts)
         assertEquals(WalletEngineMode.NATIVE_MONERO_JNI, g.wallet.mode)
-        await(vm, "trade and chat") { vm.state.value.trade != null && vm.state.value.messages.isNotEmpty() }
+        await(vm, "trade and chat") { vm.state.value.trade != null && vm.state.value.chatProblem == UnavailableLiveChatCodec.REASON }
         val s = vm.state.value
         assertEquals(CODE, s.trade!!.code)
-        // The chat line could not be opened on this device, and is shown as such.
-        assertNull(s.messages.single().text)
+        // No chat session on this device: the chat is not read at all (web engine.ts syncLocked), so no
+        // line is taken past while it could not be opened.
+        assertTrue(s.messages.isEmpty())
+        assertTrue(requests.none { it.second == "/v1/chats/chat1/envelopes" })
         // No escrow record on this device: nothing can be paid or signed (fail closed).
         assertEquals("no-local-escrow", s.markPaidBlock)
         assertEquals(ReleaseGate.Blocked("no-local-escrow"), s.releaseGate)

@@ -114,6 +114,7 @@ class JsonTextDepthGuardTest {
             val map = HashMap<String, String>()
             val vault = object : LiveChatVault {
                 override fun read(key: String): String? = map[key]
+                override fun contains(key: String): Boolean = map.containsKey(key)
                 override fun write(key: String, value: String) {
                     map[key] = value
                 }
