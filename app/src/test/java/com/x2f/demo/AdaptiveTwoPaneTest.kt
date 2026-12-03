@@ -1,6 +1,8 @@
 package com.x2f.demo
 
+import com.x2f.demo.model.DemoFixtures
 import com.x2f.demo.model.DemoRoute
+import com.x2f.demo.model.EscrowStage
 import com.x2f.demo.ui.components.FOLD_GUTTER_DP
 import com.x2f.demo.ui.components.FOLD_WIDE_LIST_PANE_DP
 import com.x2f.demo.ui.components.FoldLayout
@@ -13,9 +15,11 @@ import com.x2f.demo.ui.components.foldLayoutOf
 import com.x2f.demo.ui.components.hasPanes
 import com.x2f.demo.ui.components.paneSplitOf
 import com.x2f.demo.ui.components.secureRouteFor
+import com.x2f.demo.ui.components.tradeRoomKey
 import com.x2f.demo.ui.components.visiblePaneOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -138,8 +142,17 @@ class AdaptiveTwoPaneTest {
     @Test fun myTradesWithPanesIsSecuredLikeTheTradeRoom() {
         assertEquals(DemoRoute.TRADE_ROOM, secureRouteFor(DemoRoute.MY_TRADES, FoldLayout.TWO))
         assertEquals(DemoRoute.TRADE_ROOM, secureRouteFor(DemoRoute.MY_TRADES, FoldLayout.TABLETOP))
+        assertEquals(DemoRoute.TRADE_ROOM, secureRouteFor(DemoRoute.MY_TRADES, FoldLayout.WIDE))
+        assertEquals(DemoRoute.TRADE_ROOM, secureRouteFor(DemoRoute.MY_TRADES, FoldLayout.THREE))
         assertEquals(DemoRoute.MY_TRADES, secureRouteFor(DemoRoute.MY_TRADES, FoldLayout.PHONE))
         assertEquals(DemoRoute.BROWSE, secureRouteFor(DemoRoute.BROWSE, FoldLayout.WIDE))
         assertEquals(DemoRoute.TRADE_ROOM, secureRouteFor(DemoRoute.TRADE_ROOM, FoldLayout.PHONE))
+    }
+
+    @Test fun tradeRoomKeyChangesWithTheTradeNotItsStage() {
+        val a = DemoFixtures.initialTrade
+        val b = a.copy(code = a.code + "-B")
+        assertNotEquals(tradeRoomKey(a), tradeRoomKey(b))
+        assertEquals(tradeRoomKey(a), tradeRoomKey(a.copy(stage = EscrowStage.RELEASED, sellerSigned = true)))
     }
 }

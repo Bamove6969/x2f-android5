@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -158,6 +159,7 @@ import com.x2f.demo.ui.components.AdaptiveTwoPane
 import com.x2f.demo.ui.components.foldLayoutOf
 import com.x2f.demo.ui.components.rememberFoldSignals
 import com.x2f.demo.ui.components.secureRouteFor
+import com.x2f.demo.ui.components.tradeRoomKey
 import com.x2f.demo.core.state.ConnectionState
 import com.x2f.demo.core.state.X2fAppViewModel
 import com.x2f.demo.ui.theme.LocalX2fColors
@@ -500,21 +502,26 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             )
                         },
                         detail = {
-                            TradeRoomScreen(
-                                trade = activeTrade,
-                                onReleaseConfirmed = {
-                                    activeTrade = activeTrade.copy(
-                                        stage = EscrowStage.RELEASED,
-                                        sellerSigned = true,
-                                        buyerSigned = true,
-                                    )
-                                },
-                                onResetDemo = { activeTrade = DemoFixtures.initialTrade },
-                                onMarkPaid = { navigate(DemoRoute.WARN_PAID) },
-                                onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
-                                onOpenRefund = { navigate(DemoRoute.REFUNDED) },
-                                onLeaveReview = { navigate(DemoRoute.REVIEW) },
-                            )
+                            // Keyed to the trade: picking another trade in the list pane must drop the
+                            // open room's chat draft and hold-to-release progress, or a hold started on
+                            // one trade could finish and release the other.
+                            key(tradeRoomKey(activeTrade)) {
+                                TradeRoomScreen(
+                                    trade = activeTrade,
+                                    onReleaseConfirmed = {
+                                        activeTrade = activeTrade.copy(
+                                            stage = EscrowStage.RELEASED,
+                                            sellerSigned = true,
+                                            buyerSigned = true,
+                                        )
+                                    },
+                                    onResetDemo = { activeTrade = DemoFixtures.initialTrade },
+                                    onMarkPaid = { navigate(DemoRoute.WARN_PAID) },
+                                    onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
+                                    onOpenRefund = { navigate(DemoRoute.REFUNDED) },
+                                    onLeaveReview = { navigate(DemoRoute.REVIEW) },
+                                )
+                            }
                         },
                     )
                     DemoRoute.TRADER_PROFILE -> TraderProfileScreen(

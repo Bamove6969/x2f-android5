@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import com.x2f.demo.model.DemoRoute
+import com.x2f.demo.model.DemoTrade
 import com.x2f.demo.ui.theme.LocalX2fColors
 import com.x2f.demo.ui.theme.X2fTheme
 
@@ -53,8 +54,11 @@ import com.x2f.demo.ui.theme.X2fTheme
  * | WIDE       | no hinge and 1000 dp and wider                                           | 412 dp list + detail |
  *
  * Layouts switch on the width the app gets, never on the phone model. A 16 dp gutter sits on the
- * hinge (or the middle) and nothing is drawn in it. Folding never resets state: both panes are
- * movable content, so the same screen keeps its scroll and typed text when the layout changes.
+ * hinge (or the middle) and nothing is drawn in it. The pane on screen keeps its scroll and typed
+ * text when the layout changes: both panes are movable content, and MainActivity handles the
+ * orientation / screen-size / screen-layout config changes a fold produces. A config change it
+ * does not handle (a density change, e.g. moving to a display with another density) still
+ * recreates the activity and resets state held in `remember`.
  * The web's `cover` layout (a flip's small outer screen) is a separate display on Android and is
  * not handled here.
  */
@@ -74,6 +78,12 @@ const val FOLD_WIDE_LIST_PANE_DP = 412f
 enum class FoldLayout { PHONE, TWO, THREE, TABLETOP, WIDE }
 
 /** True for the layouts that show list and detail at the same time. */
+// Unlike the web's `hasPanes` (apps/web/src/ui/fold.ts), which is false for `wide` because the
+// desktop uses its own rail layout, this deliberately counts WIDE: on Android a tablet or wide
+// window shows list and detail side by side here too. Screen security depends on that:
+// secureRouteFor() treats My trades as TRADE_ROOM whenever this is true, because the trade room
+// (escrow details, SENSITIVE_ROUTES) is on screen beside the list. Excluding WIDE would leave
+// FLAG_SECURE off for a visible trade room on tablets.
 val FoldLayout.hasPanes: Boolean get() = this != FoldLayout.PHONE
 
 enum class HingeOrientation {
@@ -226,7 +236,8 @@ fun rememberFoldSignals(): FoldSignals {
  * TABLETOP: list in the top half, detail in the bottom half, since the detail holds the actions
  * ("top half shows, bottom half touches").
  *
- * Both panes are movable content: folding or unfolding keeps their state.
+ * Both panes are movable content: folding or unfolding keeps the visible pane's state (see the
+ * file header for the config changes that still recreate the activity).
  */
 @Composable
 fun AdaptiveTwoPane(
@@ -378,3 +389,11 @@ fun secureRouteFor(route: DemoRoute, layout: FoldLayout): DemoRoute =
     } else {
         route
     }
+
+/**
+ * The composition key for the trade room detail pane. With panes, the room stays composed while
+ * the list picks another trade, so it must be keyed to the trade's identity (its code) to reset
+ * per-trade state; stage changes of the same trade keep the key so the room is not torn down
+ * mid-release.
+ */
+fun tradeRoomKey(trade: DemoTrade): String = trade.code
