@@ -1,0 +1,795 @@
+package com.x2f.demo
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.x2f.demo.model.DemoFixtures
+import com.x2f.demo.model.DemoRoute
+import com.x2f.demo.model.DemoSection
+import com.x2f.demo.model.EscrowStage
+import com.x2f.demo.ui.screens.AccountFrozenScreen
+import com.x2f.demo.ui.screens.AlertsScreen
+import com.x2f.demo.ui.screens.AppealNoticeScreen
+import com.x2f.demo.ui.screens.BadgeSettingsScreen
+import com.x2f.demo.ui.screens.BanNoticeScreen
+import com.x2f.demo.ui.screens.BecomeVendorScreen
+import com.x2f.demo.ui.screens.BlockedUsersScreen
+import com.x2f.demo.ui.screens.BrowseScreen
+import com.x2f.demo.ui.screens.BuyerPaidWaitingScreen
+import com.x2f.demo.ui.screens.BuyerPayScreen
+import com.x2f.demo.ui.screens.CancelRequestScreen
+import com.x2f.demo.ui.screens.CantDoThatScreen
+import com.x2f.demo.ui.screens.CompromisedScreen
+import com.x2f.demo.ui.screens.DeleteAccountScreen
+import com.x2f.demo.ui.screens.DevicesScreen
+import com.x2f.demo.ui.screens.DisputeOpenScreen
+import com.x2f.demo.ui.screens.DisputeRoomScreen
+import com.x2f.demo.ui.screens.DisputeRulingScreen
+import com.x2f.demo.ui.screens.FaqScreen
+import com.x2f.demo.ui.screens.FeedbackScreen
+import com.x2f.demo.ui.screens.FlexOfferPostScreen
+import com.x2f.demo.ui.screens.FlexOfferQuoteScreen
+import com.x2f.demo.ui.screens.GiftCardBrandScreen
+import com.x2f.demo.ui.screens.HoldChangeScreen
+import com.x2f.demo.ui.screens.HoldMemberScreen
+import com.x2f.demo.ui.screens.JabberEventsScreen
+import com.x2f.demo.ui.screens.JabberSetupScreen
+import com.x2f.demo.ui.screens.LandingScreen
+import com.x2f.demo.ui.screens.LienNoticeScreen
+import com.x2f.demo.ui.screens.LiensScreen
+import com.x2f.demo.ui.screens.LoginApproveScreen
+import com.x2f.demo.ui.screens.LoginBackupScreen
+import com.x2f.demo.ui.screens.LoginScreen
+import com.x2f.demo.ui.screens.MaintenanceScreen
+import com.x2f.demo.ui.screens.MemberApprovalScreen
+import com.x2f.demo.ui.screens.MemberPermissionsScreen
+import com.x2f.demo.ui.screens.ModCaseScreen
+import com.x2f.demo.ui.screens.ModQueueScreen
+import com.x2f.demo.ui.screens.MyOffersScreen
+import com.x2f.demo.ui.screens.MyTradesScreen
+import com.x2f.demo.ui.screens.NewsScreen
+import com.x2f.demo.ui.screens.OfferAdScreen
+import com.x2f.demo.ui.screens.OfferQuoteScreen
+import com.x2f.demo.ui.screens.OwnerKeysScreen
+import com.x2f.demo.ui.screens.OwnerSetupScreen
+import com.x2f.demo.ui.screens.PaymentDetailsScreen
+import com.x2f.demo.ui.screens.PostOfferScreen
+import com.x2f.demo.ui.screens.ProfileVisibilityScreen
+import com.x2f.demo.ui.screens.RecoveryCodeScreen
+import com.x2f.demo.ui.screens.RecoveryHoldScreen
+import com.x2f.demo.ui.screens.RefundedScreen
+import com.x2f.demo.ui.screens.ReviewScreen
+import com.x2f.demo.ui.screens.ReviewsScreen
+import com.x2f.demo.ui.screens.SelfDestructScreen
+import com.x2f.demo.ui.screens.SellerConfirmScreen
+import com.x2f.demo.ui.screens.SellerRefundScreen
+import com.x2f.demo.ui.screens.SessionExtendScreen
+import com.x2f.demo.ui.screens.SessionLengthScreen
+import com.x2f.demo.ui.screens.SettingsScreen
+import com.x2f.demo.ui.screens.SetupBackupScreen
+import com.x2f.demo.ui.screens.SetupPasswordScreen
+import com.x2f.demo.ui.screens.SetupPgpChallengeScreen
+import com.x2f.demo.ui.screens.SetupPgpKeyScreen
+import com.x2f.demo.ui.screens.SetupTermsScreen
+import com.x2f.demo.ui.screens.SetupUsernameScreen
+import com.x2f.demo.ui.screens.SetupWalletScreen
+import com.x2f.demo.ui.screens.SetupWelcomeScreen
+import com.x2f.demo.ui.screens.SignupSecurityScreen
+import com.x2f.demo.ui.screens.StaffBanScreen
+import com.x2f.demo.ui.screens.StaffImportVerifyScreen
+import com.x2f.demo.ui.screens.StaffInviteScreen
+import com.x2f.demo.ui.screens.StaffListScreen
+import com.x2f.demo.ui.screens.StaffLogScreen
+import com.x2f.demo.ui.screens.StaffLoginScreen
+import com.x2f.demo.ui.screens.StaffMyPayScreen
+import com.x2f.demo.ui.screens.StaffOverviewScreen
+import com.x2f.demo.ui.screens.StaffPaySetupScreen
+import com.x2f.demo.ui.screens.StaffPerformanceScreen
+import com.x2f.demo.ui.screens.StaffSettingsScreen
+import com.x2f.demo.ui.screens.SupportScreen
+import com.x2f.demo.ui.screens.TeamChatScreen
+import com.x2f.demo.ui.screens.TeamRefusalScreen
+import com.x2f.demo.ui.screens.TeamScreen
+import com.x2f.demo.ui.screens.TradeFundScreen
+import com.x2f.demo.ui.screens.TradeRoomScreen
+import com.x2f.demo.ui.screens.TradeTechIssueScreen
+import com.x2f.demo.ui.screens.TraderProfileScreen
+import com.x2f.demo.ui.screens.WalletsScreen
+import com.x2f.demo.ui.screens.WarnPaidScreen
+import com.x2f.demo.ui.screens.WarnReleaseScreen
+import com.x2f.demo.ui.theme.LocalX2fColors
+import com.x2f.demo.ui.theme.X2fTheme
+import java.util.Locale
+
+private enum class BottomTab(
+    val label: String,
+    val route: DemoRoute,
+    val icon: ImageVector,
+) {
+    BROWSE("Browse", DemoRoute.BROWSE, Icons.Filled.Home),
+    TRADES("Trades", DemoRoute.MY_TRADES, Icons.AutoMirrored.Filled.List),
+    OFFERS("Offers", DemoRoute.MY_OFFERS, Icons.Filled.AddCircle),
+    WALLETS("Wallets", DemoRoute.WALLETS, Icons.Filled.Lock),
+    MORE("More", DemoRoute.SETTINGS, Icons.Filled.Settings),
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            X2fDemoApp()
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun X2fDemoApp() {
+    var nightTheme by remember { mutableStateOf(true) }
+    var showDirectory by remember { mutableStateOf(false) }
+    var directoryQuery by remember { mutableStateOf("") }
+    var directorySection by remember { mutableStateOf<DemoSection?>(null) }
+
+    val backStack = remember { mutableStateListOf(DemoRoute.BROWSE) }
+    val currentRoute = backStack.lastOrNull() ?: DemoRoute.BROWSE
+
+    var selectedOffer by remember { mutableStateOf(DemoFixtures.offers.first()) }
+    var activeTrade by remember { mutableStateOf(DemoFixtures.initialTrade) }
+    var selectedModCase by remember { mutableStateOf(DemoFixtures.modCases.first()) }
+    val myOffers = remember { mutableStateListOf(*DemoFixtures.myOffers.toTypedArray()) }
+    val trades = remember { mutableStateListOf(*DemoFixtures.tradeHistory.toTypedArray()) }
+
+    fun navigate(route: DemoRoute) {
+        if (backStack.lastOrNull() != route) {
+            backStack.add(route)
+        }
+    }
+
+    fun navigateRoot(route: DemoRoute) {
+        backStack.clear()
+        backStack.add(route)
+    }
+
+    fun popBack() {
+        if (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        } else {
+            navigateRoot(DemoRoute.BROWSE)
+        }
+    }
+
+    BackHandler(enabled = backStack.size > 1) {
+        popBack()
+    }
+
+    X2fTheme(night = nightTheme) {
+        val x2f = LocalX2fColors.current
+        val isStaffSection = currentRoute.section == DemoSection.STAFF ||
+            currentRoute.section == DemoSection.TEAM_OWNER
+
+        Scaffold(
+            containerColor = x2f.ground,
+            topBar = {
+                Surface(
+                    color = x2f.surface,
+                    shadowElevation = 2.dp,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isStaffSection) x2f.mod else x2f.monero,
+                                modifier = Modifier.clickable { navigateRoot(DemoRoute.LANDING) },
+                            ) {
+                                Text(
+                                    text = "X2F",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp,
+                                    color = x2f.onMonero,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = currentRoute.title,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = x2f.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = currentRoute.section.label,
+                                    fontSize = 11.sp,
+                                    color = if (isStaffSection) x2f.mod else x2f.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = x2f.surfaceRaised,
+                                border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.25f)),
+                                modifier = Modifier.clickable { nightTheme = !nightTheme },
+                            ) {
+                                Text(
+                                    text = if (nightTheme) "Night" else "Day",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = x2f.ink,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = x2f.monero.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, x2f.monero.copy(alpha = 0.45f)),
+                                modifier = Modifier.clickable { showDirectory = true },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Menu,
+                                        contentDescription = "All ${DemoRoute.entries.size} screens",
+                                        tint = x2f.moneroInk,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "${DemoRoute.entries.size}",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = x2f.moneroInk,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            bottomBar = {
+                NavigationBar(containerColor = x2f.surface) {
+                    BottomTab.entries.forEach { tab ->
+                        val selected = when (tab) {
+                            BottomTab.BROWSE -> currentRoute == DemoRoute.BROWSE ||
+                                currentRoute == DemoRoute.OFFER_QUOTE ||
+                                currentRoute == DemoRoute.TRADER_PROFILE ||
+                                currentRoute == DemoRoute.FLEX_OFFER_QUOTE
+                            BottomTab.TRADES -> currentRoute == DemoRoute.MY_TRADES ||
+                                currentRoute.section == DemoSection.ESCROW
+                            BottomTab.OFFERS -> currentRoute == DemoRoute.MY_OFFERS ||
+                                currentRoute == DemoRoute.POST_OFFER ||
+                                currentRoute == DemoRoute.FLEX_OFFER_POST ||
+                                currentRoute == DemoRoute.OFFER_AD ||
+                                currentRoute == DemoRoute.BECOME_VENDOR
+                            BottomTab.WALLETS -> currentRoute == DemoRoute.WALLETS ||
+                                currentRoute == DemoRoute.LIENS
+                            BottomTab.MORE -> currentRoute == DemoRoute.SETTINGS ||
+                                currentRoute.section == DemoSection.ACCOUNT && currentRoute != DemoRoute.WALLETS && currentRoute != DemoRoute.LIENS ||
+                                currentRoute.section == DemoSection.SECURITY ||
+                                currentRoute.section == DemoSection.STAFF ||
+                                currentRoute.section == DemoSection.TEAM_OWNER ||
+                                currentRoute.section == DemoSection.ONBOARDING
+                        }
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { navigateRoot(tab.route) },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = { Text(tab.label, fontSize = 11.sp) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = x2f.moneroInk,
+                                selectedTextColor = x2f.moneroInk,
+                                unselectedIconColor = x2f.inkMuted,
+                                unselectedTextColor = x2f.inkMuted,
+                                indicatorColor = x2f.monero.copy(alpha = 0.14f),
+                            ),
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .background(x2f.ground),
+            ) {
+                when (currentRoute) {
+                    // 1. Onboarding & Auth (12)
+                    DemoRoute.LANDING -> LandingScreen(
+                        onStartSignup = { navigate(DemoRoute.SETUP_WELCOME) },
+                        onSignIn = { navigate(DemoRoute.LOGIN) },
+                        onBrowseOffers = { navigateRoot(DemoRoute.BROWSE) },
+                    )
+                    DemoRoute.SETUP_WELCOME -> SetupWelcomeScreen(
+                        onContinue = { navigate(DemoRoute.SETUP_USERNAME) },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.SETUP_USERNAME -> SetupUsernameScreen(
+                        onNext = { navigate(DemoRoute.SIGNUP_SECURITY) },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.SIGNUP_SECURITY -> SignupSecurityScreen(
+                        onNext = { navigate(DemoRoute.RECOVERY_CODE) },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.SETUP_PASSWORD -> SetupPasswordScreen(::navigate, ::popBack)
+                    DemoRoute.SETUP_PGP_KEY -> SetupPgpKeyScreen(::navigate, ::popBack)
+                    DemoRoute.SETUP_PGP_CHALLENGE -> SetupPgpChallengeScreen(::navigate, ::popBack)
+                    DemoRoute.SETUP_WALLET -> SetupWalletScreen(::navigate, ::popBack)
+                    DemoRoute.SETUP_BACKUP -> SetupBackupScreen(::navigate, ::popBack)
+                    DemoRoute.SETUP_TERMS -> SetupTermsScreen(::navigate, ::popBack)
+                    DemoRoute.RECOVERY_CODE -> RecoveryCodeScreen(
+                        onDone = { navigateRoot(DemoRoute.BROWSE) },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.LOGIN -> LoginScreen(
+                        onSignedIn = { navigateRoot(DemoRoute.BROWSE) },
+                        onBack = { popBack() },
+                    )
+
+                    // 2. Marketplace & Offers (16)
+                    DemoRoute.BROWSE -> BrowseScreen(
+                        onSelectOffer = { offer ->
+                            selectedOffer = offer
+                            navigate(DemoRoute.OFFER_QUOTE)
+                        },
+                    )
+                    DemoRoute.OFFER_QUOTE -> OfferQuoteScreen(
+                        offer = selectedOffer,
+                        onStartTrade = { fiatCad, xmr ->
+                            val created = DemoFixtures.initialTrade.copy(
+                                code = "X2F-${(1000..9999).random()}-Q",
+                                counterparty = selectedOffer.traderName,
+                                xmrAmount = String.format(Locale.US, "%.4f", xmr),
+                                fiatAmount = String.format(Locale.US, "$%.2f CAD", fiatCad),
+                                paymentMethod = selectedOffer.method,
+                                stage = EscrowStage.SECURED,
+                                sellerSigned = false,
+                                buyerSigned = false,
+                                confirmations = 0,
+                            )
+                            activeTrade = created
+                            trades.add(0, created)
+                            navigate(DemoRoute.TRADE_FUND)
+                        },
+                        onOpenProfile = { navigate(DemoRoute.TRADER_PROFILE) },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.MY_OFFERS -> MyOffersScreen(
+                        offers = myOffers,
+                        onTogglePause = { offerId ->
+                            val idx = myOffers.indexOfFirst { it.id == offerId }
+                            if (idx >= 0) {
+                                val current = myOffers[idx]
+                                val nowPaused = !current.paused
+                                myOffers[idx] = current.copy(
+                                    paused = nowPaused,
+                                    hiddenReason = if (nowPaused) "Paused by you — resume to list in Browse" else null,
+                                )
+                            }
+                        },
+                        onPostNew = { navigate(DemoRoute.POST_OFFER) },
+                    )
+                    DemoRoute.POST_OFFER -> PostOfferScreen(
+                        onCreated = { offer ->
+                            myOffers.add(0, offer)
+                            navigateRoot(DemoRoute.MY_OFFERS)
+                        },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.FLEX_OFFER_POST -> FlexOfferPostScreen(::navigate, ::popBack)
+                    DemoRoute.FLEX_OFFER_QUOTE -> FlexOfferQuoteScreen(::navigate, ::popBack)
+                    DemoRoute.GIFT_CARD_BRAND -> GiftCardBrandScreen(::navigate, ::popBack)
+                    DemoRoute.OFFER_AD -> OfferAdScreen(::navigate, ::popBack)
+                    DemoRoute.PAYMENT_DETAILS -> PaymentDetailsScreen(::navigate, ::popBack)
+                    DemoRoute.BECOME_VENDOR -> BecomeVendorScreen(::navigate, ::popBack)
+                    DemoRoute.MY_TRADES -> MyTradesScreen(
+                        trades = trades,
+                        onOpenTrade = { trade ->
+                            activeTrade = trade
+                            navigate(DemoRoute.TRADE_ROOM)
+                        },
+                        onOpenFund = { navigate(DemoRoute.TRADE_FUND) },
+                        onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
+                    )
+                    DemoRoute.TRADER_PROFILE -> TraderProfileScreen(
+                        offer = selectedOffer,
+                        onStartTrade = { navigate(DemoRoute.OFFER_QUOTE) },
+                        onBlockTrader = { navigate(DemoRoute.BLOCKED_USERS) },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.BADGE_SETTINGS -> BadgeSettingsScreen(::navigate, ::popBack)
+                    DemoRoute.PROFILE_VISIBILITY -> ProfileVisibilityScreen(::navigate, ::popBack)
+                    DemoRoute.REVIEWS -> ReviewsScreen(::navigate, ::popBack)
+                    DemoRoute.FEEDBACK -> FeedbackScreen(::navigate, ::popBack)
+
+                    // 3. Escrow & Disputes (17)
+                    DemoRoute.TRADE_FUND -> TradeFundScreen(
+                        trade = activeTrade,
+                        onFunded = {
+                            activeTrade = activeTrade.copy(
+                                stage = EscrowStage.PAID,
+                                confirmations = 10,
+                            )
+                            navigate(DemoRoute.TRADE_ROOM)
+                        },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.BUYER_PAY -> BuyerPayScreen(activeTrade, ::navigate, ::popBack)
+                    DemoRoute.BUYER_PAID_WAITING -> BuyerPaidWaitingScreen(activeTrade, ::navigate, ::popBack)
+                    DemoRoute.TRADE_ROOM -> TradeRoomScreen(
+                        trade = activeTrade,
+                        onReleaseConfirmed = {
+                            activeTrade = activeTrade.copy(
+                                stage = EscrowStage.RELEASED,
+                                sellerSigned = true,
+                                buyerSigned = true,
+                            )
+                        },
+                        onResetDemo = { activeTrade = DemoFixtures.initialTrade },
+                        onMarkPaid = { navigate(DemoRoute.WARN_PAID) },
+                        onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
+                        onOpenRefund = { navigate(DemoRoute.REFUNDED) },
+                        onLeaveReview = { navigate(DemoRoute.REVIEW) },
+                    )
+                    DemoRoute.WARN_PAID -> WarnPaidScreen(
+                        trade = activeTrade,
+                        onConfirmPaid = {
+                            activeTrade = activeTrade.copy(stage = EscrowStage.PAID)
+                            navigate(DemoRoute.TRADE_ROOM)
+                        },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.SELLER_CONFIRM -> SellerConfirmScreen(activeTrade, ::navigate, ::popBack)
+                    DemoRoute.WARN_RELEASE -> WarnReleaseScreen(activeTrade, ::navigate, ::popBack)
+                    DemoRoute.CANCEL_REQUEST -> CancelRequestScreen(activeTrade, ::navigate, ::popBack)
+                    DemoRoute.SELLER_REFUND -> SellerRefundScreen(activeTrade, ::navigate, ::popBack)
+                    DemoRoute.DISPUTE_OPEN -> DisputeOpenScreen(activeTrade, ::navigate, ::popBack)
+                    DemoRoute.DISPUTE_ROOM -> DisputeRoomScreen(
+                        trade = activeTrade,
+                        onOpenRuling = { navigate(DemoRoute.DISPUTE_RULING) },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.DISPUTE_RULING -> DisputeRulingScreen(
+                        trade = activeTrade,
+                        onAppeal = { navigate(DemoRoute.APPEAL_NOTICE) },
+                        onOpenRefunded = { navigate(DemoRoute.REFUNDED) },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.APPEAL_NOTICE -> AppealNoticeScreen(activeTrade, ::navigate, ::popBack)
+                    DemoRoute.LIEN_NOTICE -> LienNoticeScreen(activeTrade, ::navigate, ::popBack)
+                    DemoRoute.TRADE_TECH_ISSUE -> TradeTechIssueScreen(activeTrade, ::navigate, ::popBack)
+                    DemoRoute.REFUNDED -> RefundedScreen(
+                        trade = activeTrade,
+                        onDone = { navigateRoot(DemoRoute.MY_TRADES) },
+                    )
+                    DemoRoute.REVIEW -> ReviewScreen(
+                        counterparty = activeTrade.counterparty,
+                        onSubmitted = { navigateRoot(DemoRoute.MY_TRADES) },
+                        onBack = { popBack() },
+                    )
+
+                    // 4. Security, Auth & Status (16)
+                    DemoRoute.LOGIN_APPROVE -> LoginApproveScreen(::navigate, ::popBack)
+                    DemoRoute.LOGIN_BACKUP -> LoginBackupScreen(::navigate, ::popBack)
+                    DemoRoute.DEVICES -> DevicesScreen(::navigate, ::popBack)
+                    DemoRoute.SESSION_LENGTH -> SessionLengthScreen(::navigate, ::popBack)
+                    DemoRoute.SESSION_EXTEND -> SessionExtendScreen(::navigate, ::popBack)
+                    DemoRoute.JABBER_SETUP -> JabberSetupScreen(::navigate, ::popBack)
+                    DemoRoute.JABBER_EVENTS -> JabberEventsScreen(::navigate, ::popBack)
+                    DemoRoute.RECOVERY_HOLD -> RecoveryHoldScreen(::navigate, ::popBack)
+                    DemoRoute.HOLD_CHANGE -> HoldChangeScreen(::navigate, ::popBack)
+                    DemoRoute.ACCOUNT_FROZEN -> AccountFrozenScreen(::navigate, ::popBack)
+                    DemoRoute.BAN_NOTICE -> BanNoticeScreen(::navigate, ::popBack)
+                    DemoRoute.COMPROMISED -> CompromisedScreen(::navigate, ::popBack)
+                    DemoRoute.DELETE_ACCOUNT -> DeleteAccountScreen(::navigate, ::popBack)
+                    DemoRoute.SELF_DESTRUCT -> SelfDestructScreen(::navigate, ::popBack)
+                    DemoRoute.MAINTENANCE -> MaintenanceScreen(::navigate, ::popBack)
+                    DemoRoute.CANT_DO_THAT -> CantDoThatScreen(::navigate, ::popBack)
+
+                    // 5. Wallets, Liens & Account (8)
+                    DemoRoute.WALLETS -> WalletsScreen(
+                        nightTheme = nightTheme,
+                        onToggleTheme = { nightTheme = it },
+                    )
+                    DemoRoute.LIENS -> LiensScreen(
+                        liens = DemoFixtures.liens,
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.ALERTS -> AlertsScreen(::navigate, ::popBack)
+                    DemoRoute.SETTINGS -> SettingsScreen(
+                        nightTheme = nightTheme,
+                        onToggleTheme = { nightTheme = it },
+                        onNavigate = { route -> navigate(route) },
+                    )
+                    DemoRoute.BLOCKED_USERS -> BlockedUsersScreen(onBack = { popBack() })
+                    DemoRoute.NEWS -> NewsScreen(onBack = { popBack() })
+                    DemoRoute.FAQ -> FaqScreen(::navigate, ::popBack)
+                    DemoRoute.SUPPORT -> SupportScreen(onBack = { popBack() })
+
+                    // 6. Staff & Moderation (13)
+                    DemoRoute.STAFF_LOGIN -> StaffLoginScreen(::navigate, ::popBack)
+                    DemoRoute.STAFF_OVERVIEW -> StaffOverviewScreen(
+                        onOpenQueue = { navigate(DemoRoute.MOD_QUEUE) },
+                        onSwitchToTrader = { navigateRoot(DemoRoute.BROWSE) },
+                    )
+                    DemoRoute.MOD_QUEUE -> ModQueueScreen(
+                        cases = DemoFixtures.modCases,
+                        onOpenCase = { caseItem ->
+                            selectedModCase = caseItem
+                            navigate(DemoRoute.MOD_CASE)
+                        },
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.MOD_CASE -> ModCaseScreen(
+                        caseItem = selectedModCase,
+                        onBack = { popBack() },
+                    )
+                    DemoRoute.STAFF_LIST -> StaffListScreen(::navigate, ::popBack)
+                    DemoRoute.STAFF_INVITE -> StaffInviteScreen(::navigate, ::popBack)
+                    DemoRoute.STAFF_BAN -> StaffBanScreen(::navigate, ::popBack)
+                    DemoRoute.STAFF_LOG -> StaffLogScreen(::navigate, ::popBack)
+                    DemoRoute.STAFF_MY_PAY -> StaffMyPayScreen(::navigate, ::popBack)
+                    DemoRoute.STAFF_PAY_SETUP -> StaffPaySetupScreen(::navigate, ::popBack)
+                    DemoRoute.STAFF_PERFORMANCE -> StaffPerformanceScreen(::navigate, ::popBack)
+                    DemoRoute.STAFF_SETTINGS -> StaffSettingsScreen(::navigate, ::popBack)
+                    DemoRoute.STAFF_IMPORT_VERIFY -> StaffImportVerifyScreen(::navigate, ::popBack)
+
+                    // 7. Team & Owner Controls (8)
+                    DemoRoute.OWNER_SETUP -> OwnerSetupScreen(::navigate, ::popBack)
+                    DemoRoute.OWNER_KEYS -> OwnerKeysScreen(::navigate, ::popBack)
+                    DemoRoute.TEAM -> TeamScreen(::navigate, ::popBack)
+                    DemoRoute.TEAM_CHAT -> TeamChatScreen(::navigate, ::popBack)
+                    DemoRoute.TEAM_REFUSAL -> TeamRefusalScreen(::navigate, ::popBack)
+                    DemoRoute.MEMBER_APPROVAL -> MemberApprovalScreen(::navigate, ::popBack)
+                    DemoRoute.MEMBER_PERMISSIONS -> MemberPermissionsScreen(::navigate, ::popBack)
+                    DemoRoute.HOLD_MEMBER -> HoldMemberScreen(::navigate, ::popBack)
+                }
+            }
+        }
+
+        if (showDirectory) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val q = directoryQuery.trim().lowercase(Locale.US)
+            val sectionsToShow = if (directorySection != null) {
+                listOf(directorySection!!)
+            } else {
+                DemoSection.entries
+            }
+
+            ModalBottomSheet(
+                onDismissRequest = { showDirectory = false },
+                sheetState = sheetState,
+                containerColor = x2f.surface,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                ) {
+                    Text(
+                        text = "X2F Demo Directory (${DemoRoute.entries.size} screens)",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = x2f.ink,
+                    )
+                    Text(
+                        text = "Search or jump directly to any screen in Kotlin + Jetpack Compose",
+                        fontSize = 13.sp,
+                        color = x2f.inkMuted,
+                    )
+                    Spacer(Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = directoryQuery,
+                        onValueChange = { directoryQuery = it },
+                        placeholder = { Text("Search 90 screens (e.g. Escrow, PGP, Staff…)", fontSize = 13.sp, color = x2f.inkMuted) },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = x2f.inkMuted) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = x2f.monero,
+                            unfocusedBorderColor = x2f.line.copy(alpha = 0.3f),
+                            focusedTextColor = x2f.ink,
+                            unfocusedTextColor = x2f.ink,
+                        ),
+                    )
+                    Spacer(Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FilterChipPill(
+                            label = "All (${DemoRoute.entries.size})",
+                            selected = directorySection == null,
+                            onClick = { directorySection = null },
+                        )
+                        DemoSection.entries.forEach { sec ->
+                            val count = DemoRoute.entries.count { it.section == sec }
+                            FilterChipPill(
+                                label = "${sec.label.substringBefore(" &").substringBefore(",")} ($count)",
+                                selected = directorySection == sec,
+                                onClick = { directorySection = if (directorySection == sec) null else sec },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(480.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        sectionsToShow.forEach { section ->
+                            val routes = DemoRoute.entries.filter { route ->
+                                route.section == section &&
+                                    (q.isEmpty() ||
+                                        route.title.lowercase(Locale.US).contains(q) ||
+                                        route.name.lowercase(Locale.US).contains(q) ||
+                                        section.label.lowercase(Locale.US).contains(q))
+                            }
+                            if (routes.isNotEmpty()) {
+                                item(key = "header_${section.name}") {
+                                    Text(
+                                        text = "${section.label.uppercase(Locale.US)} (${routes.size})",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.8.sp,
+                                        color = if (section == DemoSection.STAFF || section == DemoSection.TEAM_OWNER) x2f.mod else x2f.escrow,
+                                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                                    )
+                                }
+                                items(routes, key = { it.name }) { route ->
+                                    val isCurrent = route == currentRoute
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isCurrent) x2f.monero.copy(alpha = 0.16f) else x2f.surfaceRaised,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isCurrent) x2f.monero else x2f.line.copy(alpha = 0.2f),
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                showDirectory = false
+                                                navigate(route)
+                                            },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = route.title,
+                                                fontSize = 14.sp,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isCurrent) x2f.moneroInk else x2f.ink,
+                                            )
+                                            if (isCurrent) {
+                                                Text(
+                                                    text = "ACTIVE",
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = x2f.moneroInk,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item { Spacer(Modifier.height(24.dp)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChipPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val x2f = LocalX2fColors.current
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) x2f.monero.copy(alpha = 0.18f) else x2f.surfaceRaised,
+        border = BorderStroke(1.dp, if (selected) x2f.monero else x2f.line.copy(alpha = 0.25f)),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) x2f.moneroInk else x2f.inkMuted,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
+}
