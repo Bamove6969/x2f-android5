@@ -312,7 +312,10 @@ class LiveChatFlowTest {
         override fun write(key: String, value: String) {
             map[key] = value
         }
+        /** Keys whose erase fails (a Keystore / SharedPreferences error mid-purge): the entry stays. */
+        val failRemove: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
         override fun remove(key: String) {
+            if (key in failRemove) throw IllegalStateException("keystore busy")
             map.remove(key)
         }
     }
@@ -923,6 +926,68 @@ class LiveChatFlowTest {
         assertEquals("Securing this chat…", ui.chatNotice!!.text)
         assertTrue(ui.chatNotice!!.status)
         assertFalse(ui.canSendChat)
+    }
+
+    // ----- after a purge --------------------------------------------------------------------------
+
+    /**
+     * A purge whose erase fails part way ([failing] stays in the vault), then the API answers 200 again:
+     * the next read fails closed as `security` and nothing new is made, registered or sent.
+     */
+    private fun partialErase(failing: String) {
+        val vm = readyChatWithALine()
+        chatVault.failRemove += failing
+        purge = "all"
+        vm.refresh()
+        await(vm, "purged") { vm.state.value.chatProblem == LiveChatProblem.PURGED }
+        // Only the entry whose erase failed is left.
+        assertEquals(failing, setOf(failing), chatEntries())
+        val left = chatVault.map.toMap()
+        val identities = posted("/v1/chats/$chat/identity").size
+        val keys = count(HttpMethod.Post, "/v1/chats/$chat/key")
+        val posts = count(HttpMethod.Post, "/v1/chats/$chat/envelopes")
+        // The API answers again (the purge lifted, or a 200 from a stale replica).
+        purge = null
+        runBlocking { vm.reload() }
+        assertEquals(failing, LiveChatProblem.SECURITY, vm.state.value.chatProblem)
+        assertEquals(failing, LiveActionResult.Refused(LiveChatProblem.SECURITY), send(vm, "after"))
+        assertEquals(failing, identities, posted("/v1/chats/$chat/identity").size)
+        assertEquals(failing, keys, count(HttpMethod.Post, "/v1/chats/$chat/key"))
+        assertEquals(failing, posts, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
+        // What the failed erase left is never written over with a fresh identity or record.
+        assertEquals(failing, left, chatVault.map.toMap())
+    }
+
+    @Test
+    fun aPurgeWhoseRecordEraseFails_leavesARegisteredRecordWithoutItsSeed_andTheNextReadFailsClosed() {
+        partialErase("x2f.chat.record.v1.$chat")
+    }
+
+    @Test
+    fun aPurgeWhoseSeedEraseFails_leavesASeedWithoutItsRecord_andTheNextReadFailsClosed() {
+        partialErase("x2f.chat.identity.v1.$chat")
+    }
+
+    @Test
+    fun theApiAnswering200AfterAFullPurge_isAnotherDevicesChat_nothingIsMadeOrSent() {
+        val vm = readyChatWithALine()
+        purge = "all"
+        vm.refresh()
+        assertPurged(vm)
+        val identities = posted("/v1/chats/$chat/identity").size
+        val posts = count(HttpMethod.Post, "/v1/chats/$chat/envelopes")
+        // The API answers 200 again and still names the identity this device erased: this device holds
+        // nothing for it now, so it never makes, registers or seals under a new one (web engine.ts ensureIdentity).
+        purge = null
+        runBlocking { vm.reload() }
+        assertEquals(LiveChatProblem.OTHER_DEVICE, vm.state.value.chatProblem)
+        assertEquals(LiveActionResult.Refused(LiveChatProblem.OTHER_DEVICE), send(vm, "after"))
+        assertEquals(identities, posted("/v1/chats/$chat/identity").size)
+        assertEquals(posts, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
+        assertEquals(emptySet<String>(), chatEntries())
+        // The lines shown before the purge stay on screen, the composer does not.
+        assertTrue(vm.state.value.messages.any { it.text == "before the purge" })
+        assertFalse(tradeRoomUiOf(vm.state.value).canSendChat)
     }
 
     @Test
