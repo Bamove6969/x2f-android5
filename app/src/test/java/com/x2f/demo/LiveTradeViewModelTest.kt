@@ -25,6 +25,11 @@ import com.x2f.demo.core.security.canonicalJson
 import com.x2f.demo.core.security.evaluateCosign
 import com.x2f.demo.core.security.payoutsFor
 import com.x2f.demo.core.security.verifyRulingStatement
+import com.x2f.demo.core.state.EscrowRunAction
+import com.x2f.demo.core.state.EscrowRunHandle
+import com.x2f.demo.core.state.EscrowRunPhase
+import com.x2f.demo.core.state.EscrowRunSource
+import com.x2f.demo.core.state.EscrowRunStatus
 import com.x2f.demo.core.state.FeeWallets
 import com.x2f.demo.core.state.LiveActionResult
 import com.x2f.demo.core.state.LiveChatCodec
@@ -849,6 +854,59 @@ class LiveTradeViewModelTest {
             put("statement", statement)
             put("sig", JsonPrimitive(sig.toHex()))
         }.toString()
+    }
+
+    // ----- the device's escrow run (Track 14) ------------------------------------------------
+
+    private class FakeRun(status: EscrowRunStatus) : EscrowRunHandle {
+        override val status = MutableStateFlow(status)
+        val acts = java.util.Collections.synchronizedList(mutableListOf<EscrowRunAction>())
+        override suspend fun act(action: EscrowRunAction) {
+            acts += action
+            if (action is EscrowRunAction.ConfirmPayout) status.value = status.value.copy(payoutToConfirm = null)
+        }
+    }
+
+    private class FakeRuns(val run: FakeRun?) : EscrowRunSource {
+        val opened = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val closed = java.util.Collections.synchronizedList(mutableListOf<String>())
+        override suspend fun open(code: String): EscrowRunHandle? { opened += code; return run }
+        override fun close(code: String) { closed += code }
+    }
+
+    private fun vmWithRuns(runs: FakeRuns) = LiveTradeViewModel(
+        CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
+        FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, escrowRuns = runs,
+    )
+
+    @Test
+    fun aRoomWithARunShowsItTakesThePromptThroughItAndStopsItOnTeardown() {
+        val run = FakeRun(
+            EscrowRunStatus(phase = EscrowRunPhase.READY, role = "buyer", escrowAddress = ESCROW, payoutToConfirm = BUYER_PAYOUT),
+        )
+        val runs = FakeRuns(run)
+        val vm = vmWithRuns(runs)
+        loaded(vm)
+        awaitState(vm, "the run's status") { it.escrowRun?.phase == EscrowRunPhase.READY }
+        assertEquals(listOf(CODE), runs.opened.toList())
+        // The run's prompt is the one shown (the room's earlier escrow source is pinned here and would show none).
+        awaitState(vm, "the run's prompt") { it.payoutPromptToken != null }
+        tapConfirm(vm)
+        assertEquals(listOf<EscrowRunAction>(EscrowRunAction.ConfirmPayout(BUYER_PAYOUT)), run.acts.toList())
+        vm.closeEscrow()
+        vm.closeEscrow()
+        assertEquals(listOf(CODE), runs.closed.toList())
+    }
+
+    @Test
+    fun aRoomWithoutARunKeepsItsEarlierPathAndStillClosesTheSource() {
+        val runs = FakeRuns(null)
+        val vm = vmWithRuns(runs)
+        loaded(vm)
+        awaitTrue("asked for a run") { runs.opened.isNotEmpty() }
+        assertNull(vm.state.value.escrowRun)
+        vm.closeEscrow()
+        assertEquals(listOf(CODE), runs.closed.toList())
     }
 
     private companion object {

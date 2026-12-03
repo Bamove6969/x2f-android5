@@ -688,6 +688,30 @@ fun TradeRoomLiveContent(
             }
         }
 
+        ui.escrowParty?.let { e ->
+            LiveStatusCard(
+                title = "ESCROW",
+                headline = e.headline,
+                detail = listOfNotNull(e.received, e.detail).joinToString("\n"),
+                tint = if (e.failed) x2f.danger else x2f.escrow,
+            )
+            e.address?.let { address ->
+                // The only deposit address this app shows: derived by this device's own party and committed.
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = x2f.surface,
+                    border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(text = "ESCROW ADDRESS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp, color = x2f.escrow)
+                        Spacer(Modifier.height(6.dp))
+                        Text(text = address, fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = x2f.ink)
+                    }
+                }
+            }
+        }
+
         when (val r = ui.ruling) {
             TradeRoomRulingUi.Hidden -> Unit
             TradeRoomRulingUi.Unverifiable -> LiveNotice(

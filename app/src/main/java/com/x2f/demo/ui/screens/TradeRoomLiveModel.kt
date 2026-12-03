@@ -128,7 +128,57 @@ data class TradeRoomUi(
     val chatSystemLine: String? = null,
     /** A draft handed back after `mode-changed`, for the composer to put back. */
     val returnedDraft: com.x2f.demo.core.state.ReturnedDraft? = null,
+    /** This device's escrow party (Track 14), or null when none runs here. */
+    val escrowParty: TradeRoomEscrowUi? = null,
 )
+
+/**
+ * The escrow party card: where setup is, the deposit address (ONLY the one this device's own party derived and
+ * committed), what this device's own wallet has seen, and why nothing is settled when something is refused.
+ */
+data class TradeRoomEscrowUi(
+    val headline: String,
+    val detail: String?,
+    val address: String?,
+    val received: String?,
+    val failed: Boolean,
+)
+
+internal fun escrowUiOf(v: com.x2f.demo.core.state.EscrowRunView?): TradeRoomEscrowUi? {
+    v ?: return null
+    val headline = when (v.phase) {
+        com.x2f.demo.core.state.EscrowRunPhase.IDLE -> "Escrow not running"
+        com.x2f.demo.core.state.EscrowRunPhase.REGISTERING -> "Registering this device's trade key"
+        com.x2f.demo.core.state.EscrowRunPhase.VERIFYING -> "Waiting for the moderator's attestation"
+        com.x2f.demo.core.state.EscrowRunPhase.SETTING_UP -> "Setting up the 2-of-3 escrow"
+        com.x2f.demo.core.state.EscrowRunPhase.READY -> "Escrow ready"
+        com.x2f.demo.core.state.EscrowRunPhase.SIGNING -> if (v.handedOff) "Signed: waiting for the network" else "Signing the settlement"
+        com.x2f.demo.core.state.EscrowRunPhase.DONE -> "Settled from this device"
+        com.x2f.demo.core.state.EscrowRunPhase.ERROR -> "Escrow stopped"
+    }
+    val detail = when {
+        v.error != null -> escrowErrorText(v.error, v.retryable)
+        v.refusal != null -> escrowRefusalText(v.refusal)
+        else -> null
+    }
+    val received = v.receivedAtomic?.let { "This device's wallet sees ${formatXmr(it.toString()) ?: it} XMR in escrow" }
+    return TradeRoomEscrowUi(headline, detail, v.escrowAddress, received, v.phase == com.x2f.demo.core.state.EscrowRunPhase.ERROR)
+}
+
+internal fun escrowErrorText(code: String, retryable: Boolean): String = when (code) {
+    "participants-mismatch" -> "The moderator's attestation did not verify on this device. Nothing was signed."
+    "deal-mismatch" -> "The trade does not match what you confirmed. Nothing was signed."
+    else -> if (retryable) "The escrow stopped. Reopen the trade to try again." else "The escrow stopped for good. Contact support."
+}
+
+internal fun escrowRefusalText(code: String): String = when (code) {
+    "payout-not-confirmed" -> "Confirm your payout wallet first: nothing pays you until you do."
+    "view-mismatch" -> "The server's trade view does not match your deal. Nothing is settled while it does not."
+    "amount-out-of-range", "amount-changed", "amount-unknown", "paid-amount-refused", "paid-amount-waiting" -> "The trade amount is not one this device accepts yet. Nothing is signed for it."
+    "attempts-exhausted" -> "The settlement could not be completed. It needs a dispute."
+    "release-unbuildable" -> "This settlement cannot be built. It needs another outcome."
+    else -> "Waiting: $code"
+}
 
 private const val ROLE_BUYER = "buyer"
 private const val ROLE_SELLER = "seller"
@@ -183,6 +233,7 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         chatPrivateMode = s.chatPrivateMode && s.chatProblem == null,
         chatSystemLine = if (s.chatSystemCalled && s.chatProblem == null) SYSTEM_CALLED else null,
         returnedDraft = s.returnedDraft,
+        escrowParty = escrowUiOf(s.escrowRun),
     )
 }
 
