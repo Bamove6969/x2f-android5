@@ -12,6 +12,8 @@ class StagingMultisigSessionContractTest : MultisigSessionContract() {
 
     override suspend fun resume(saved: SavedMultisigSession): MultisigSession = StagingMultisigSession.resume(saved)
 
+    override fun signerOf(prepared: String): String = prepared.removePrefix("StagingMsigR1")
+
     override fun isEscrowAddress(address: String): Boolean =
         address.length == 95 && address[0] == '4' && address.all { it in "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz" }
 }

@@ -14,7 +14,8 @@ import kotlinx.coroutines.withContext
  * prepare → make → exchange (until ready) → address, saved after every step, with the same refusal codes.
  *
  * wallet2 (monero v0.18.5.1, the version monero-ts 0.11.16 binds) for a 2-of-3:
- *  - prepare = get_multisig_first_kex_msg(): "MultisigxV2R1" + base58(128 bytes), the same every time.
+ *  - prepare = get_multisig_first_kex_msg(): "MultisigxV2R1" + base58(128 bytes), naming the same signer key every
+ *              time but signed afresh on each call (the bytes differ). Refused once multisig.
  *  - make    = make_multisig(password, round-1 msgs, 2): the wallet becomes multisig (1 of 3 setup rounds passed)
  *              and returns the round-2 message ("MultisigxV2Rn" + base58). NOT an address.
  *  - exchange #1 = exchange_multisig_keys(round-2 msgs): returns the round-3 (post-kex verification) message.

@@ -36,7 +36,11 @@ class EscrowEngineException(val code: String, detail: String? = null) : Exceptio
 
 /** engine.ts `EscrowSession`, setup only. Calls never interleave: the party runs one step at a time. */
 interface MultisigSession {
-    /** wallet2 prepare_multisig: this wallet's round-1 kex message (the same one every time). */
+    /**
+     * wallet2 prepare_multisig: this wallet's round-1 kex message. It names the same signer key every time, but
+     * wallet2 signs it afresh on each call, so the bytes may differ (the staging fake's do not). Only for a wallet
+     * that is not multisig yet: the native session refuses it after make (`bad-multisig`).
+     */
     suspend fun prepare(): String
 
     /**

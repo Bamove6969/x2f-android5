@@ -23,6 +23,9 @@ abstract class MultisigSessionContract {
 
     protected abstract suspend fun resume(saved: SavedMultisigSession): MultisigSession
 
+    /** The signer key a round-1 message names (what must stay the same however often prepare runs). */
+    protected abstract fun signerOf(prepared: String): String
+
     /** Whether [address] is a finished escrow address in this implementation's format. */
     protected abstract fun isEscrowAddress(address: String): Boolean
 
@@ -56,9 +59,11 @@ abstract class MultisigSessionContract {
     @Test
     fun threeSessionsAgreeOnOneEscrowAddressAfterTwoExchangeRounds() = runBlocking {
         val prepared = advance(trio(), 1)
-        // Before make, prepare is the same every time (after make wallet2's spend key is replaced, so it is not
-        // part of the contract: the party only prepares a fresh wallet).
-        assertEquals("prepare is the same every time", prepared.r1, prepared.s.map { it.prepare() })
+        // Before make, prepare names the same signer every time. Only the signer: wallet2 signs the round-1 message
+        // afresh on every call, so its bytes differ (seen on the real library). After make the spend key it derives
+        // from is replaced, so prepare is not part of the contract then: the party only prepares a fresh wallet.
+        assertEquals("prepare names the same signer every time", prepared.r1.map(::signerOf), prepared.s.map { signerOf(it.prepare()) })
+        assertEquals(3, prepared.r1.map(::signerOf).toSet().size)
         val run = advance(trio(), 4)
         assertEquals(3, run.r1.toSet().size)
         assertEquals(3, run.r2.toSet().size)

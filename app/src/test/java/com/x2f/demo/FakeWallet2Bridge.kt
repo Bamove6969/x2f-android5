@@ -17,7 +17,8 @@ import java.security.MessageDigest
 /**
  * A JVM stand-in for libx2f_monero.so contract v2 that models wallet2 (monero v0.18.5.1) multisig setup as the
  * C++ side drives it: no Monero cryptography, but the same message rounds, refusals and error codes.
- *  - prepare: "MultisigxV2R1" + base58(128 bytes), signer key at bytes 32..64 (multisig_kex_msg round 1);
+ *  - prepare: "MultisigxV2R1" + base58(128 bytes), signer key at bytes 32..64 (multisig_kex_msg round 1), the
+ *    signature bytes different on every call (as real wallet2's);
  *    refused once multisig (the C++ side refuses: wallet2 has replaced the spend key it derives from).
  *  - make: wallet2 make_multisig: round-1 messages only, duplicate signers refused, the own message skipped
  *    (so own + one peer makes a 2-of-2, as wallet2 would; the Kotlin session must refuse that first).
@@ -51,6 +52,7 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
     /** Seeds for the next created wallets (deterministic tests); random-ish by counter when empty. */
     val nextSeeds = ArrayDeque<ByteArray>()
     private var counter = 0
+    private var prepares = 0
 
     /** Every password array the engine handed over (to check it was wiped after) and a copy taken at call time. */
     val passwordArgs = mutableListOf<ByteArray>()
@@ -118,7 +120,9 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
     override fun prepareMultisig(tradeCode: String): NativeCallResult = call("prepare") {
         withWallet(tradeCode) { w ->
             if (w.multisig) return@withWallet err(NATIVE_ERR_BAD_MULTISIG, "This wallet is already multisig")
-            val body = h("priv", w.seed.hex()) + h("signer", w.seed.hex()) + h("sig1", w.seed.hex()) + h("sig2", w.seed.hex())
+            // Like wallet2: the same signer key, but a fresh signature (and so other bytes) on every call.
+            val n = (prepares++).toString()
+            val body = h("priv", w.seed.hex()) + h("signer", w.seed.hex()) + h("sig1", w.seed.hex(), n) + h("sig2", w.seed.hex(), n)
             ok("MultisigxV2R1" + MoneroBase58.encode(body), signer(w))
         }
     }

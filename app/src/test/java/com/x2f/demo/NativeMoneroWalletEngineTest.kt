@@ -33,6 +33,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 private const val BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -166,6 +167,7 @@ class NativeMoneroWalletEngineTest {
 
     @Test
     fun realJniBridgeIsUnavailableWithoutNativeLibrary() = runBlocking {
+        assumeTrue(System.getProperty("x2f.nativeTestLibDir") == null)
         val state = JniMoneroNativeBridge.loadState()
         assertTrue("Expected Unavailable on JVM, got $state", state is NativeLoadState.Unavailable)
         val direct = JniMoneroNativeBridge.prepareMultisig(tradeCode)

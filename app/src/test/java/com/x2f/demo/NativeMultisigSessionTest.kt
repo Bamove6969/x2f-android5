@@ -27,6 +27,7 @@ import com.x2f.demo.core.escrow.NativeWalletPasswordVault
 import com.x2f.demo.core.escrow.NativeWalletPasswords
 import com.x2f.demo.core.escrow.SavedMultisigSession
 import com.x2f.demo.core.escrow.contractLoadState
+import com.x2f.demo.core.escrow.kexSignerKey
 import com.x2f.demo.core.escrow.nativeSessionError
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +81,8 @@ class NativeMultisigSessionContractTest : MultisigSessionContract() {
     }
 
     override suspend fun resume(saved: SavedMultisigSession): MultisigSession = engine.resumeMultisigSession(saved)
+
+    override fun signerOf(prepared: String): String = kexSignerKey(prepared)!!.joinToString("") { "%02x".format(it) }
 
     override fun isEscrowAddress(address: String): Boolean =
         address.length == 95 && address[0] == '4' && MoneroBase58.decode(address)?.size == 69
@@ -147,7 +150,7 @@ class NativeMultisigSessionTest {
         assertEquals(EscrowEngineException.UNSUPPORTED, code { noPasswords.resumeMultisigSession(SavedMultisigSession(1, "AAAA", "AAAA")) })
         assertTrue("bridge calls: ${bridge.calls}", bridge.calls.isEmpty())
         // The real JNI bridge on the JVM: no library, so the default engine is unsupported too.
-        assertEquals(EscrowEngineException.UNSUPPORTED, code { NativeMoneroWalletEngine(walletPasswords = NativeWalletPasswords(MemoryPasswordVault())).createMultisigSession() })
+        if (System.getProperty("x2f.nativeTestLibDir") == null) assertEquals(EscrowEngineException.UNSUPPORTED, code { NativeMoneroWalletEngine(walletPasswords = NativeWalletPasswords(MemoryPasswordVault())).createMultisigSession() })
     }
 
     @Test
@@ -203,6 +206,23 @@ class NativeMultisigSessionTest {
         val (s, _, _) = trio(4)
         bridge.overrides["address"] = NativeCallResult.Err(NATIVE_ERR_NOT_READY, "")
         assertEquals(EscrowEngineException.NOT_READY, code { s[0].address() })
+    }
+
+    @Test
+    fun kotlinRefusesWhatTheWebRefusesBeforeWallet2SeesIt() = runBlocking {
+        // Defence in depth: wallet2 would refuse these too, but they must never reach it.
+        val (s, r1, r2) = trio(2)
+        val fresh = engine.createMultisigSession()
+        val freshPeers = listOf(r1[1], r1[2])
+        bridge.calls.clear()
+        assertEquals(EscrowEngineException.BAD_MULTISIG, code { fresh.make(listOf(r1[1], r2[2])) }) // a round-2 message
+        assertEquals(EscrowEngineException.BAD_MULTISIG, code { fresh.make(listOf(r1[1], "MultisigxV2R1" + MoneroBase58.encode(ByteArray(64)))) })
+        assertEquals(EscrowEngineException.BAD_MULTISIG, code { s[0].make(freshPeers) }) // already multisig
+        assertFalse("make reached native: ${bridge.calls}", "make" in bridge.calls)
+        assertEquals(EscrowEngineException.BAD_MULTISIG, code { s[0].exchange(listOf(r2[1], r2[1])) })
+        assertEquals(EscrowEngineException.BAD_MULTISIG, code { s[0].exchange(listOf(r2[1], r1[2])) })
+        assertEquals(EscrowEngineException.BAD_MULTISIG, code { fresh.exchange(listOf(r2[1], r2[2])) })
+        assertFalse("exchange reached native: ${bridge.calls}", "exchange" in bridge.calls)
     }
 
     @Test

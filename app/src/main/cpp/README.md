@@ -1,4 +1,4 @@
-# libx2f_monero (Stage-2 native Monero scaffold)
+# libx2f_monero (Stage-2 native Monero, JNI contract v2)
 
 JNI library behind `NativeMoneroWalletEngine` (`WalletEngineMode.NATIVE_MONERO_JNI`).
 Kotlin side: `app/src/main/java/com/x2f/demo/core/escrow/`
@@ -129,15 +129,43 @@ Verified in this repository's container:
 
 - The stub build (`-Px2f.nativeMonero=true`, NDK 26.1.10909125) compiles `-Werror` for all three ABIs and
   exports exactly the 12 `Java_…` symbols `JniMoneroNativeBridge` declares.
-- A host build of the same file loads in a JVM: `loadState()` is `Loaded` for v2, every v2 call resolves and
-  answers `NOT_BUILT`; built with version 1 it is refused (`contract-version-mismatch`).
-- The `X2F_HAVE_WALLET2` path type-checks (`g++ -fsyntax-only -Wall -Wextra -Werror`) against the real
-  v0.18.5.1 headers (`wallet/wallet2.h`, `multisig/multisig_kex_msg.h`, `serialization/binary_utils.h`).
+- A host (x86_64 Linux) build of the stub loads in a JVM: `loadState()` is `Loaded` for v2, every v2 call
+  resolves and answers `NOT_BUILT`; built with version 1 it is refused (`contract-version-mismatch`).
+- **The `X2F_HAVE_WALLET2` path against real wallet2, on the host.** monero v0.18.5.1 built for Linux
+  (`cmake -DBUILD_GUI_DEPS=ON -DBUILD_TESTS=OFF -DUSE_DEVICE_TREZOR=OFF`, `ninja wallet`; boost 1.83), this file
+  compiled `-Wall -Wextra -Werror -DX2F_HAVE_WALLET2` and linked against all its static libraries (+ boost,
+  OpenSSL, libsodium, unbound) into a host `libx2f_monero.so`. `Wallet2JniSessionTest` then runs three real
+  wallet2 wallets through `JniMoneroNativeBridge` → `NativeMultisigSession` to one 2-of-3 mainnet address:
+  prepare (same signer key, fresh signature each call), make returning a `MultisigxV2Rn` message, two exchange
+  rounds, the refusals (duplicate/own/one peer at make, round-1 or outsider messages at exchange, make or
+  exchange out of turn: `bad-multisig`; address before ready: `not-ready`), save mid-setup and continue on the
+  reopened wallet, reopen a finished wallet to the same address, another password or corrupt keys:
+  `bad-saved-session`, a closed wallet: `native-error:WALLET_NOT_OPEN`.
 
-Not verified here: an Android (NDK) build of monero v0.18.5.1 and its dependencies (boost, OpenSSL, libsodium,
-unbound) for the three ABIs, linking it through `X2F_MONERO_DIR`, and running the wallet2 path on a device.
-`CMakeLists.txt`'s `X2F_MONERO_DIR` layout is a proposal until such a build exists. Before release: the regtest
-exit tests in the plan doc, and a cross-check that an Android wallet and two monero-ts wallets reach one address.
+### Host wallet2 test
+
+```
+# monero v0.18.5.1 with submodules (randomx, supercop, rapidjson, trezor-common); host deps: boost, OpenSSL,
+# libsodium, unbound, zmq, expat
+cmake -S monero -B monero/build/host -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF \
+      -DUSE_DEVICE_TREZOR=OFF -DBUILD_GUI_DEPS=ON -DMANUAL_SUBMODULES=ON && ninja -C monero/build/host wallet
+g++ -std=c++17 -shared -fPIC -DX2F_HAVE_WALLET2 -DAUTO_INITIALIZE_EASYLOGGINGPP -I$JAVA_HOME/include \
+    -I$JAVA_HOME/include/linux -isystem monero/src -isystem monero/contrib/epee/include \
+    -isystem monero/external/easylogging++ -isystem monero/external -isystem monero/build/host/generated_include \
+    -isystem monero/build/host/translations app/src/main/cpp/x2f_monero_jni.cpp -o <dir>/libx2f_monero.so \
+    -Wl,--start-group $(find monero/build/host -name '*.a' -not -path '*CMakeFiles*') -Wl,--end-group \
+    -lboost_chrono -lboost_date_time -lboost_filesystem -lboost_program_options -lboost_regex \
+    -lboost_serialization -lboost_system -lboost_thread -lboost_locale -lssl -lcrypto -lsodium -lunbound -lpthread
+ANDROID_HOME=/opt/android-sdk gradle testDebugUnitTest -Px2f.nativeTestLibDir=<dir> --tests '*Wallet2JniSessionTest*'
+```
+
+Without `-Px2f.nativeTestLibDir` that test is skipped (CI never has the library).
+
+Not verified: an **Android** (NDK) build of monero v0.18.5.1 and its dependencies for the three ABIs, linking it
+through `X2F_MONERO_DIR` (the layout in `CMakeLists.txt` is a proposal until such a build exists), and running
+on a device (unattended wallet2 on bionic, memory, the `c++_shared` STL against monero's). Also not run: a
+cross-check that an Android wallet and two monero-ts wallets reach one address over the relay, and the regtest
+exit tests in the plan doc.
 
 ## Linking Monero (history: the monero_c plan)
 

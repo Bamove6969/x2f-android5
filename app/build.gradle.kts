@@ -123,3 +123,12 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("io.ktor:ktor-client-mock:$ktorVersion")
 }
+
+// Opt-in: run the JVM unit tests against a HOST build of libx2f_monero.so linked with wallet2
+// (app/src/main/cpp/README.md, "Host wallet2 test"). Wallet2JniSessionTest then runs; without it, it is skipped.
+providers.gradleProperty("x2f.nativeTestLibDir").orNull?.let { dir ->
+    tasks.withType<Test>().configureEach {
+        systemProperty("java.library.path", dir)
+        systemProperty("x2f.nativeTestLibDir", dir)
+    }
+}
