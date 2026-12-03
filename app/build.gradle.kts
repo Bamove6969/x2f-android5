@@ -7,7 +7,7 @@ plugins {
 
 // Stage-2 native Monero (core/escrow/NativeMoneroWalletEngine.kt, app/src/main/cpp/).
 // Off by default: the default assembleDebug and CI never configure CMake and need no NDK.
-// Enable with -Px2f.nativeMonero=true (optionally -Px2f.ndkVersion=<version>).
+// Enable with -Px2f.nativeMonero=true (optionally -Px2f.ndkVersion=<version>, -Px2f.moneroDir=<monero build>).
 val nativeMoneroEnabled: Boolean =
     providers.gradleProperty("x2f.nativeMonero").orNull?.toBoolean() ?: false
 val nativeMoneroAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -43,6 +43,9 @@ android {
             externalNativeBuild {
                 cmake {
                     arguments += "-DANDROID_STL=c++_shared"
+                    // A monero v0.18.5.1 Android build to link wallet2 (app/src/main/cpp/README.md); without it
+                    // the library answers NOT_BUILT to every wallet call.
+                    providers.gradleProperty("x2f.moneroDir").orNull?.let { arguments += "-DX2F_MONERO_DIR=$it" }
                 }
             }
         }
