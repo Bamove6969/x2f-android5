@@ -130,6 +130,12 @@ class NativeMoneroWalletEngine(
     private val walletPasswords: NativeWalletPasswords? = null,
     private val network: MoneroNetwork = MoneroNetwork.MAINNET,
     private val newWalletId: () -> String = { "w" + ByteArray(16).also { SecureRandom().nextBytes(it) }.toLowerHex() },
+    /**
+     * The monerod (http(s)://host[:port]) the sessions' settlement calls use (JNI contract v3). Null, the default
+     * while the app has no configured Monero daemon, refuses every settlement call with `unsupported` before any
+     * native call; setup never needs it.
+     */
+    private val daemonUri: String? = null,
 ) : EscrowWalletEngine {
 
     override val mode: WalletEngineMode = WalletEngineMode.NATIVE_MONERO_JNI
@@ -308,7 +314,7 @@ class NativeMoneroWalletEngine(
                 refused = result is NativeCallResult.Err
                 expectEmptyOk(result)
             }
-            return NativeMultisigSession(bridge, walletId, network, walletDispatcher)
+            return NativeMultisigSession(bridge, walletId, network, walletDispatcher, daemonUri)
         } catch (e: Throwable) {
             if (!refused) withContext(NonCancellable) { onWalletLane { bridge.walletClose(walletId) } }
             throw e

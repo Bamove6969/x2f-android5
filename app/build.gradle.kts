@@ -134,3 +134,11 @@ providers.gradleProperty("x2f.nativeTestLibDir").orNull?.let { dir ->
         systemProperty("x2f.nativeTestLibDir", dir)
     }
 }
+
+// Opt-in, with x2f.nativeTestLibDir: a monerod --regtest RPC address (http://127.0.0.1:<port>) that the settlement test
+// (Wallet2JniSettleTest) mines on and broadcasts to. Without it that test is skipped.
+providers.gradleProperty("x2f.regtestDaemon").orNull?.let { uri ->
+    tasks.withType<Test>().configureEach {
+        systemProperty("x2f.regtestDaemon", uri)
+    }
+}

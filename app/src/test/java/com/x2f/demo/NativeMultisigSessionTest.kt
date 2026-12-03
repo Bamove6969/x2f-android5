@@ -119,13 +119,14 @@ class NativeMultisigSessionTest {
     }
 
     @Test
-    fun contractVersionTwoIsTheOnlyOneThatLoads() {
-        assertEquals(2, JniMoneroNativeBridge.CONTRACT_VERSION)
-        assertEquals(NativeLoadState.Loaded, contractLoadState(2))
-        for (v in listOf(0, 1, 3, -1)) {
+    fun contractVersionThreeIsTheOnlyOneThatLoads() {
+        // v3 added the settlement calls: a v2 library (setup only) is refused whole, never half-used.
+        assertEquals(3, JniMoneroNativeBridge.CONTRACT_VERSION)
+        assertEquals(NativeLoadState.Loaded, contractLoadState(3))
+        for (v in listOf(0, 1, 2, 4, -1)) {
             val state = contractLoadState(v)
             assertTrue("v=$v", state is NativeLoadState.Unavailable)
-            assertTrue((state as NativeLoadState.Unavailable).reason.startsWith("contract-version-mismatch: native=$v kotlin=2"))
+            assertTrue((state as NativeLoadState.Unavailable).reason.startsWith("contract-version-mismatch: native=$v kotlin=3"))
         }
     }
 

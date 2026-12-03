@@ -24,9 +24,11 @@ fun selectEscrowWalletEngine(
     stagingEngineFactory: (() -> EscrowWalletEngine)? = StagingEngineProvider.factory,
     nativeBridge: MoneroNativeBridge = JniMoneroNativeBridge,
     nativeWalletPasswords: NativeWalletPasswords? = null,
+    /** The monerod native settlement uses; null (no daemon configured yet) refuses settlement with `unsupported`. */
+    nativeDaemonUri: String? = null,
 ): EscrowWalletEngine = when (mode) {
     WalletEngineMode.STAGING_TEST ->
         stagingEngineFactory?.invoke()
             ?: throw WalletEngineUnavailableException(mode, "staging test wallet is excluded from release builds")
-    WalletEngineMode.NATIVE_MONERO_JNI -> NativeMoneroWalletEngine(bridge = nativeBridge, walletPasswords = nativeWalletPasswords)
+    WalletEngineMode.NATIVE_MONERO_JNI -> NativeMoneroWalletEngine(bridge = nativeBridge, walletPasswords = nativeWalletPasswords, daemonUri = nativeDaemonUri)
 }
