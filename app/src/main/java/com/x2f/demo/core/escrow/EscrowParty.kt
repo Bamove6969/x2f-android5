@@ -208,6 +208,11 @@ data class HeardElsewhere(val tag: String, val txSet: Boolean, val at: Long)
  * the party for good ([failure]; the transport is closed, ready() and settle() reject); later steps do
  * nothing. The read calls ([funds], [spendInfo], [landed], ...) answer after the transport ended too, as the
  * web's do, but not after a [PartyError] or [stop].
+ *
+ * The wallet session follows the same rule (review M1): a [PartyError] failure closes it at once (no read
+ * may use it again); any other failure (the transport ended for good, a failed save, a daemon or engine
+ * error) keeps it open for those reads, and only [stop] closes it. So the owner must always [stop] a party
+ * it started, failed or not (the room does on teardown).
  */
 class EscrowParty internal constructor(
     val role: ChatRole,
@@ -311,14 +316,17 @@ class EscrowParty internal constructor(
         } finally {
             // ready() settles asynchronously in the web (a promise): after the step's own events.
             readyEvent?.let { readyEvent = null; it() }
-            // A failed party never steps again: release its wallet now (the native one holds keys in memory).
-            if (failure != null) closeSessionAfterFailure()
+            // A party that failed with a PartyError never steps or reads again: release its wallet now (the
+            // native one holds keys in memory). Any other failure keeps it for the reads readable() still
+            // allows (a transport that ended: funds(), landed(), keyPays()); stop() closes it then.
+            if (failure is PartyError) closeSessionAfterFailure()
         }
     }
 
     /**
-     * A failed party never steps again, so its wallet session is closed at once (the native one holds its keys in
-     * memory), even if the step was cancelled meanwhile. A close that fails is ignored, as in [stop].
+     * A party failed with a [PartyError] never steps or reads again, so its wallet session is closed at once (the
+     * native one holds its keys in memory), even if the step was cancelled meanwhile. A close that fails is
+     * ignored, as in [stop].
      */
     private suspend fun closeSessionAfterFailure() {
         if (!this::session.isInitialized) return
@@ -935,11 +943,15 @@ class EscrowParty internal constructor(
 
     private suspend fun provenByKey(rel: ReleaseState, o: Outcome, h: String): Boolean = keyProof(rel, o, h) == true
 
-    /** A builder that kept its tx key accepts only its own tx (an engine with no key check takes the named tx). */
-    // TODO(Track 14, review N3): require MultisigChainProofs of every non-staging session (the native engine), so
-    // a builder's DONE is never taken without its tx-key proof; today a session without it falls back to spentBy + txSeen.
+    /**
+     * A builder accepts only a tx its own saved tx key proves pays [o] (review N3). Only the staging engine
+     * (debug builds, never real coins) may lack the key check and take the named tx on spentBy + txSeen, as
+     * the web's test doubles do; any other engine's session without [MultisigChainProofs], or a build that
+     * kept no tx key, never takes a DONE (fail closed: the release waits).
+     */
     private suspend fun keyAllows(rel: ReleaseState, o: Outcome, h: String): Boolean {
-        if (!rel.builder || rel.txKey == null || session !is MultisigChainProofs) return true
+        if (!rel.builder) return true
+        if (session !is MultisigChainProofs || rel.txKey == null) return engine.mode == WalletEngineMode.STAGING_TEST
         return keyProof(rel, o, h) == true
     }
 

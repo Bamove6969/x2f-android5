@@ -8,6 +8,7 @@ import com.x2f.demo.core.crypto.VerifiedAttestation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -43,7 +44,9 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
         check(jobs.isEmpty()) { "party: already started" }
         transport.onReconnect { scope.launch { step { reconnected() } } }
         jobs = listOf(
-            scope.launch {
+            // Undispatched: the start step holds the mutex before start() returns, so a read (funds()) or a
+            // settle() called right after queues behind it, never meets a party that has not started.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 step { start() }
                 while (isActive && !stopped && party.failure == null) {
                     val raw = try {
@@ -96,7 +99,10 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
         if (stopped) CompletableDeferred<String?>().also { it.completeExceptionally(PartyError(PartyError.STOPPED)) } else party.settle(o)
     }
 
-    /** party.ts funds(): answers after the relay ended too; refuses after a party error or [stop]. */
+    /**
+     * party.ts funds(): answers after the relay ended too (the wallet stays open until [stop]: review M1);
+     * refuses after a [PartyError] (which closed the wallet) or [stop].
+     */
     suspend fun funds(): Funds = mutex.withLock { notStopped(); party.funds() }
 
     /** party.ts landed(). */

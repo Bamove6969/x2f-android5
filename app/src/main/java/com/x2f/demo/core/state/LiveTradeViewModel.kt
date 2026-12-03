@@ -298,6 +298,32 @@ data class LiveChatMessage(
 
 enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE, CONFIRM_PAYOUT }
 
+/** The escrow run as the room shows it ([EscrowRunStatus] without the buyer's payout address). */
+data class EscrowRunView(
+    val phase: EscrowRunPhase,
+    val error: String?,
+    val retryable: Boolean,
+    val refusal: String?,
+    val escrowAddress: String?,
+    val receivedAtomic: java.math.BigInteger?,
+    val confirmedAtomic: java.math.BigInteger?,
+    val amountAtomic: java.math.BigInteger?,
+    val fiatCents: java.math.BigInteger?,
+    val paidRecorded: Boolean,
+    val intentKind: String?,
+    val handedOff: Boolean,
+    val rulingWinner: String?,
+) {
+    override fun toString(): String = "EscrowRunView(phase=$phase, error=$error, refusal=$refusal, ready=${escrowAddress != null})"
+
+    companion object {
+        fun of(s: EscrowRunStatus) = EscrowRunView(
+            s.phase, s.error, s.retryable, s.refusal, s.escrowAddress, s.receivedAtomic, s.confirmedAtomic, s.amountAtomic, s.fiatCents,
+            s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner,
+        )
+    }
+}
+
 /** A draft handed back to the composer; [token] tells one return from the next. */
 data class ReturnedDraft(val text: String, val private: Boolean, val token: Long)
 
@@ -352,6 +378,13 @@ data class LiveTradeUiState(
     /** The last refused or failed action or load, as an API error code or a local reason. */
     val lastError: String? = null,
     val lastTxHash: String? = null,
+    /**
+     * This device's escrow party for the trade (Track 14, web EscrowStatus), or null when no run is held here
+     * (no confirmed trade on this device, or a build that runs no party). Its [EscrowRunView.escrowAddress] is
+     * the one address this state may carry in full: the deposit address this device's own party derived, both
+     * peers confirmed and EscrowAddressCheck committed (the web's funding screen shows only that one).
+     */
+    val escrowRun: EscrowRunView? = null,
 ) {
     /** The buyer marks paid once the escrow is secured and nothing in [markPaidBlock] holds it. */
     val canMarkPaid: Boolean get() = trade?.role == ROLE_BUYER && trade.state == "secured" && markPaidBlock == null && sessionProblem == null
@@ -402,6 +435,12 @@ class LiveTradeViewModel(
     private val rulingVerifier: Ed25519RulingVerifier = JcaEd25519RulingVerifier(),
     private val payoutPins: PayoutPinStore? = null,
     scope: CoroutineScope? = null,
+    /**
+     * The process's escrow runs (Track 14). When the device holds a run for this trade, the room shows it,
+     * the payout prompt, "I've paid", Release and the payout confirmation go through it (the party settles),
+     * and [closeEscrow] stops it on teardown. Null (or no run for the trade): the room's earlier path.
+     */
+    private val escrowRuns: EscrowRunSource? = null,
 ) : ViewModel() {
 
     private val code = tradeCode.trim()
@@ -444,7 +483,33 @@ class LiveTradeViewModel(
 
     private class VerifiedStatement(val ruling: VerifiedRuling, val served: RulingStatementEnvelopeDto)
 
+    /** This trade's escrow run, once [escrowRuns] opened one. */
+    @Volatile private var run: EscrowRunHandle? = null
+
+    @Volatile private var escrowClosed = false
+
+    /**
+     * With [escrowRuns] (live mode), the run is the only way this room acts on the escrow: until [EscrowRunSource.open]
+     * answered, and when it found no run here, "I've paid", Release and the payout confirmation are refused and the
+     * room's earlier (wallet-direct) path never runs.
+     */
+    private val runMode = escrowRuns != null
+
     init {
+        escrowRuns?.let { source ->
+            this.scope.launch {
+                val h = try {
+                    source.open(code)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                } ?: return@launch refreshEscrowView()
+                if (escrowClosed) return@launch source.close(code)
+                run = h
+                h.status.collect { st -> onRunStatus(st) }
+            }
+        }
         this.scope.launch { reload() }
         this.scope.launch {
             events.state.collect { s ->
@@ -740,8 +805,14 @@ class LiveTradeViewModel(
             is Plan.Go -> ReleaseGate.Ready(plan.outcome)
             is Plan.NeedsConfirmation -> ReleaseGate.Ready(plan.outcome, needsConfirmation = true)
         }
-        val prompt = payoutUnconfirmed(trade, facts)
-        val next = if (prompt) facts?.ownPayoutAddress else null
+        val held = run
+        // With a run: its prompt, AND this room's own check (a ruling it verified that goes to the seller and pays
+        // the buyer nothing never prompts, whatever the run says); never while the run failed.
+        val runPrompt = held?.status?.value?.takeIf { it.phase != EscrowRunPhase.ERROR }?.payoutToConfirm?.takeIf {
+            shouldPromptPayoutConfirmation(ownRole = trade.role, ownPayoutAddress = it, payoutPinned = false, ruling = verified?.ruling)
+        }
+        val prompt = if (runMode) runPrompt != null else payoutUnconfirmed(trade, facts)
+        val next = if (runMode) runPrompt else if (prompt) facts?.ownPayoutAddress else null
         if (next != promptedPayout || (next != null && promptToken == null)) {
             promptToken = next?.let { UUID.randomUUID().toString() }
         }
@@ -752,9 +823,17 @@ class LiveTradeViewModel(
                 promptPayoutConfirmation = prompt,
                 payoutToConfirmGlance = promptedPayout?.let(PayoutPinStore::glance),
                 payoutPromptToken = promptToken,
-                deviceFiatCents = facts?.deviceFiatCents,
-                markPaidBlock = markPaidBlock(trade, facts),
-                releaseGate = gate,
+                deviceFiatCents = if (runMode) held?.status?.value?.fiatCents?.toString() else facts?.deviceFiatCents,
+                markPaidBlock = when {
+                    held != null -> runMarkPaidBlock(trade, held.status.value)
+                    runMode -> "escrow-not-ready"
+                    else -> markPaidBlock(trade, facts)
+                },
+                releaseGate = when {
+                    held != null -> runReleaseGate(trade, held.status.value)
+                    runMode -> ReleaseGate.Blocked("escrow-not-ready")
+                    else -> gate
+                },
             )
         }
     }
@@ -877,6 +956,8 @@ class LiveTradeViewModel(
      */
     suspend fun markPaid(): LiveActionResult = action(LiveTradeAction.MARK_PAID) {
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
+        run?.let { return@action runMarkPaid(it, trade) }
+        if (runMode) return@action LiveActionResult.Refused("escrow-not-ready")
         val facts = localFacts(trade.role)
         markPaidBlock(trade, facts)?.let { return@action LiveActionResult.Refused(it) }
         if (trade.state != "secured") return@action LiveActionResult.Refused("wrong-state")
@@ -969,6 +1050,8 @@ class LiveTradeViewModel(
      */
     suspend fun release(confirmFinish: Boolean = false): LiveActionResult = action(LiveTradeAction.RELEASE) {
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
+        run?.let { return@action runRelease(it, trade) }
+        if (runMode) return@action blocked("escrow-not-ready")
         val facts = localFacts(trade.role)
         val go = when (val plan = plan(trade, facts, confirmFinish)) {
             is Plan.No -> return@action blocked(plan.reason)
@@ -1024,6 +1107,8 @@ class LiveTradeViewModel(
         val pins = payoutPins ?: return@action LiveActionResult.Refused("no-pin-store")
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
         if (trade.role != ROLE_BUYER) return@action LiveActionResult.Refused("not-buyer")
+        run?.let { return@action runConfirmPayout(it, promptToken) }
+        if (runMode) return@action LiveActionResult.Refused("no-payout-prompt")
         val facts = localFacts(trade.role) ?: return@action LiveActionResult.Refused("no-local-escrow")
         val address = facts.ownPayoutAddress
         if (address.isEmpty()) return@action LiveActionResult.Refused("no-payout-address")
@@ -1051,6 +1136,113 @@ class LiveTradeViewModel(
         refreshEscrowView()
         _state.update { it.copy(lastError = null) }
         LiveActionResult.Done
+    }
+
+    // ----- The escrow run (Track 14) --------------------------------------------------------
+
+    private suspend fun onRunStatus(st: EscrowRunStatus) {
+        _state.update { it.copy(escrowRun = EscrowRunView.of(st)) }
+        refreshEscrowView()
+    }
+
+    /** Web payBlock over the run: the payout pinned, the trade secured, and this device's own total equal to the API's. */
+    private fun runMarkPaidBlock(trade: TradeViewDto, st: EscrowRunStatus): String? {
+        if (trade.role != ROLE_BUYER) return "not-buyer"
+        if (st.escrowAddress == null || st.phase == EscrowRunPhase.ERROR) return "escrow-not-ready"
+        if (st.payoutToConfirm != null) return "payout-not-confirmed"
+        if (trade.state != "secured" && trade.state != "paid") return "not-secured"
+        val mine = st.fiatCents ?: return "no-amount"
+        if (mine.toString() != trade.fiatCents) return "amount-differs"
+        return null
+    }
+
+    /**
+     * Release over the run: only the seller taps it (web act `release`); the buyer's party co-signs a release on its
+     * own (web autoKind), only to its pinned payout, so the buyer has no button.
+     */
+    private fun runReleaseGate(trade: TradeViewDto, st: EscrowRunStatus): ReleaseGate {
+        if (_state.value.sessionProblem != null) return ReleaseGate.Blocked("session")
+        if (st.phase == EscrowRunPhase.ERROR) return ReleaseGate.Blocked(st.error ?: "escrow-failed")
+        if (st.escrowAddress == null) return ReleaseGate.Blocked("escrow-not-ready")
+        if (trade.role != ROLE_SELLER) return ReleaseGate.Blocked("buyer-cosigns")
+        if (st.intentKind == "release") return ReleaseGate.Blocked("release-under-way")
+        if (trade.state != "secured" && trade.state != "paid") return ReleaseGate.Blocked("wrong-state")
+        if (!trade.releasable) return ReleaseGate.Blocked("not-releasable")
+        return ReleaseGate.Ready(EscrowOutcome.RELEASE)
+    }
+
+    private suspend fun runMarkPaid(h: EscrowRunHandle, trade: TradeViewDto): LiveActionResult {
+        val st = h.status.value
+        runMarkPaidBlock(trade, st)?.let { return LiveActionResult.Refused(it) }
+        if (trade.state != "secured") return LiveActionResult.Refused("wrong-state")
+        val cents = st.fiatCents!!
+        try {
+            h.act(EscrowRunAction.Paid(cents)) // fixed and signed (trade.paid) on the device first, as the web
+        } catch (e: EscrowRunRefused) {
+            return LiveActionResult.Refused(e.reason)
+        }
+        val next = try {
+            api.trades.postEvent(code, TradeEventRequest(type = "mark-paid", fiatCents = cents.toString()))
+        } catch (e: X2fApiException) {
+            fail(e)
+            if (e.status == 409) reloadTradeOnly()
+            return LiveActionResult.Failed(e.error.code)
+        }
+        applyTrade(next)
+        return LiveActionResult.Done
+    }
+
+    private suspend fun runRelease(h: EscrowRunHandle, trade: TradeViewDto): LiveActionResult {
+        when (val g = runReleaseGate(trade, h.status.value)) {
+            is ReleaseGate.Blocked -> return blocked(g.reason)
+            is ReleaseGate.Ready -> Unit
+        }
+        try {
+            // The API records the release first (web SellerConfirm.tsx), then the device's party builds it.
+            applyTrade(api.trades.postEvent(code, TradeEventRequest(type = "release-started")))
+        } catch (e: X2fApiException) {
+            fail(e)
+            return LiveActionResult.Failed(e.error.code)
+        }
+        return try {
+            h.act(EscrowRunAction.Release)
+            LiveActionResult.Done
+        } catch (e: EscrowRunRefused) {
+            blocked(e.reason)
+        }
+    }
+
+    private suspend fun runConfirmPayout(h: EscrowRunHandle, promptToken: String): LiveActionResult {
+        val shown = promptedPayout ?: return LiveActionResult.Refused("no-payout-prompt")
+        if (promptToken != this.promptToken || shown != h.status.value.payoutToConfirm) {
+            refreshEscrowView()
+            return LiveActionResult.Refused("payout-changed")
+        }
+        return try {
+            h.act(EscrowRunAction.ConfirmPayout(shown))
+            refreshEscrowView()
+            _state.update { it.copy(lastError = null) }
+            LiveActionResult.Done
+        } catch (e: EscrowRunRefused) {
+            if (e.reason == "payout-not-saved") _state.update { it.copy(lastError = e.reason) }
+            if (e.reason == "payout-not-saved") LiveActionResult.Failed(e.reason) else LiveActionResult.Refused(e.reason)
+        }
+    }
+
+    /**
+     * Stops this room's escrow run (its party: channel.stop(), the wallet closed; its signals). Called when the
+     * room is torn down (LiveTradeGraph.releaseRoom, [onCleared]). Idempotent.
+     */
+    fun closeEscrow() {
+        if (escrowClosed) return
+        escrowClosed = true
+        run = null
+        escrowRuns?.close(code)
+    }
+
+    override fun onCleared() {
+        closeEscrow()
+        super.onCleared()
     }
 
     /** Re-runs the escrow view on the trade already loaded (the web's `poke`), without a request. */

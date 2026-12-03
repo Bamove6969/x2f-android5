@@ -139,14 +139,103 @@ class EscrowPartyTest {
     }
 
     @Test
-    fun aPartyThatFailsAfterItsNativeWalletOpenedClosesIt() = runBlocking {
+    fun aPartyThatFailsAfterItsNativeWalletOpenedKeepsItForReadsUntilStop() = runBlocking {
+        // Review M1: a failure that is not a PartyError (here a failed save) leaves the wallet open for the reads
+        // readable() still allows; stop() closes it.
         val bridge = FakeWallet2Bridge()
         val n = Node(ChatRole.BUYER, NativeMoneroWalletEngine(bridge = bridge, walletPasswords = NativeWalletPasswords(MemoryPasswordVault())))
         n.log.failSaves = true // the wallet is made, then the first save fails: the party fails
         n.party.start()
         assertEquals(1, bridge.calls.count { it == "create" })
         assertTrue(n.party.failure != null)
+        assertEquals(1, bridge.openWallets.size)
+        n.party.stop()
         assertTrue("left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
+    }
+
+    /** A session that counts close() calls and refuses every call after it (as the native one: WALLET_NOT_OPEN). */
+    private class CloseTracking(val inner: MultisigSession) : MultisigSession by inner {
+        var closes = 0
+        private fun open() {
+            if (closes > 0) throw EscrowEngineException("WALLET_NOT_OPEN", "closed")
+        }
+        override suspend fun sync(): EscrowBalance { open(); return inner.sync() }
+        override suspend fun incoming() = run { open(); inner.incoming() }
+        override suspend fun txSeen(txHash: String): Boolean { open(); return inner.txSeen(txHash) }
+        override suspend fun spentBy(txHash: String): Boolean { open(); return inner.spentBy(txHash) }
+        override suspend fun close() { closes += 1; inner.close() }
+    }
+
+    private class CloseTrackingEngine(val inner: StagingEscrowWalletEngine) : EscrowWalletEngine by inner {
+        val sessions = mutableListOf<CloseTracking>()
+        override suspend fun createMultisigSession(): MultisigSession = CloseTracking(inner.createMultisigSession()).also { sessions += it }
+    }
+
+    @Test
+    fun afterTheTransportEndsTheWalletStaysOpenForReadsUntilStop() = runBlocking {
+        val engine = CloseTrackingEngine(StagingEscrowWalletEngine(multisigSeed = { sha("wallet/buyer") }))
+        val n = Node(ChatRole.BUYER, engine)
+        n.party.start()
+        n.party.transportEnded(IllegalStateException("4404"))
+        assertTrue(n.closed)
+        assertTrue(n.party.failure !is PartyError)
+        assertEquals(0, engine.sessions.single().closes)
+        // funds() and landed() still read the wallet (the web's after-close reads), never WALLET_NOT_OPEN.
+        assertEquals(BigInteger.ZERO, n.party.funds().balance)
+        assertNull(n.party.landed(Outcome(listOf(Payout("4" + "B".repeat(94), BigInteger.TEN)), ChatRole.SELLER, ChatRole.BUYER)))
+        assertEquals(false, n.party.keyPays("a".repeat(64), "b".repeat(64), listOf(Payout("4" + "B".repeat(94), BigInteger.TEN))))
+        n.party.stop()
+        assertEquals(1, engine.sessions.single().closes)
+        assertEquals(PartyError.STOPPED, (runCatching { n.party.funds() }.exceptionOrNull() as? PartyError)?.code)
+    }
+
+    @Test
+    fun aPartyErrorClosesTheWalletAtOnceAndRefusesReads() = runBlocking {
+        val engine = CloseTrackingEngine(StagingEscrowWalletEngine(multisigSeed = { sha("wallet/buyer") }))
+        val n = Node(ChatRole.BUYER, engine)
+        n.party.start()
+        n.party.transportEnded(PartyError(PartyError.EQUIVOCATION))
+        assertEquals(1, engine.sessions.single().closes)
+        assertEquals(PartyError.EQUIVOCATION, (runCatching { n.party.funds() }.exceptionOrNull() as? PartyError)?.code)
+        n.party.stop() // idempotent: closes again at most harmlessly
+        assertTrue(engine.sessions.single().closes >= 1)
+    }
+
+    /** The staging engine under another mode, its sessions without MultisigChainProofs (no tx-key proof). */
+    private class NoProofsEngine(val inner: StagingEscrowWalletEngine, override val mode: com.x2f.demo.core.escrow.WalletEngineMode) : EscrowWalletEngine by inner {
+        override suspend fun createMultisigSession(): MultisigSession = RecordingSession(inner.createMultisigSession(), Recorder())
+        override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = RecordingSession(inner.resumeMultisigSession(saved), Recorder())
+    }
+
+    /** Review N3: a builder takes its DONE without a tx-key proof only on the staging engine. */
+    private fun builderSettles(sellerMode: com.x2f.demo.core.escrow.WalletEngineMode): Pair<String?, Boolean> = runBlocking {
+        val ledger = com.x2f.demo.core.escrow.StagingLedger()
+        fun staging(r: ChatRole) = StagingEscrowWalletEngine(multisigSeed = { sha("wallet/${r.wire}") }, ledger = ledger)
+        val nodes = ChatRole.entries.map { r -> Node(r, if (r == ChatRole.SELLER) NoProofsEngine(staging(r), sellerMode) else staging(r)) }
+        nodes.forEach { it.party.start() }
+        pump(nodes)
+        nodes.forEach { assertNotNull(it.ready) }
+        ledger.fund(BigInteger("1000000000000"))
+        ledger.mine(12)
+        val o = Outcome(listOf(Payout("4" + "B".repeat(94), BigInteger("1000000000000"), bearsNetworkFee = true)), ChatRole.SELLER, ChatRole.BUYER)
+        val seller = nodes[1].party.settle(o)
+        val buyer = nodes[0].party.settle(o)
+        repeat(20) {
+            nodes.forEach { it.party.tick() }
+            pump(nodes)
+            ledger.mine(1)
+        }
+        assertTrue(buyer.isCompleted)
+        val sellerDone = seller.isCompleted
+        (if (sellerDone) seller.await() else null) to (nodes[1].party.landed(o) != null)
+    }
+
+    @Test
+    fun aNonStagingBuilderWithoutTxKeyProofsNeverTakesItsDone() {
+        val (_, stagingLanded) = builderSettles(com.x2f.demo.core.escrow.WalletEngineMode.STAGING_TEST)
+        assertTrue(stagingLanded)
+        val (_, nativeLanded) = builderSettles(com.x2f.demo.core.escrow.WalletEngineMode.NATIVE_MONERO_JNI)
+        assertTrue(!nativeLanded)
     }
 
     @Test
