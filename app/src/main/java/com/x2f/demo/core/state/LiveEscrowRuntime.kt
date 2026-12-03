@@ -1146,7 +1146,9 @@ class TradeEscrowRun internal constructor(
         val f = lastFunds
         _status.update {
             it.copy(
-                refusal = refusal,
+                // Web emit(): the pin refusal lasts only while the prompt does (confirmed, or the trade closed), also
+                // when this tick returned before recomputing it (a daemon that stays unreachable after the confirm).
+                refusal = if (refusal == "payout-not-confirmed" && !payoutUnconfirmed()) null else refusal,
                 receivedAtomic = f?.balance,
                 confirmedAtomic = f?.incoming?.fold(BigInteger.ZERO) { s, x -> if (x.confirmations >= 1) s + x.amountAtomic else s },
                 amountAtomic = amount,
