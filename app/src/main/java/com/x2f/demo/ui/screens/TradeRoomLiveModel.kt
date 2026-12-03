@@ -130,6 +130,13 @@ data class TradeRoomUi(
     val returnedDraft: com.x2f.demo.core.state.ReturnedDraft? = null,
     /** This device's escrow party (Track 14), or null when none runs here. */
     val escrowParty: TradeRoomEscrowUi? = null,
+    /**
+     * The payment instructions locked at take, ONLY when this device's escrow run found them to hash to the attested
+     * ones (web EscrowStatus `paymentInstructions`); never taken from the trade view. Null otherwise.
+     */
+    val paymentInstructions: String? = null,
+    /** The run found other instructions (or another method) than the attested ones: a warning, never the text. */
+    val instructionsWarning: String? = null,
 )
 
 /**
@@ -235,8 +242,21 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         chatSystemLine = if (s.chatSystemCalled && s.chatProblem == null) SYSTEM_CALLED else null,
         returnedDraft = s.returnedDraft,
         escrowParty = escrowUiOf(s.escrowRun),
+        paymentInstructions = s.escrowRun?.takeIf { !it.instructionsMismatch }?.paymentInstructions,
+        instructionsWarning = if (s.escrowRun?.instructionsMismatch == true) INSTRUCTIONS_MISMATCH_TEXT else null,
     )
 }
+
+/** The label the web gives payment instructions (screens/post/offerForm.ts POST_COPY.instructions). */
+internal const val PAYMENT_INSTRUCTIONS_LABEL = "Payment instructions"
+
+/**
+ * The warning on a payment-instructions mismatch. The web's screens do not render `instructionsMismatch` on their own
+ * yet; its runtime reports the mismatch as the `view-mismatch` refusal, whose buyer copy (PaidFlowSheet.tsx
+ * refusalText) this is.
+ */
+internal const val INSTRUCTIONS_MISMATCH_TEXT =
+    "The trade's details on the server don't match what you agreed to. Don't send any money. Open a dispute if this doesn't clear."
 
 /**
  * The ViewModel's prompt flag, never widened. Defensively also never shown under a verified seller
@@ -328,6 +348,8 @@ internal fun markPaidBlockText(reason: String): String = when (reason) {
     "not-secured" -> "Wait until the escrow is secured."
     "no-amount" -> "This device does not know the total you agreed to pay."
     "amount-differs", "total-wrong" -> "The server's total differs from the one on this device."
+    // Web payBlockText `escrow-refused` (refusalText `view-mismatch`).
+    "escrow-refused" -> INSTRUCTIONS_MISMATCH_TEXT
     "not-buyer" -> "Only the buyer marks paid."
     "not-loaded" -> "Loading the trade."
     else -> "\"I've paid\" is locked ($reason)."
@@ -382,6 +404,7 @@ private fun errorTextOf(code: String): String = when (code) {
     "payout-not-saved" -> "Not saved on this device. Try again."
     "payout-changed" -> "The payout address changed since it was shown. Check it again."
     "mode-changed" -> MODE_CHANGED_TEXT
+    "instructions-mismatch", "view-mismatch" -> INSTRUCTIONS_MISMATCH_TEXT
     else -> code
 }
 

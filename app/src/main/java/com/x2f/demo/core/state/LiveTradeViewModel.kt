@@ -313,13 +313,18 @@ data class EscrowRunView(
     val intentKind: String?,
     val handedOff: Boolean,
     val rulingWinner: String?,
+    /** Web EscrowStatus `paymentInstructions`: ONLY the text that hashes to the attested one; the only text a screen shows. */
+    val paymentInstructions: String? = null,
+    /** Web EscrowStatus `instructionsMismatch`: the server showed other instructions (or method); warn, never show them. */
+    val instructionsMismatch: Boolean = false,
 ) {
-    override fun toString(): String = "EscrowRunView(phase=$phase, error=$error, refusal=$refusal, ready=${escrowAddress != null})"
+    override fun toString(): String =
+        "EscrowRunView(phase=$phase, error=$error, refusal=$refusal, ready=${escrowAddress != null}, instructionsMismatch=$instructionsMismatch)"
 
     companion object {
         fun of(s: EscrowRunStatus) = EscrowRunView(
             s.phase, s.error, s.retryable, s.refusal, s.escrowAddress, s.receivedAtomic, s.confirmedAtomic, s.amountAtomic, s.fiatCents,
-            s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner,
+            s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner, s.paymentInstructions, s.instructionsMismatch,
         )
     }
 }
@@ -1149,6 +1154,9 @@ class LiveTradeViewModel(
     private fun runMarkPaidBlock(trade: TradeViewDto, st: EscrowRunStatus): String? {
         if (trade.role != ROLE_BUYER) return "not-buyer"
         if (st.escrowAddress == null || st.phase == EscrowRunPhase.ERROR) return "escrow-not-ready"
+        // Web payBlock `escrow-refused`: the run refuses the trade as the server shows it (`view-mismatch`, which a
+        // payment-instructions mismatch is too): no "I've paid" while it lasts, even when the totals agree.
+        if (st.instructionsMismatch || st.refusal == "view-mismatch") return "escrow-refused"
         if (st.payoutToConfirm != null) return "payout-not-confirmed"
         if (trade.state != "secured" && trade.state != "paid") return "not-secured"
         val mine = st.fiatCents ?: return "no-amount"

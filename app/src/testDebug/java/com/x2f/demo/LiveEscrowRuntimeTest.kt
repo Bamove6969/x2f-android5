@@ -151,6 +151,19 @@ class LiveEscrowRuntimeTest {
     @Volatile var settling: String? = null
     @Volatile var releasable = false
     @Volatile var ruling: JsonObject? = null
+
+    /** The golden payment instructions and their attested hash (android-crypto-vectors.json `attestation`). */
+    private val goldenSection = Json.parseToJsonElement(
+        LiveEscrowRuntimeTest::class.java.classLoader!!.getResource("android-crypto-vectors.json")!!.readText(),
+    ).jsonObject.getValue("attestation").jsonObject
+    private val goldenInstructions = goldenSection.getValue("instructions").jsonPrimitive.content
+    private val goldenInstructionsSha = goldenSection.getValue("attestation").jsonObject.getValue("terms").jsonObject
+        .getValue("deal").jsonObject.getValue("instructionsSha256").jsonPrimitive.content
+
+    /** The view's `paymentInstructions` as raw JSON (null: the key is left out); `methodId` as the view shows it. */
+    @Volatile var instructionsJson: String? = JsonPrimitive(goldenInstructions).toString()
+    @Volatile var viewMethod = "sepa"
+    @Volatile var securedAt: String? = null
     private val posts = Collections.synchronizedList(mutableListOf<String>())
 
     private fun keys(signPublic: String, boxPublic: String) = JsonObject(mapOf("signPublic" to JsonPrimitive(signPublic), "boxPublic" to JsonPrimitive(boxPublic)))
@@ -175,7 +188,7 @@ class LiveEscrowRuntimeTest {
                                 "centsPerXmr" to JsonPrimitive(rate.toString()),
                                 "maxFiatCents" to JsonPrimitive(maxFiat.toString()),
                                 "methodId" to JsonPrimitive("sepa"),
-                                "instructionsSha256" to JsonPrimitive("0".repeat(64)),
+                                "instructionsSha256" to JsonPrimitive(goldenInstructionsSha),
                             ),
                         ),
                         "payWindowMin" to JsonPrimitive(60),
@@ -188,7 +201,8 @@ class LiveEscrowRuntimeTest {
     }
 
     private fun view(role: ChatRole): String = """{"code":"$code","role":"${role.wire}","poster":"seller","state":"$state",
-        "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"sepa","amountAtomic":"$take",
+        "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"$viewMethod","amountAtomic":"$take",
+        ${instructionsJson?.let { "\"paymentInstructions\":$it," } ?: ""}${securedAt?.let { "\"securedAt\":\"$it\"," } ?: ""}
         "fiatCents":"$maxFiat","lockedRate":{"currency":"USD","centsPerXmr":"$rate"},"maxFiatCents":"$maxFiat",
         "receivedAtomic":"0","releasable":$releasable,"takenAt":"$iso","payWindowMin":60,
         ${paidAt?.let { "\"paidAt\":\"$it\"," } ?: ""}${settling?.let { "\"settling\":\"$it\"," } ?: ""}"serverNow":"$iso"}"""
@@ -727,6 +741,182 @@ class LiveEscrowRuntimeTest {
         assertEquals("bad-record", b.status.value.error)
         assertFalse(b.status.value.retryable)
         assertTrue(registered.isEmpty()) // never a fresh identity over the lost one
+    }
+
+    // ── payment instructions (web instructionsAttested, Task 34 review I1) ──
+
+    /** One tick on [run] with the view as it is now, then its status. */
+    private suspend fun checked(run: TradeEscrowRun) = run.tick().let { run.status.value }
+
+    @Test
+    fun theGoldenInstructionsUnderTheAttestedMethodAreShown() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        fund()
+        assertEquals("141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273", goldenInstructionsSha)
+        val st = checked(b)
+        assertEquals(goldenInstructions, st.paymentInstructions)
+        assertFalse(st.instructionsMismatch)
+        assertEquals(goldenInstructions, checked(s).paymentInstructions)
+        assertFalse(st.toString().contains(goldenInstructions)) // the text never shows in logs
+    }
+
+    @Test
+    fun anotherMethodOrAnotherTextIsAMismatchAndTheTextIsNeverShown() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        fund()
+        assertEquals(goldenInstructions, checked(b).paymentInstructions)
+        // The method is not the attested one (the text still hashes right).
+        viewMethod = "interac"
+        var st = checked(b)
+        assertTrue(st.instructionsMismatch)
+        assertNull(st.paymentInstructions)
+        assertEquals("view-mismatch", st.refusal)
+        // The text is not the attested one (one character off).
+        viewMethod = "sepa"
+        instructionsJson = JsonPrimitive(goldenInstructions + " ").toString()
+        st = checked(b)
+        assertTrue(st.instructionsMismatch)
+        assertNull(st.paymentInstructions)
+        assertNull(st.instructions!!.text)
+        assertEquals("view-mismatch", st.refusal)
+        // Right again: shown again.
+        instructionsJson = JsonPrimitive(goldenInstructions).toString()
+        st = checked(b)
+        assertEquals(goldenInstructions, st.paymentInstructions)
+        assertFalse(st.instructionsMismatch)
+    }
+
+    @Test
+    fun aMalformedValueFailsClosedEvenBeforeTheEscrowIsSecured() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        assertEquals("funding", state)
+        for (raw in listOf("42", "{}", "[\"x\"]", "true", JsonPrimitive("x".repeat(1001)).toString())) {
+            instructionsJson = raw
+            val st = checked(b)
+            assertTrue(raw.take(20), st.instructionsMismatch)
+            assertNull(st.paymentInstructions)
+            assertEquals("view-mismatch", st.refusal)
+        }
+        // 1000 code points of astral text (2000 UTF-16 units) is still text a trade can lock: a plain hash mismatch.
+        instructionsJson = JsonPrimitive("\uD83D\uDE00".repeat(1000)).toString()
+        assertTrue(checked(b).instructionsMismatch)
+    }
+
+    @Test
+    fun noInstructionsAreFineBeforeTheEscrowIsSecuredAndAMismatchOnceItIs() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        instructionsJson = null
+        var st = checked(b)
+        assertNull(st.instructions) // none yet: nothing shown, nothing warned
+        assertFalse(st.instructionsMismatch)
+        assertFalse(buyer.record()!!.securedSeen)
+        // JSON null before securing is the same as none.
+        instructionsJson = "null"
+        assertNull(checked(b).instructions)
+        // securedAt set (still `funding` per state): the text is due now.
+        securedAt = iso
+        st = checked(b)
+        assertTrue(st.instructionsMismatch)
+        assertEquals("view-mismatch", st.refusal)
+        assertTrue(buyer.record()!!.securedSeen)
+        // A secured state with no text, and no securedAt, is a mismatch too.
+        securedAt = null
+        instructionsJson = null
+        state = "secured"
+        assertTrue(checked(b).instructionsMismatch)
+    }
+
+    @Test
+    fun securedSeenSurvivesARestartSoALaterViewWithoutTheTextIsStillAMismatch() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b0, _, _) = setUp(buyer, seller)
+        state = "secured"
+        assertEquals(goldenInstructions, checked(b0).paymentInstructions)
+        assertTrue(buyer.record()!!.securedSeen)
+        // The API now claims the trade was never secured and sends no text: after a restart the device still knows.
+        state = "funding"
+        instructionsJson = null
+        val b = buyer.restart()
+        until("ready after restart") { b.status.value.escrowAddress != null }
+        assertTrue(buyer.record()!!.securedSeen)
+        val st = checked(b)
+        assertTrue(st.instructionsMismatch)
+        assertEquals("view-mismatch", st.refusal)
+    }
+
+    @Test
+    fun theHashCacheKeepsTheLastTwoTextsAndEvictsTheLeastRecentlyUsed() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        fund()
+        assertEquals(2, TradeEscrowRun.HASH_CACHE_MAX)
+        val a = goldenInstructions
+        val other = "Pay someone else"
+        val third = "Pay a third party"
+        fun show(t: String) { instructionsJson = JsonPrimitive(t).toString() }
+        show(a)
+        checked(b)
+        assertEquals(listOf(a), b.cachedInstructionTexts())
+        show(other)
+        assertTrue(checked(b).instructionsMismatch)
+        assertEquals(listOf(a, other), b.cachedInstructionTexts())
+        // A hit: the cached result is used and the text becomes the most recently used.
+        show(a)
+        assertEquals(a, checked(b).paymentInstructions)
+        assertEquals(listOf(other, a), b.cachedInstructionTexts())
+        // A third text evicts the least recently used one (`other`), never the attested text just seen.
+        show(third)
+        assertTrue(checked(b).instructionsMismatch)
+        assertEquals(listOf(a, third), b.cachedInstructionTexts())
+        show(other)
+        assertTrue(checked(b).instructionsMismatch)
+        assertEquals(listOf(third, other), b.cachedInstructionTexts())
+        show(a)
+        assertEquals(a, checked(b).paymentInstructions)
+        assertEquals(listOf(other, a), b.cachedInstructionTexts())
+    }
+
+    @Test
+    fun theBuyersPaidTapIsRefusedWhileTheInstructionsAreNotTheAttestedOnes() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        fund()
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        // Other text: refused, nothing fixed, nothing signed to the seller.
+        instructionsJson = JsonPrimitive("Pay to IBAN XX99 ATTACKER").toString()
+        var refused = runCatching { b.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
+        assertEquals("instructions-mismatch", (refused as? EscrowRunRefused)?.reason)
+        assertTrue(b.status.value.instructionsMismatch)
+        // No text on a secured trade: refused too.
+        instructionsJson = null
+        refused = runCatching { b.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
+        assertEquals("instructions-mismatch", (refused as? EscrowRunRefused)?.reason)
+        // Another method: refused too.
+        instructionsJson = JsonPrimitive(goldenInstructions).toString()
+        viewMethod = "interac"
+        refused = runCatching { b.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
+        assertEquals("instructions-mismatch", (refused as? EscrowRunRefused)?.reason)
+        assertNull(buyer.record()!!.acceptedAtomic)
+        assertFalse(buyer.record()!!.paidSeen)
+        delay(300)
+        assertNull(seller.record()!!.paidPending)
+        assertNull(s.status.value.amountAtomic)
+        // The attested ones: the tap is taken.
+        viewMethod = "sepa"
+        b.act(EscrowRunAction.Paid(maxFiat))
+        assertEquals(take.toString(), buyer.record()!!.acceptedAtomic)
+        until("seller got the buyer's signed amount") { seller.record()?.paidPending != null }
     }
 
     private fun signedRuling(escrow: String, winner: String, to: List<Payout>, key: ChatIdentity): JsonObject {
