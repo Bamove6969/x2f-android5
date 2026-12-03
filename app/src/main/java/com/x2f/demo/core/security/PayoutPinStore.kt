@@ -61,6 +61,19 @@ data class PayoutPin(
     override fun toString(): String = "PayoutPin(address=<redacted>, label=$label, pinnedAt=$pinnedAt)"
 }
 
+/**
+ * A payout address this device holds pinned: only [PayoutPinStore.pinned] makes one (after reading the pin
+ * back), so a policy that takes it ([com.x2f.demo.core.escrow.PolicyOwn.payout]) can never be handed an
+ * API string as the buyer's pinned payout (review N2). [toString] never shows the address.
+ */
+class PinnedPayout internal constructor(val address: String) {
+    override fun equals(other: Any?): Boolean = other is PinnedPayout && other.address == address
+
+    override fun hashCode(): Int = address.hashCode()
+
+    override fun toString(): String = "PinnedPayout(<redacted>)"
+}
+
 /** Web `PayoutPinsError`. */
 class PayoutPinException(val code: String) : Exception(code) {
     companion object {
@@ -118,6 +131,9 @@ class PayoutPinStore(
             vaultCall { vault.read(keyOf(address)) }?.let { decode(address, it) }
         }?.let { PayoutPin(it.address, it.label, it.pinnedAt) }
     }
+
+    /** [address] as a [PinnedPayout] when this device holds it pinned, else null. Never throws (fail closed). */
+    suspend fun pinned(address: String): PinnedPayout? = if (isPinned(address)) PinnedPayout(address) else null
 
     override fun toString(): String = "PayoutPinStore"
 

@@ -1,6 +1,8 @@
 package com.x2f.demo
 
+import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.crypto.ChatRole
+import com.x2f.demo.core.escrow.DerivedEscrowAddress
 import com.x2f.demo.core.escrow.EscrowSettlePolicy
 import com.x2f.demo.core.escrow.Outcome
 import com.x2f.demo.core.escrow.Payout
@@ -12,6 +14,7 @@ import com.x2f.demo.core.escrow.PolicySignedTerms
 import com.x2f.demo.core.escrow.PolicyTakeDeal
 import com.x2f.demo.core.escrow.PolicyTrade
 import com.x2f.demo.core.security.PayoutOutput
+import com.x2f.demo.core.security.PinnedPayout
 import com.x2f.demo.core.security.SettlementKind
 import com.x2f.demo.core.security.SignedRecovery
 import com.x2f.demo.core.security.VerifiedRuling
@@ -70,7 +73,7 @@ class EscrowSettlePolicyVectorsTest {
         val ruling = c["ruling"]?.takeIf { it !is JsonNull }?.jsonObject
         return PolicyContext(
             role = ChatRole.of(c.str("role"))!!,
-            own = PolicyOwn(own.optStr("payout"), own.optStr("refund"), own.optLong("lienRecoveryAtomic"), own.optLong("sellerLienRecoveryAtomic"), own.optLong("buyerFeeOwedAtomic"), own.optLong("sellerFeeOwedAtomic")),
+            own = PolicyOwn(own.optStr("payout")?.let { PinnedPayout(it) }, own.optStr("refund"), own.optLong("lienRecoveryAtomic"), own.optLong("sellerLienRecoveryAtomic"), own.optLong("buyerFeeOwedAtomic"), own.optLong("sellerFeeOwedAtomic")),
             balance = BigInteger(c.str("balance")),
             trade = PolicyTrade(trade.str("state"), trade.str("poster"), trade.str("amountAtomic").toLong(), trade.str("feeWallet"), trade.str("payrollWallet"), trade.optStr("paidAt"), trade.optStr("settling")),
             deal = PolicyDeal(deal.str("poster"), deal.str("amountAtomic").toLong()),
@@ -78,7 +81,11 @@ class EscrowSettlePolicyVectorsTest {
                 terms.str("payout"), terms.str("refund"), recovery(terms, "lienRecovery"), recovery(terms, "sellerLienRecovery"),
                 terms.optLong("buyerFeeOwedAtomic"), terms.optLong("sellerFeeOwedAtomic"),
             ),
-            ruling = ruling?.let { PolicyRuling(it.str("code"), it.str("escrowAddress"), it.str("modSigningPublic"), it["statement"], it["sig"]) },
+            ruling = ruling?.let {
+                // The party's own derived address, for this trade's escrow channel and this side's role (review N2).
+                val escrow = DerivedEscrowAddress(ChatProtocolV2.channelFor(it.str("code"), "escrow"), ChatRole.of(c.str("role"))!!, it.str("escrowAddress"))
+                PolicyRuling(it.str("code"), escrow, it.str("modSigningPublic"), it["statement"], it["sig"])
+            },
         )
     }
 
@@ -167,5 +174,29 @@ class EscrowSettlePolicyVectorsTest {
         assertTrue(sellerWin!!.to.none { it.address == lost.signedTerms.payout })
         val verified = VerifiedRuling("AB12-CD34-EF56-GH78", "5EscrowMultisigAddress", 1, "seller", true, sellerWin.to.map { PayoutOutput(it.address, it.amountAtomic.toLong()) })
         assertFalse(shouldPromptPayoutConfirmation("buyer", lost.signedTerms.payout, payoutPinned = false, ruling = verified))
+    }
+
+    @Test
+    fun aRulingIsHonouredOnlyForThisSidesOwnDerivedEscrowAddressOnThisTrade() {
+        // Review N2: the derived address must be this trade's escrow channel and this side's role.
+        val good = ctx("""{"role":"buyer","poster":"seller","state":"disputed","ruling":"valid"}""")
+        val ruled = EscrowSettlePolicy.rulingOutcomeFor(good)!!
+        val r = good.ruling!!
+        val otherRole = good.copy(ruling = r.copy(escrow = DerivedEscrowAddress(r.escrow.channel, ChatRole.SELLER, r.escrow.address)))
+        assertFalse(EscrowSettlePolicy.cosignPolicy(otherRole, ruled))
+        val signals = good.copy(ruling = r.copy(escrow = DerivedEscrowAddress(ChatProtocolV2.channelFor(r.code, "signals"), ChatRole.BUYER, r.escrow.address)))
+        assertFalse(EscrowSettlePolicy.cosignPolicy(signals, ruled))
+        val otherTrade = good.copy(ruling = r.copy(escrow = DerivedEscrowAddress(ChatProtocolV2.channelFor("WXYZ-2345-6789-ABCD", "escrow"), ChatRole.BUYER, r.escrow.address)))
+        assertFalse(EscrowSettlePolicy.cosignPolicy(otherTrade, ruled))
+        assertTrue(EscrowSettlePolicy.cosignPolicy(good, ruled))
+    }
+
+    @Test
+    fun theBuyersPayoutCountsOnlyAsThePinnedPayoutOfTheSignedAddress() {
+        val pinned = ctx("""{"role":"buyer","poster":"seller","state":"paid","paidAt":null}""")
+        val release = EscrowSettlePolicy.outcomeFor(SettlementKind.RELEASE, pinned)!!
+        assertFalse(EscrowSettlePolicy.cosignPolicy(pinned.copy(own = pinned.own.copy(payout = null)), release))
+        assertFalse(EscrowSettlePolicy.cosignPolicy(pinned.copy(own = pinned.own.copy(payout = PinnedPayout("4" + "Z".repeat(94)))), release))
+        assertFalse(pinned.own.toString().contains(pinned.signedTerms.payout))
     }
 }

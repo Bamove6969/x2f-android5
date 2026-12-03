@@ -1,6 +1,8 @@
 package com.x2f.demo.core.escrow
 
+import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.crypto.ChatRole
+import com.x2f.demo.core.security.PinnedPayout
 import com.x2f.demo.core.security.PayoutFacts
 import com.x2f.demo.core.security.PayoutOutput
 import com.x2f.demo.core.security.RulingStatementCheck
@@ -57,18 +59,19 @@ data class PolicyDeal(val poster: String, val amountAtomic: Long)
 data class PolicyTakeDeal(val poster: String, val takeAmountAtomic: Long, val currency: String, val centsPerXmr: BigInteger, val maxFiatCents: BigInteger)
 
 /**
- * policy.ts PolicyContext.own: this device's own address (the buyer's payout, set ONLY from a pinned
- * address; the seller's refund) and the figures this side accepted before committing (absent: none).
+ * policy.ts PolicyContext.own: this device's own address (the buyer's payout, ONLY as a [PinnedPayout]
+ * that [com.x2f.demo.core.security.PayoutPinStore.pinned] made, so no API string can stand in for it; the
+ * seller's refund) and the figures this side accepted before committing (absent: none).
  */
 data class PolicyOwn(
-    val payout: String? = null,
+    val payout: PinnedPayout? = null,
     val refund: String? = null,
     val lienRecoveryAtomic: Long? = null,
     val sellerLienRecoveryAtomic: Long? = null,
     val buyerFeeOwedAtomic: Long? = null,
     val sellerFeeOwedAtomic: Long? = null,
 ) {
-    override fun toString(): String = "PolicyOwn(payout=${payout?.let { "…" + it.takeLast(6) }}, refund=${refund?.let { "…" + it.takeLast(6) }})"
+    override fun toString(): String = "PolicyOwn(payout=${payout?.let { "…" + it.address.takeLast(6) }}, refund=${refund?.let { "…" + it.takeLast(6) }})"
 }
 
 /** policy.ts PolicyContext.signedTerms: what each side signed in its trade.terms (verified attestation only). */
@@ -86,11 +89,13 @@ data class PolicySignedTerms(
 /**
  * policy.ts PolicyContext.ruling: the statement and signature as the API served them (untrusted, verified
  * here), with what this device knows itself: the trade code, the escrow address its own party derived
- * ([DerivedEscrowAddress]) and the pinned moderation key (build config).
+ * ([DerivedEscrowAddress]: only [EscrowParty] makes one, so no API string can stand in for it; it must be
+ * this trade's escrow channel and this side's role, or no ruling is honoured) and the pinned moderation
+ * key (build config).
  */
-// TODO(Track 14, review N2): take the escrow address as this party's DerivedEscrowAddress and the buyer's payout
-// as a pinned-payout type (PayoutPinStore), so a caller cannot pass an API string where the device's own value belongs.
-data class PolicyRuling(val code: String, val escrowAddress: String, val modSigningPublic: String, val statement: JsonElement?, val sig: JsonElement?)
+data class PolicyRuling(val code: String, val escrow: DerivedEscrowAddress, val modSigningPublic: String, val statement: JsonElement?, val sig: JsonElement?) {
+    override fun toString(): String = "PolicyRuling(code=$code, escrow=$escrow)"
+}
 
 /** policy.ts PolicyContext. [balance] is this device's own [Funds.balance], only when balance == unlocked. */
 data class PolicyContext(
@@ -252,7 +257,7 @@ object EscrowSettlePolicy {
 
         if (c.role == ChatRole.BUYER) {
             // Plan 6 Task 17: a set paying the buyer's own payout only when this device pinned that address.
-            val payoutPinned = c.own.payout == c.signedTerms.payout
+            val payoutPinned = c.own.payout?.address == c.signedTerms.payout
             if (route(SettlementKind.RELEASE)) return payoutPinned
             if (route(SettlementKind.LAPSE_REFUND)) return state == "lapsed" && balance < sellerFunds
             if (route(SettlementKind.BUYER_CANCEL)) return state in BUYER_CANCEL_STATES && c.trade.paidAt == null
@@ -275,7 +280,10 @@ object EscrowSettlePolicy {
      */
     private fun ruled(c: PolicyContext, o: Outcome, winner: ChatRole): Boolean {
         val r = c.ruling ?: return false
+        // Review N2: the escrow address is this side's own party's, on this trade's escrow channel.
+        val channel = runCatching { ChatProtocolV2.channelFor(r.code, "escrow") }.getOrNull() ?: return false
+        if (r.escrow.channel != channel || r.escrow.role != c.role) return false
         val payouts = o.to.map { PayoutOutput(it.address, it.amountAtomic.longValueExact()) }
-        return verifyRulingStatement(r.statement, r.sig, r.modSigningPublic, r.code, r.escrowAddress, winner.wire, payouts) is RulingStatementCheck.Ok
+        return verifyRulingStatement(r.statement, r.sig, r.modSigningPublic, r.code, r.escrow.address, winner.wire, payouts) is RulingStatementCheck.Ok
     }
 }
