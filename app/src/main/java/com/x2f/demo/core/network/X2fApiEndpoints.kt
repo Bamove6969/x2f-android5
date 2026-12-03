@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.cookies.HttpCookies
 import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
@@ -38,8 +39,10 @@ import kotlinx.serialization.json.longOrNull
  * lists grow; the KDoc lists the values known today.
  *
  * Transport rules (contract "Hosts and transport", "Notes for native clients"):
- * - The session is the `__Host-` cookie only. It is supplied by [X2fSite.sessionCookieProvider], the
- *   same `Cookie` header mechanism [X2fApiClient] uses; nothing here stores or rotates cookies.
+ * - The session is the `__Host-` cookie only. Ktor's `HttpCookies` runs over the shared [X2fCookieJar]
+ *   (encrypted, persistent): every `Set-Cookie` (session, rotated session, device cookie, approval
+ *   cookie, deletions) is stored and every request sends the cookies that match its URL. The jar is
+ *   the only source of cookies; [X2fEventStream] and [X2fApiClient] read the same jar.
  * - Every request other than GET/HEAD carries `Origin: <web origin>` ([X2fSite.webOrigin]); the server
  *   answers 403 `origin-refused` otherwise.
  * - Request bodies are JSON only. A write with no fields sends `{}` (several routes refuse a missing body).
@@ -52,16 +55,15 @@ import kotlinx.serialization.json.longOrNull
 
 /**
  * One X2F site: the trader site (API under `/v1/`) or the staff site (API under `/staff/v1/`). Each
- * has its own origin and session cookie.
+ * has its own origin and session cookie. Cookies are not configured here: they live in the
+ * [X2fCookieJar] of [X2fApiEndpoints], keyed by host, so the trader and staff sessions never mix.
  *
  * @param baseUrlProvider the server URL setting (e.g. `https://x2f.example`); read on every request.
- * @param sessionCookieProvider the `Cookie` header value to send (e.g. `__Host-x2f_session=…`), or null.
  * @param webOriginOverride the web origin to send as `Origin` when it differs from the server URL's own
  *   origin (e.g. a dev API on another port than the web app); null derives it from [baseUrlProvider].
  */
 class X2fSite(
     val baseUrlProvider: () -> String,
-    val sessionCookieProvider: () -> String? = { null },
     val webOriginOverride: () -> String? = { null },
 ) {
     /** The server URL without trailing slashes. */
@@ -215,7 +217,10 @@ val X2fJson: Json = Json {
     encodeDefaults = false
 }
 
-/** Sends requests to one [X2fSite]: path building, cookie, Origin on writes, JSON bodies, error decoding. */
+/**
+ * Sends requests to one [X2fSite]: path building, Origin on writes, JSON bodies, error decoding.
+ * Cookies come from the client's `HttpCookies` plugin ([X2fCookieJar]), never from a header set here.
+ */
 class X2fTransport(private val client: HttpClient, private val site: X2fSite, val json: Json = X2fJson) {
 
     suspend fun exchange(
@@ -233,7 +238,6 @@ class X2fTransport(private val client: HttpClient, private val site: X2fSite, va
         val response = client.request(url) {
             this.method = method
             header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-            site.sessionCookieProvider()?.let { header(HttpHeaders.Cookie, it) }
             if (isWrite) {
                 header(HttpHeaders.Origin, site.webOrigin())
                 // DELETE carries no body unless one is given; POST/PUT/PATCH always send JSON.
@@ -1482,9 +1486,11 @@ class StaffApi internal constructor(private val t: X2fTransport) {
 /**
  * The typed X2F endpoint groups over one Ktor client.
  *
- * @param trader the trader site: its server URL setting and the `__Host-x2f_session` cookie.
- * @param staff the staff site (its own origin and `__Host-x2f_staff` cookie); defaults to [trader]'s
- *   URL with no cookie, so [staff] calls answer 401 until a staff site is configured.
+ * @param trader the trader site (its server URL setting; the `__Host-x2f_session` cookie is in [cookies]).
+ * @param staff the staff site (its own origin; the `__Host-x2f_staff` cookie is in [cookies]); defaults
+ *   to [trader]'s URL, where no staff session exists, so [staff] calls answer 401 until one is configured.
+ * @param cookies the cookie jar shared with [X2fEventStream]: production passes one over
+ *   `KeystoreCookiePersistence`; the default keeps cookies in memory only (tests).
  * @param engine a caller-owned Ktor engine (MockEngine in tests), which [close] leaves open for the
  *   caller to close; null (the default) builds an OkHttp engine owned and closed by this client.
  */
@@ -1492,9 +1498,13 @@ class X2fApiEndpoints(
     trader: X2fSite,
     staff: X2fSite = X2fSite(trader.baseUrlProvider),
     engine: HttpClientEngine? = null,
+    val cookies: X2fCookieJar = X2fCookieJar(),
 ) {
     private val client: HttpClient = run {
         val config: io.ktor.client.HttpClientConfig<*>.() -> Unit = {
+            install(HttpCookies) { storage = cookies }
+            // After HttpCookies: honours `Max-Age=0`, which Ktor 2.3's parser cannot tell from no Max-Age.
+            install(x2fSetCookieMaxAgePlugin(cookies))
             install(HttpTimeout) {
                 requestTimeoutMillis = 15_000
                 connectTimeoutMillis = 5_000

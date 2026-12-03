@@ -5,7 +5,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.x2f.demo.core.network.X2fApiClient
 import com.x2f.demo.core.network.X2fApiEndpoints
+import com.x2f.demo.core.network.X2fCookieJar
 import com.x2f.demo.core.network.X2fSite
+import com.x2f.demo.core.security.KeystoreCookiePersistence
 import com.x2f.demo.core.security.KeystoreVault
 import com.x2f.demo.model.DemoFixtures
 import com.x2f.demo.model.DemoOffer
@@ -47,20 +49,24 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
     )
     val uiState: StateFlow<X2fAppUiState> = _uiState.asStateFlow()
 
+    /**
+     * The one cookie jar (session, device, approval cookies), encrypted in [vault] per host. Shared by
+     * [endpoints] (which stores every `Set-Cookie`), [apiClient] and any [com.x2f.demo.core.network.X2fEventStream].
+     */
+    val cookies = X2fCookieJar(KeystoreCookiePersistence(vault))
+
     private val apiClient = X2fApiClient(
         baseUrlProvider = { _uiState.value.serverUrl },
-        sessionCookieProvider = { vault.getSecret(KeystoreVault.KEY_SESSION_COOKIE) },
+        sessionCookieProvider = cookies.cookieHeaderProvider { "${_uiState.value.serverUrl.trim().trimEnd('/')}/v1/offers" },
     )
 
     /**
-     * Typed `/v1/...` endpoint groups on the same server URL setting and session cookie. The `Origin`
+     * Typed `/v1/...` endpoint groups on the same server URL setting and [cookies]. The `Origin`
      * sent on writes is derived from [X2fAppUiState.serverUrl], so changing the server URL changes it too.
      */
     val endpoints = X2fApiEndpoints(
-        trader = X2fSite(
-            baseUrlProvider = { _uiState.value.serverUrl },
-            sessionCookieProvider = { vault.getSecret(KeystoreVault.KEY_SESSION_COOKIE) },
-        ),
+        trader = X2fSite(baseUrlProvider = { _uiState.value.serverUrl }),
+        cookies = cookies,
     )
 
     fun updateServerUrl(url: String) {

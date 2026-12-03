@@ -13,10 +13,17 @@ import kotlinx.serialization.json.JsonObject
  * Manager and sends the RegistrationResponseJSON / AuthenticationResponseJSON it returns, unchanged,
  * as `response` on the matching `finish`.
  *
- * Cookies: `start` sets the device cookie `__Host-x2f_dev`, and `finish` is refused (400
- * `challenge-expired`) unless the same cookie comes back; login and register `finish` set the session
- * cookie. [X2fTransport] sends only [X2fSite.sessionCookieProvider] and keeps no jar, so a caller must
- * supply a cookie provider that carries the device cookie across the pair (docs/android-auth.md §2).
+ * Cookies: `start` sets the device cookie `__Host-x2f_dev` (when missing) and records its hash on the
+ * challenge; login and register `finish` set the session cookie `__Host-x2f_session`. `finish` is NOT
+ * refused for a missing or different device cookie: `consumeChallenge` (auth/challenges.ts) looks the
+ * challenge up by id only. The device cookie matters in two other ways: a login `finish` from the device
+ * that started it skips the global start budget once (`takeStartBudgetUnlessOpen`; without the cookie it
+ * takes a token, so a busy server can refuse it), and it is what makes this a trusted device (auth/device.ts
+ * `isTrusted`): without it, a login to an account with an open session elsewhere waits for approval on
+ * that device (`approve-on-device`, auth/approval.ts), and the approval poll needs both this device cookie
+ * and the `__Host-x2f_approval` cookie. [X2fApiEndpoints] keeps all of these in its [X2fCookieJar].
+ *
+ * The signed `response` JSON is never printed: the request types redact it in `toString()`.
  */
 
 /** `kind` of a WebAuthn credential (`credentialKind` in webauthn.ts). */
@@ -46,11 +53,16 @@ data class WebAuthnLoginFinishRequest(
     val response: JsonObject,
     val deviceLabel: String,
     val pendingId: String? = null,
-)
+) {
+    override fun toString(): String =
+        "WebAuthnLoginFinishRequest(challengeId=$challengeId, response=<redacted>, deviceLabel=$deviceLabel, pendingId=$pendingId)"
+}
 
 /**
  * `LoginResult` (auth/login.ts): `status` is `ok` (session cookie set), `second-factor`
- * (`pendingId`, `needs`; staff and owner only) or `approve-on-device` (`approvalId`, `number`).
+ * (`pendingId`, `needs`; staff and owner only) or `approve-on-device` (auth/approval.ts `ApprovalWait`:
+ * `approvalId`, the number 10-99 to pick on the approving device, and `expiresAt`, ISO-8601; the
+ * approval cookie `__Host-x2f_approval` is set with it).
  */
 @Serializable
 data class WebAuthnLoginResultDto(
@@ -58,7 +70,8 @@ data class WebAuthnLoginResultDto(
     val pendingId: String? = null,
     val needs: List<String> = emptyList(),
     val approvalId: String? = null,
-    val number: JsonElement? = null,
+    val number: Int? = null,
+    val expiresAt: String? = null,
 )
 
 /** `POST /v1/register/webauthn/start { tradeTag, loginName, kind }`. */
@@ -82,7 +95,11 @@ data class WebAuthnRegisterFinishRequest(
     val acceptedTerms: String,
     val label: String? = null,
     val termsSignature: JsonElement? = null,
-)
+) {
+    override fun toString(): String =
+        "WebAuthnRegisterFinishRequest(challengeId=$challengeId, response=<redacted>, deviceLabel=$deviceLabel, " +
+            "acceptedTerms=$acceptedTerms, label=$label, termsSignature=${if (termsSignature == null) "null" else "<redacted>"})"
+}
 
 /** 201 `{ tradeTag }` (session cookie set). */
 @Serializable
@@ -96,7 +113,9 @@ data class WebAuthnConfirmStartRequest(val action: JsonObject)
 data class WebAuthnFinishRequest(
     val challengeId: String,
     val response: JsonObject,
-)
+) {
+    override fun toString(): String = "WebAuthnFinishRequest(challengeId=$challengeId, response=<redacted>)"
+}
 
 /** `{ confirmToken }`, or `{ tested: true }` for the `key-test` action (no token). */
 @Serializable
@@ -122,7 +141,9 @@ data class WebAuthnAddKeyFinishRequest(
     val challengeId: String,
     val response: JsonObject,
     val label: String? = null,
-)
+) {
+    override fun toString(): String = "WebAuthnAddKeyFinishRequest(challengeId=$challengeId, response=<redacted>, label=$label)"
+}
 
 @Serializable
 data class WebAuthnLabelRequest(val credentialId: String, val label: String)
