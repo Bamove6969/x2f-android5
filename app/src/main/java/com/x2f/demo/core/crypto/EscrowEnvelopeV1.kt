@@ -1,6 +1,8 @@
 package com.x2f.demo.core.crypto
 
 import com.x2f.demo.core.security.canonicalJson
+import com.x2f.demo.core.security.requireJsonTextDepth
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -235,6 +237,16 @@ object EscrowEnvelopeV1 {
                 "sig" to JsonPrimitive(sig),
             ),
         )
+    }
+
+    /**
+     * Parses an untrusted relay frame (JSON.parse in the web's transport). Nesting deeper than
+     * CANONICAL_JSON_MAX_DEPTH is refused before kotlinx sees it (its array parsing recurses, and a
+     * StackOverflowError would escape `catch (Exception)`): SerializationException, like any bad JSON.
+     */
+    fun parseFrame(text: String): JsonElement {
+        requireJsonTextDepth(text)
+        return Json.parseToJsonElement(text)
     }
 
     /** The relay frame: `JSON.stringify(envelope)` (compact, keys in insertion order). */

@@ -21,7 +21,6 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -143,7 +142,7 @@ class RelayTransport internal constructor(
             for (frame in ws.incoming) {
                 if (frame !is Frame.Text) continue
                 val msg = try {
-                    Json.parseToJsonElement(frame.readText())
+                    EscrowEnvelopeV1.parseFrame(frame.readText()) // depth-checked before kotlinx parses it
                 } catch (_: Exception) {
                     continue
                 }

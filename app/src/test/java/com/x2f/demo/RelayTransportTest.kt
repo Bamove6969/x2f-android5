@@ -265,6 +265,29 @@ class RelayTransportTest {
     }
 
     @Test
+    fun hostileDeepFramesAreDroppedWithoutOverflowingTheStack() = timed {
+        val deepArray = "[".repeat(100_000) + "]".repeat(100_000)
+        val deepObject = "{\"a\":".repeat(100_000) + "1" + "}".repeat(100_000)
+        for (text in listOf(deepArray, deepObject)) {
+            assertTrue(runCatching { EscrowEnvelopeV1.parseFrame(text) }.exceptionOrNull() is kotlinx.serialization.SerializationException)
+        }
+        val relay = Relay()
+        val t = transport(relay)
+        val ws = relay.sockets.receive()
+        ws.join(ChatRole.BUYER)
+        ws.say(deepArray) // 200 KB: under the relay's 256 KiB frame cap, so it reaches the parser
+        ws.say("{\"a\":".repeat(40_000) + "1" + "}".repeat(40_000))
+        val peer = envelope(ChatRole.SELLER, 1)
+        ws.say(EscrowEnvelopeV1.frameText(peer))
+        assertEquals(peer, t.next()) // the deep frames were dropped; the socket and the transport live on
+        val mine = envelope(ChatRole.BUYER, 1)
+        t.send(mine)
+        assertEquals(EscrowEnvelopeV1.frameText(mine), ws.hear())
+        assertEquals(1, relay.urls.size)
+        t.close()
+    }
+
+    @Test
     fun onlyWssRelaysAreAcceptedAndWsOnlyOnLoopback() {
         for (ok in listOf("wss://relay.example.test", "wss://relay.example.test/", "WSS://Relay.Example.Test:8443/r", "ws://localhost:8787", "ws://127.0.0.1:1", "ws://[::1]:9/")) {
             RelayTransport.checkedRelayUrl(ok)

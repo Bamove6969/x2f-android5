@@ -10,6 +10,7 @@ import com.x2f.demo.core.crypto.ChatSodium
 import com.x2f.demo.core.crypto.EscrowEnvelopeV1
 import com.x2f.demo.core.crypto.PayloadCodec
 import com.x2f.demo.core.crypto.PayloadValue
+import com.x2f.demo.core.security.requireJsonTextDepth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -182,6 +183,7 @@ data class SignalsState(
 
         /** The inverse of [toWire]; [IllegalArgumentException] for anything [toWire] cannot write. */
         fun fromWire(text: String): SignalsState {
+            requireJsonTextDepth(text) // stored text: never parsed past CANONICAL_JSON_MAX_DEPTH
             val v = PayloadCodec.decode(Json.parseToJsonElement(text)) as? PayloadValue.Obj ?: throw IllegalArgumentException("signals state: shape")
             require(v.fields.keys == setOf("guard", "seq", "theirAddress", "theirDeal", "termsAcked")) { "signals state: keys" }
             val g = v["guard"] as? PayloadValue.Obj ?: throw IllegalArgumentException("signals state: guard")
@@ -209,6 +211,7 @@ data class SignalsState(
 
         private fun wholeOf(n: PayloadValue?): Long {
             val lit = (n as? PayloadValue.Num)?.literal ?: throw IllegalArgumentException("signals state: number")
+            requireJsonTextDepth(lit)
             return ChatProtocolV2.seqOf(Json.parseToJsonElement(lit)) ?: throw IllegalArgumentException("signals state: seq")
         }
     }

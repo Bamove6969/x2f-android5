@@ -375,6 +375,12 @@ class EscrowSignalsTest {
             vault.prefs[key] = corrupt
             badRecord { store.load(channel) }
         }
+        // A hostile or corrupt entry nested 100k deep: bad-record, never a StackOverflowError.
+        for (deep in listOf("[".repeat(100_000) + "]".repeat(100_000), "{\"guard\":".repeat(100_000) + "1" + "}".repeat(100_000))) {
+            vault.write(key, deep)
+            badRecord { store.load(channel) }
+            assertTrue(runCatching { SignalsState.fromWire(deep) }.exceptionOrNull() is IllegalArgumentException)
+        }
         // Only a truly absent entry starts fresh.
         vault.prefs.remove(key)
         assertEquals(SignalsState.new(channel), store.load(channel))

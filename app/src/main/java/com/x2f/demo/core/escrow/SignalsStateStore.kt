@@ -2,6 +2,7 @@ package com.x2f.demo.core.escrow
 
 import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.security.KeystoreVault
+import com.x2f.demo.core.security.requireJsonTextDepth
 
 /**
  * Where the signals state ([SignalsState]: replay guard, seq, the counterparty's adopted address and deal,
@@ -30,6 +31,7 @@ class SignalsStateStore(private val vault: SignalsVault) {
             return SignalsState.new(channel)
         }
         val state = try {
+            requireJsonTextDepth(text) // before any parse (fromWire checks again): a deep entry is bad-record, never a StackOverflowError
             SignalsState.fromWire(text)
         } catch (e: IllegalArgumentException) {
             throw LocalEscrowException(LocalEscrowException.BAD_RECORD)
