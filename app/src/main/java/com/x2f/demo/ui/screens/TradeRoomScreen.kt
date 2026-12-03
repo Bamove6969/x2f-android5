@@ -541,7 +541,8 @@ private fun KeyRow(
 @Composable
 fun TradeRoomScreen(
     viewModel: LiveTradeViewModel,
-    onOpenDispute: () -> Unit = {},
+    /** Null hides "Open dispute" (the live room: disputes are not available on Android yet). */
+    onOpenDispute: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -568,7 +569,8 @@ fun TradeRoomLiveContent(
     onRefresh: () -> Unit,
     /** Gets the [TradeRoomUi.payoutPromptToken] of the prompt the user tapped. */
     onConfirmPayout: (promptToken: String) -> Unit,
-    onOpenDispute: () -> Unit,
+    /** Null: no "Open dispute" button. */
+    onOpenDispute: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val x2f = LocalX2fColors.current
@@ -780,7 +782,7 @@ fun TradeRoomLiveContent(
             OutlinedButton(onClick = onRefresh, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
                 Text("Refresh", color = x2f.ink, fontSize = 13.sp)
             }
-            if (!ui.closed && ui.state != null && ui.state != "disputed") {
+            if (onOpenDispute != null && !ui.closed && ui.state != null && ui.state != "disputed") {
                 OutlinedButton(
                     onClick = onOpenDispute,
                     modifier = Modifier.weight(1f),

@@ -15,9 +15,9 @@ val nativeMoneroAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 // Live trade room pins (core/state/LiveTradeRoomFactory.kt): the moderation Ed25519 key and X2F's fee and
 // payroll wallets come from the build, never from the API (web: VITE_MOD_SIGNING_PUBLIC, VITE_FEE_WALLET,
 // VITE_PAYROLL_WALLET). Empty by default: the live room then refuses every ruling and payout (fail closed).
-fun x2fBuildString(name: String): String {
+fun x2fBuildString(name: String, pattern: Regex = Regex("^[0-9A-Za-z]*$")): String {
     val v = providers.gradleProperty(name).orNull?.trim().orEmpty()
-    require(v.all { it.isLetterOrDigit() }) { "$name must be letters and digits only" }
+    require(v.isEmpty() || pattern.matches(v)) { "$name must match ${pattern.pattern} (or be empty)" }
     return "\"$v\""
 }
 
@@ -32,7 +32,7 @@ android {
         versionCode = 4
         versionName = "0.5.0-alpha"
 
-        buildConfigField("String", "X2F_MOD_SIGNING_PUBLIC", x2fBuildString("x2f.modSigningPublic"))
+        buildConfigField("String", "X2F_MOD_SIGNING_PUBLIC", x2fBuildString("x2f.modSigningPublic", Regex("^[0-9a-f]{64}$")))
         buildConfigField("String", "X2F_FEE_WALLET", x2fBuildString("x2f.feeWallet"))
         buildConfigField("String", "X2F_PAYROLL_WALLET", x2fBuildString("x2f.payrollWallet"))
 

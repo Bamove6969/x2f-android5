@@ -154,11 +154,16 @@ import com.x2f.demo.ui.screens.WarnPaidScreen
 import com.x2f.demo.ui.screens.WarnReleaseScreen
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.runtime.LaunchedEffect
+import com.x2f.demo.core.state.TradeRoomPane
+import com.x2f.demo.core.state.hasTraderSession
+import com.x2f.demo.core.state.liveSecureRoute
+import com.x2f.demo.core.state.tradeRoomPaneOf
+import com.x2f.demo.ui.screens.LiveTradeRoomPlaceholder
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import com.x2f.demo.core.network.X2fApiException
-import com.x2f.demo.core.state.LiveTradeViewModel
-import com.x2f.demo.core.state.isLiveTradeCode
 import com.x2f.demo.ui.screens.LiveTradesListState
 import com.x2f.demo.ui.screens.LiveTradesScreen
 import kotlinx.coroutines.CancellationException
@@ -211,7 +216,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     val foldLayout = foldLayoutOf(foldSignals)
 
     SecureScreenEffect(
-        route = secureRouteFor(currentRoute, foldLayout),
+        route = liveSecureRoute(secureRouteFor(currentRoute, foldLayout), appState.liveMode),
         enforceFlagSecure = appState.enforceFlagSecure,
     )
 
@@ -220,12 +225,23 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     var selectedModCase by remember { mutableStateOf(DemoFixtures.modCases.first()) }
     val myOffers = remember { mutableStateListOf(*DemoFixtures.myOffers.toTypedArray()) }
     val trades = remember { mutableStateListOf(*DemoFixtures.tradeHistory.toTypedArray()) }
-    // Live API mode: the selected real trade (null: none) and the caller's trades from the API.
+    // Live API mode: the selected real trade (null: none) and the caller's trades from the API. The list
+    // reloads on a tap, on a server URL change (after typing settles) and when the session comes or goes.
     var liveTradeCode by remember { mutableStateOf<String?>(null) }
     var liveTradesReload by remember { mutableIntStateOf(0) }
-    val liveTradesList by produceState<LiveTradesListState>(LiveTradesListState.Loading, appState.liveMode, liveTradesReload) {
+    val cookieRevision by appViewModel.cookies.revision.collectAsState()
+    val signedIn = remember(cookieRevision, appState.serverUrl) { hasTraderSession(appViewModel.cookies, appState.serverUrl) }
+    LaunchedEffect(appState.liveMode, appState.serverUrl, signedIn) {
+        // Another server, another session or demo mode: the open room belongs to none of them.
+        liveTradeCode = null
+        appViewModel.liveTrade.releaseRoom()
+    }
+    val liveTradesList by produceState<LiveTradesListState>(
+        LiveTradesListState.Loading, appState.liveMode, liveTradesReload, appState.serverUrl, signedIn,
+    ) {
         value = LiveTradesListState.Loading
         if (!appState.liveMode) return@produceState
+        delay(LIVE_LIST_SETTLE_MS)
         value = try {
             LiveTradesListState.Loaded(appViewModel.liveTrade.listTrades())
         } catch (e: CancellationException) {
@@ -537,34 +553,33 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             // Keyed to the trade: picking another trade in the list pane must drop the
                             // open room's chat draft and hold-to-release progress, or a hold started on
                             // one trade could finish and release the other.
-                            val liveCode = liveTradeCode?.takeIf { appState.liveMode && isLiveTradeCode(it) }
-                            if (liveCode != null) {
-                                // A real trade in live API mode: the live room, one ViewModel per trade code.
-                                key(liveCode) {
+                            when (val pane = tradeRoomPaneOf(appState.liveMode, liveTradeCode, appViewModel.liveTrade.config)) {
+                                // A real trade in live API mode: the one running live room (LiveTradeGraph.roomFor).
+                                is TradeRoomPane.Live -> key(pane.tradeCode) {
                                     TradeRoomScreen(
-                                        viewModel = viewModel<LiveTradeViewModel>(
-                                            key = "live-trade-$liveCode",
-                                            factory = appViewModel.liveTrade.factory(liveCode),
-                                        ),
-                                        onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
+                                        viewModel = remember(pane.tradeCode) { appViewModel.liveTrade.roomFor(pane.tradeCode) },
+                                        // Disputes are not available on Android yet: no button, never the demo room.
+                                        onOpenDispute = null,
                                     )
                                 }
-                            } else key(tradeRoomKey(activeTrade)) {
-                                TradeRoomScreen(
-                                    trade = activeTrade,
-                                    onReleaseConfirmed = {
-                                        activeTrade = activeTrade.copy(
-                                            stage = EscrowStage.RELEASED,
-                                            sellerSigned = true,
-                                            buyerSigned = true,
-                                        )
-                                    },
-                                    onResetDemo = { activeTrade = DemoFixtures.initialTrade },
-                                    onMarkPaid = { navigate(DemoRoute.WARN_PAID) },
-                                    onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
-                                    onOpenRefund = { navigate(DemoRoute.REFUNDED) },
-                                    onLeaveReview = { navigate(DemoRoute.REVIEW) },
-                                )
+                                TradeRoomPane.PickATrade, TradeRoomPane.UnconfiguredBuild -> LiveTradeRoomPlaceholder(pane)
+                                TradeRoomPane.Demo -> key(tradeRoomKey(activeTrade)) {
+                                    TradeRoomScreen(
+                                        trade = activeTrade,
+                                        onReleaseConfirmed = {
+                                            activeTrade = activeTrade.copy(
+                                                stage = EscrowStage.RELEASED,
+                                                sellerSigned = true,
+                                                buyerSigned = true,
+                                            )
+                                        },
+                                        onResetDemo = { activeTrade = DemoFixtures.initialTrade },
+                                        onMarkPaid = { navigate(DemoRoute.WARN_PAID) },
+                                        onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
+                                        onOpenRefund = { navigate(DemoRoute.REFUNDED) },
+                                        onLeaveReview = { navigate(DemoRoute.REVIEW) },
+                                    )
+                                }
                             }
                         },
                     )
@@ -943,3 +958,6 @@ private fun FilterChipPill(
         )
     }
 }
+
+/** How long a server URL edit must settle before the live trades list reloads. */
+private const val LIVE_LIST_SETTLE_MS = 400L

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
@@ -20,6 +21,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.x2f.demo.core.network.TradeListItemDto
+import com.x2f.demo.core.state.TradeRoomPane
+import com.x2f.demo.core.state.liveTradeRows
 import com.x2f.demo.ui.components.X2fCard
 import com.x2f.demo.ui.theme.LocalX2fColors
 
@@ -60,8 +63,10 @@ fun LiveTradesScreen(
                 }
             }
             is LiveTradesListState.Loaded -> {
-                if (state.trades.isEmpty()) item { Text("No trades yet.", color = x2f.inkMuted) }
-                items(state.trades, key = { it.code }) { t ->
+                // Real trade codes only, each once: a row the room could not open is never offered.
+                val rows = liveTradeRows(state.trades)
+                if (rows.isEmpty()) item { Text("No trades yet.", color = x2f.inkMuted) }
+                items(rows, key = { it.code }) { t ->
                     X2fCard(onClick = { onOpenTrade(t.code) }) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -84,5 +89,22 @@ fun LiveTradesScreen(
                 item { TextButton(onClick = onRetry) { Text("Refresh", color = x2f.escrow) } }
             }
         }
+    }
+}
+
+/** The trade-room pane in live mode when no live room is open ([TradeRoomPane.PickATrade] / [TradeRoomPane.UnconfiguredBuild]). */
+@Composable
+fun LiveTradeRoomPlaceholder(pane: TradeRoomPane, modifier: Modifier = Modifier) {
+    val x2f = LocalX2fColors.current
+    val (title, body) = when (pane) {
+        TradeRoomPane.UnconfiguredBuild -> "Unconfigured build" to
+            "This build has no pinned moderation key or X2F wallets, so live trade rooms are not opened. " +
+            "Rebuild with -Px2f.modSigningPublic, -Px2f.feeWallet and -Px2f.payrollWallet."
+        else -> "No trade open" to "Pick one of your trades to open its room."
+    }
+    Column(modifier = modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+        Text(title, color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Spacer(Modifier.height(8.dp))
+        Text(body, color = x2f.inkMuted, fontSize = 14.sp)
     }
 }

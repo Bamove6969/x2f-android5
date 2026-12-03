@@ -85,6 +85,8 @@ class LocalEscrowException(val code: String) : Exception(code) {
         const val WINNER_FLIP = "ruling-winner-flip"
         /** "I've paid" with a total other than the one this device fixed. */
         const val AMOUNT_DIFFERS = "amount-differs"
+        /** "I've paid" recorded on a seller's record. */
+        const val NOT_BUYER = "not-buyer"
     }
 }
 
@@ -111,10 +113,12 @@ class LocalEscrowStore(
     }
 
     /**
-     * Web `escrow.markPaid` (`paidSeen = true`): only with the total this device fixed, when it fixed one.
-     * Idempotent. Throws NO_RECORD, AMOUNT_DIFFERS or UNAVAILABLE.
+     * Web `escrow.markPaid` (`paidSeen = true`): the buyer's own "I've paid" only (a seller learns of paid
+     * from the buyer's signed trade.paid, never from its own tap), and only with the total this device
+     * fixed, when it fixed one. Idempotent. Throws NO_RECORD, NOT_BUYER, AMOUNT_DIFFERS or UNAVAILABLE.
      */
     suspend fun recordPaid(tradeCode: String, fiatCents: String) = update(tradeCode) { r ->
+        if (r.role != ROLE_BUYER) throw LocalEscrowException(LocalEscrowException.NOT_BUYER)
         if (r.deviceFiatCents != null && r.deviceFiatCents != fiatCents) throw LocalEscrowException(LocalEscrowException.AMOUNT_DIFFERS)
         if (r.paidSeen) null else r.copy(paidSeen = true)
     }

@@ -25,6 +25,19 @@ import com.x2f.demo.core.state.LiveTradeViewModel
 import com.x2f.demo.core.state.ReleaseGate
 import com.x2f.demo.core.state.UnavailableLiveChatCodec
 import com.x2f.demo.core.state.isLiveTradeCode
+import com.x2f.demo.core.state.RulingCheck
+import com.x2f.demo.core.state.TradeRoomPane
+import com.x2f.demo.core.state.hasTraderSession
+import com.x2f.demo.core.state.liveSecureRoute
+import com.x2f.demo.core.state.liveTradeRows
+import com.x2f.demo.core.state.tradeRoomPaneOf
+import com.x2f.demo.core.network.X2fCookieJar
+import com.x2f.demo.core.security.SENSITIVE_ROUTES
+import com.x2f.demo.model.DemoRoute
+import io.ktor.http.Cookie
+import io.ktor.http.Url
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.Headers
@@ -33,7 +46,11 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -71,7 +88,10 @@ class LiveTradeWiringTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
     @After
-    fun tearDown() = scope.cancel()
+    fun tearDown() {
+        scope.cancel()
+        Dispatchers.resetMain()
+    }
 
     private fun record(role: String = "buyer", cents: String? = "12345", winner: String? = null) =
         LocalEscrowRecord(code = CODE, role = role, escrowAddress = ESCROW, ownAddress = OWN, deviceFiatCents = cents, rulingWinner = winner)
@@ -213,6 +233,9 @@ class LiveTradeWiringTest {
         override val resync = MutableStateFlow<X2fStreamSignal.Resync?>(null)
     }
 
+    @Volatile private var tradeJson = tradeView()
+    @Volatile private var rulingJson: String? = null
+
     private val requests = Collections.synchronizedList(mutableListOf<Pair<HttpMethod, String>>())
 
     private fun api(): X2fApiEndpoints {
@@ -221,7 +244,9 @@ class LiveTradeWiringTest {
             requests += req.method to (path + (req.url.parameters["cursor"]?.let { "?cursor=$it" } ?: ""))
             val json = Headers.build { append(HttpHeaders.ContentType, "application/json") }
             when {
-                path == "/v1/trades/$CODE" -> respond(tradeView(), HttpStatusCode.OK, json)
+                path == "/v1/trades/$CODE" -> respond(tradeJson, HttpStatusCode.OK, json)
+                path == "/v1/trades/$CODE/ruling-statement" ->
+                    rulingJson?.let { respond(it, HttpStatusCode.OK, json) } ?: respond("", HttpStatusCode.NoContent)
                 path == "/v1/trades/$CODE/chat" -> respond("""{"chat":"chat1","role":"buyer"}""", HttpStatusCode.OK, json)
                 path == "/v1/chats/chat1/envelopes" && req.method == HttpMethod.Get ->
                     respond("""{"envelopes":[{"id":"e1","senderRole":"seller","envelope":{"v":2},"at":"2026-12-01T00:00:00.000Z"}],"more":false}""", HttpStatusCode.OK, json)
@@ -236,16 +261,18 @@ class LiveTradeWiringTest {
     private val pins = PayoutPinStore(PayoutPinStoreTest.FakePinVault(), Dispatchers.Unconfined) { 1L }
     private var streamStarts = 0
 
+    private val fakeEvents = FakeEvents()
+
     private fun graph(config: LiveTradeConfig = CONFIG) = LiveTradeGraph(
         api = api(),
-        events = FakeEvents(),
+        events = fakeEvents,
         escrow = source,
         chatCodec = UnavailableLiveChatCodec,
         config = config,
         payoutPins = pins,
         walletFactory = { selectEscrowWalletEngine(WalletEngineMode.NATIVE_MONERO_JNI) },
         startStream = { streamStarts++ },
-        roomScope = scope,
+        newRoomScope = { CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Unconfined) },
     )
 
     private fun await(vm: LiveTradeViewModel, what: String, ok: () -> Boolean) = runBlocking {
@@ -258,6 +285,8 @@ class LiveTradeWiringTest {
 
     @Test
     fun factory_buildsARoomOnTheRealDeps_andStartsTheStream() {
+        // The factory's room runs on its own viewModelScope (Dispatchers.Main).
+        Dispatchers.setMain(Dispatchers.Unconfined)
         val g = graph()
         val vm = g.factory(CODE).create(LiveTradeViewModel::class.java)
         assertEquals(1, streamStarts)
@@ -274,7 +303,7 @@ class LiveTradeWiringTest {
 
     @Test
     fun room_sendChat_isRefused_andPostsNothing() {
-        val vm = graph().newRoom(CODE)
+        val vm = graph().roomFor(CODE)
         await(vm, "chat id") { vm.state.value.chatId != null }
         assertEquals(LiveActionResult.Refused("chat-unavailable"), runBlocking { vm.sendChat("hello") })
         assertTrue(requests.none { it.first == HttpMethod.Post && it.second.endsWith("/envelopes") })
@@ -284,7 +313,7 @@ class LiveTradeWiringTest {
     fun room_withALocalRecord_promptsForPayoutFromTheSharedPinStore() {
         run { store.put(record()) }
         val g = graph()
-        val vm = g.newRoom(CODE)
+        val vm = g.roomFor(CODE)
         await(vm, "payout prompt") { vm.state.value.promptPayoutConfirmation }
         assertEquals(PayoutPinStore.glance(OWN), vm.state.value.payoutToConfirmGlance)
         assertEquals(LiveActionResult.Done, runBlocking { vm.confirmPayout(vm.state.value.payoutPromptToken!!) })
@@ -300,7 +329,7 @@ class LiveTradeWiringTest {
     fun factory_refusesDemoCodesAndOtherViewModels() {
         val g = graph()
         try {
-            g.newRoom("X2F-1001-NW")
+            g.roomFor("X2F-1001-NW")
             fail("demo code")
         } catch (_: IllegalArgumentException) {
         }
@@ -333,6 +362,135 @@ class LiveTradeWiringTest {
         assertFalse(CONFIG.toString().contains(MOD))
     }
 
+    // ----- review follow-ups ----------------------------------------------------------------------
+
+    @Test
+    fun recordPaid_isTheBuyersOnly() = run {
+        store.put(record(role = "seller"))
+        assertRefused(LocalEscrowException.NOT_BUYER) { store.recordPaid(CODE, "12345") }
+        assertFalse(store.read(CODE)!!.paidSeen)
+    }
+
+    @Test
+    fun tradeRoomPane_neverFallsBackToTheDemoRoomInLiveMode() {
+        assertEquals(TradeRoomPane.Demo, tradeRoomPaneOf(false, null, CONFIG))
+        assertEquals(TradeRoomPane.Demo, tradeRoomPaneOf(false, CODE, CONFIG))
+        // Live mode, nothing picked yet (a two-pane layout before any tap) or a code that is not real.
+        assertEquals(TradeRoomPane.PickATrade, tradeRoomPaneOf(true, null, CONFIG))
+        assertEquals(TradeRoomPane.PickATrade, tradeRoomPaneOf(true, "X2F-1001-NW", CONFIG))
+        assertEquals(TradeRoomPane.UnconfiguredBuild, tradeRoomPaneOf(true, CODE, CONFIG.copy(modSigningPublicHex = "")))
+        assertEquals(TradeRoomPane.Live(CODE), tradeRoomPaneOf(true, CODE, CONFIG))
+    }
+
+    @Test
+    fun liveRows_dropFakeCodesAndDuplicates() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val rows = listOf(CODE, "X2F-1001-NW", OTHER, "abcd-efgh-jkmn-pqrs", CODE)
+            .map { json.decodeFromString(com.x2f.demo.core.network.TradeListItemDto.serializer(), row(it)) }
+        assertEquals(listOf(CODE, OTHER), liveTradeRows(rows).map { it.code })
+    }
+
+    @Test
+    fun liveMode_securesTheTradesList() {
+        assertEquals(DemoRoute.TRADE_ROOM, liveSecureRoute(DemoRoute.MY_TRADES, liveMode = true))
+        assertEquals(DemoRoute.MY_TRADES, liveSecureRoute(DemoRoute.MY_TRADES, liveMode = false))
+        assertEquals(DemoRoute.BROWSE, liveSecureRoute(DemoRoute.BROWSE, liveMode = true))
+        assertTrue(liveSecureRoute(DemoRoute.MY_TRADES, true) in SENSITIVE_ROUTES)
+    }
+
+    private fun disputedRoom(config: LiveTradeConfig): LiveTradeViewModel {
+        val v = vectors.getValue("rulingStatement").jsonObject
+        run { store.put(record().copy(escrowAddress = v.getValue("statement").jsonObject.getValue("escrowAddress").jsonPrimitive.content)) }
+        tradeJson = tradeView(state = "disputed")
+        rulingJson = """{"statement":${v.getValue("statement")},"sig":${v.getValue("signature")}}"""
+        return graph(config).roomFor(CODE)
+    }
+
+    @Test
+    fun unconfiguredBuild_refusesAGenuineRuling_throughTheRoom() {
+        val vm = disputedRoom(CONFIG.copy(modSigningPublicHex = ""))
+        await(vm, "ruling refused") { vm.state.value.ruling != RulingCheck.None }
+        assertEquals(RulingCheck.Refused("bad-signature"), vm.state.value.ruling)
+        assertNull(run { store.read(CODE) }!!.rulingWinner)
+    }
+
+    @Test
+    fun configuredBuild_verifiesTheSameRuling_andRecordsTheWinner() {
+        val vm = disputedRoom(CONFIG)
+        await(vm, "ruling verified") { vm.state.value.ruling is RulingCheck.Verified }
+        assertEquals("buyer", run { store.read(CODE) }!!.rulingWinner)
+    }
+
+    @Test
+    fun roomFor_keepsOneRoom_andStopsThePreviousOneOnSwitch() {
+        val g = graph()
+        val a = g.roomFor(CODE)
+        assertSame(a, g.roomFor("abcd-efgh-jkmn-pqrs"))
+        await(a, "loaded") { a.state.value.trade != null }
+        val b = g.roomFor(OTHER)
+        assertTrue(a !== b)
+        val before = synchronized(requests) { requests.count { it.second == "/v1/trades/$CODE" } }
+        // A resync reloads only a running room: the first one stopped collecting.
+        fakeEvents.resync.value = X2fStreamSignal.Resync(reconnect = true, connection = 99)
+        runBlocking { delay(100) }
+        assertEquals(before, synchronized(requests) { requests.count { it.second == "/v1/trades/$CODE" } })
+        g.close()
+        try {
+            g.roomFor(CODE)
+            fail("closed graph")
+        } catch (_: IllegalStateException) {
+        }
+    }
+
+    @Test
+    fun create_wiresOneStreamAndOnePinStore_andCloseStopsThem() {
+        val connects = Collections.synchronizedList(mutableListOf<String?>())
+        val pinVault = PayoutPinStoreTest.FakePinVault()
+        val g = LiveTradeGraph.create(
+            pinVault = pinVault,
+            escrowVault = vault,
+            api = api(),
+            cookies = X2fCookieJar(),
+            baseUrlProvider = { "https://x2f.example" },
+            scope = scope,
+            config = CONFIG,
+            connector = { last, _ ->
+                connects += last
+                awaitCancellation()
+            },
+        )
+        assertEquals(X2fStreamState.Idle, g.events.state.value)
+        assertTrue(connects.isEmpty())
+        val vm = g.roomFor(CODE)
+        await(vm, "stream connecting") { connects.isNotEmpty() }
+        assertSame(g.payoutPins, g.payoutPins)
+        assertEquals(WalletEngineMode.NATIVE_MONERO_JNI, g.wallet.mode)
+        g.roomFor(OTHER)
+        assertEquals("one stream for every room", 1, connects.size)
+        g.close()
+        assertEquals(X2fStreamState.Idle, g.events.state.value)
+        g.close()
+    }
+
+    @Test
+    fun traderSession_followsTheSessionCookie_andBumpsTheRevision() = run {
+        val jar = X2fCookieJar()
+        assertFalse(hasTraderSession(jar, "https://x2f.example"))
+        val r0 = jar.revision.value
+        jar.addCookie(Url("https://x2f.example/v1/login"), Cookie("__Host-x2f_session", "s", path = "/", secure = true))
+        assertTrue(jar.revision.value > r0)
+        assertTrue(hasTraderSession(jar, "https://x2f.example/"))
+        assertFalse(hasTraderSession(jar, "https://other.example"))
+        assertFalse(hasTraderSession(jar, "not a url"))
+        jar.remove(Url("https://x2f.example/"), "__Host-x2f_session")
+        assertFalse(hasTraderSession(jar, "https://x2f.example"))
+    }
+
+    private val vectors by lazy {
+        val text = javaClass.classLoader!!.getResourceAsStream("android-crypto-vectors.json")!!.bufferedReader().use { it.readText() }
+        kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject
+    }
+
     private companion object {
         const val CODE = "ABCD-EFGH-JKMN-PQRS"
         const val OTHER = "WXYZ-2345-6789-ABCD"
@@ -344,7 +502,7 @@ class LiveTradeWiringTest {
         fun row(code: String) =
             """{"code":"$code","role":"buyer","state":"secured","amountAtomic":"1000","fiatCents":"12345","currency":"CAD","counterparty":{"displayName":"Sam"},"takenAt":"2026-12-01T00:00:00.000Z"}"""
 
-        fun tradeView() = """{"code":"$CODE","role":"buyer","poster":"seller","state":"secured",
+        fun tradeView(state: String = "secured") = """{"code":"$CODE","role":"buyer","poster":"seller","state":"$state",
             "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"interac","amountAtomic":"1000",
             "fiatCents":"12345","lockedRate":{"currency":"CAD","centsPerXmr":"20000"},"maxFiatCents":"12345",
             "receivedAtomic":"1000","takenAt":"2026-12-01T00:00:00.000Z","serverNow":"2026-12-01T00:00:00.000Z"}"""
