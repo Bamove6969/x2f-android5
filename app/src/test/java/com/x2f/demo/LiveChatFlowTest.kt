@@ -1237,7 +1237,16 @@ class LiveChatFlowTest {
     private fun notice(openedBy: String, signer: ChatIdentity = mod) =
         ChatPrivateLanes.makeDisputeNotice(channel, 1, iso(now - 30_000), openedBy, signer)
 
+    /**
+     * A fresh room over this view, returned once its first read is done. The request log is cleared
+     * first: the counts below are this room's alone. A stale envelope GET from an earlier room would
+     * satisfy the wait before this room's refresh ran. Within one read, the refresh (view GET, then
+     * fallbackGrant and its awaited POST) always comes before the envelope GET. So once that GET is
+     * logged, every grant this room will post is logged too.
+     */
     private fun grantRoom(grants: List<JsonObject>, notice: JsonElement? = null): LiveTradeViewModel {
+        graphs.forEach { it.close() }
+        requests.clear()
         keyRecord = keyRecordVector("fixed-buyer-reads")
         disputeOpen = true
         viewGrants = grants
@@ -1299,6 +1308,7 @@ class LiveChatFlowTest {
         assertTrue(postedGrants().isEmpty())
         graphs.forEach { it.close() }
         // No dispute open (the API's own view): nothing, even with an old grant and a notice.
+        requests.clear()
         keyRecord = keyRecordVector("fixed-buyer-reads")
         disputeOpen = false
         viewGrants = listOf(JsonObject(mapOf("grant" to old, "accepted" to JsonNull)))
