@@ -154,6 +154,10 @@ import com.x2f.demo.ui.screens.WarnReleaseScreen
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.x2f.demo.core.security.SecureScreenEffect
+import com.x2f.demo.ui.components.AdaptiveTwoPane
+import com.x2f.demo.ui.components.foldLayoutOf
+import com.x2f.demo.ui.components.rememberFoldSignals
+import com.x2f.demo.ui.components.secureRouteFor
 import com.x2f.demo.core.state.ConnectionState
 import com.x2f.demo.core.state.X2fAppViewModel
 import com.x2f.demo.ui.theme.LocalX2fColors
@@ -193,7 +197,13 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     val backStack = remember { mutableStateListOf(DemoRoute.BROWSE) }
     val currentRoute = backStack.lastOrNull() ?: DemoRoute.BROWSE
 
-    SecureScreenEffect(route = currentRoute, enforceFlagSecure = appState.enforceFlagSecure)
+    val foldSignals = rememberFoldSignals()
+    val foldLayout = foldLayoutOf(foldSignals)
+
+    SecureScreenEffect(
+        route = secureRouteFor(currentRoute, foldLayout),
+        enforceFlagSecure = appState.enforceFlagSecure,
+    )
 
     var selectedOffer by remember { mutableStateOf(DemoFixtures.offers.first()) }
     var activeTrade by remember { mutableStateOf(DemoFixtures.initialTrade) }
@@ -412,32 +422,40 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     )
 
                     // 2. Marketplace & Offers (16)
-                    DemoRoute.BROWSE -> BrowseScreen(
-                        onSelectOffer = { offer ->
-                            selectedOffer = offer
-                            navigate(DemoRoute.OFFER_QUOTE)
-                        },
-                    )
-                    DemoRoute.OFFER_QUOTE -> OfferQuoteScreen(
-                        offer = selectedOffer,
-                        onStartTrade = { fiatCad, xmr ->
-                            val created = DemoFixtures.initialTrade.copy(
-                                code = "X2F-${(1000..9999).random()}-Q",
-                                counterparty = selectedOffer.traderName,
-                                xmrAmount = String.format(Locale.US, "%.4f", xmr),
-                                fiatAmount = String.format(Locale.US, "$%.2f CAD", fiatCad),
-                                paymentMethod = selectedOffer.method,
-                                stage = EscrowStage.SECURED,
-                                sellerSigned = false,
-                                buyerSigned = false,
-                                confirmations = 0,
+                    DemoRoute.BROWSE, DemoRoute.OFFER_QUOTE -> AdaptiveTwoPane(
+                        showDetail = currentRoute == DemoRoute.OFFER_QUOTE,
+                        signals = foldSignals,
+                        list = {
+                            BrowseScreen(
+                                onSelectOffer = { offer ->
+                                    selectedOffer = offer
+                                    navigate(DemoRoute.OFFER_QUOTE)
+                                },
                             )
-                            activeTrade = created
-                            trades.add(0, created)
-                            navigate(DemoRoute.TRADE_FUND)
                         },
-                        onOpenProfile = { navigate(DemoRoute.TRADER_PROFILE) },
-                        onBack = { popBack() },
+                        detail = {
+                            OfferQuoteScreen(
+                                offer = selectedOffer,
+                                onStartTrade = { fiatCad, xmr ->
+                                    val created = DemoFixtures.initialTrade.copy(
+                                        code = "X2F-${(1000..9999).random()}-Q",
+                                        counterparty = selectedOffer.traderName,
+                                        xmrAmount = String.format(Locale.US, "%.4f", xmr),
+                                        fiatAmount = String.format(Locale.US, "$%.2f CAD", fiatCad),
+                                        paymentMethod = selectedOffer.method,
+                                        stage = EscrowStage.SECURED,
+                                        sellerSigned = false,
+                                        buyerSigned = false,
+                                        confirmations = 0,
+                                    )
+                                    activeTrade = created
+                                    trades.add(0, created)
+                                    navigate(DemoRoute.TRADE_FUND)
+                                },
+                                onOpenProfile = { navigate(DemoRoute.TRADER_PROFILE) },
+                                onBack = { popBack() },
+                            )
+                        },
                     )
                     DemoRoute.MY_OFFERS -> MyOffersScreen(
                         offers = myOffers,
@@ -467,14 +485,37 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     DemoRoute.OFFER_AD -> OfferAdScreen(::navigate, ::popBack)
                     DemoRoute.PAYMENT_DETAILS -> PaymentDetailsScreen(::navigate, ::popBack)
                     DemoRoute.BECOME_VENDOR -> BecomeVendorScreen(::navigate, ::popBack)
-                    DemoRoute.MY_TRADES -> MyTradesScreen(
-                        trades = trades,
-                        onOpenTrade = { trade ->
-                            activeTrade = trade
-                            navigate(DemoRoute.TRADE_ROOM)
+                    DemoRoute.MY_TRADES, DemoRoute.TRADE_ROOM -> AdaptiveTwoPane(
+                        showDetail = currentRoute == DemoRoute.TRADE_ROOM,
+                        signals = foldSignals,
+                        list = {
+                            MyTradesScreen(
+                                trades = trades,
+                                onOpenTrade = { trade ->
+                                    activeTrade = trade
+                                    navigate(DemoRoute.TRADE_ROOM)
+                                },
+                                onOpenFund = { navigate(DemoRoute.TRADE_FUND) },
+                                onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
+                            )
                         },
-                        onOpenFund = { navigate(DemoRoute.TRADE_FUND) },
-                        onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
+                        detail = {
+                            TradeRoomScreen(
+                                trade = activeTrade,
+                                onReleaseConfirmed = {
+                                    activeTrade = activeTrade.copy(
+                                        stage = EscrowStage.RELEASED,
+                                        sellerSigned = true,
+                                        buyerSigned = true,
+                                    )
+                                },
+                                onResetDemo = { activeTrade = DemoFixtures.initialTrade },
+                                onMarkPaid = { navigate(DemoRoute.WARN_PAID) },
+                                onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
+                                onOpenRefund = { navigate(DemoRoute.REFUNDED) },
+                                onLeaveReview = { navigate(DemoRoute.REVIEW) },
+                            )
+                        },
                     )
                     DemoRoute.TRADER_PROFILE -> TraderProfileScreen(
                         offer = selectedOffer,
@@ -501,21 +542,6 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     )
                     DemoRoute.BUYER_PAY -> BuyerPayScreen(activeTrade, ::navigate, ::popBack)
                     DemoRoute.BUYER_PAID_WAITING -> BuyerPaidWaitingScreen(activeTrade, ::navigate, ::popBack)
-                    DemoRoute.TRADE_ROOM -> TradeRoomScreen(
-                        trade = activeTrade,
-                        onReleaseConfirmed = {
-                            activeTrade = activeTrade.copy(
-                                stage = EscrowStage.RELEASED,
-                                sellerSigned = true,
-                                buyerSigned = true,
-                            )
-                        },
-                        onResetDemo = { activeTrade = DemoFixtures.initialTrade },
-                        onMarkPaid = { navigate(DemoRoute.WARN_PAID) },
-                        onOpenDispute = { navigate(DemoRoute.DISPUTE_ROOM) },
-                        onOpenRefund = { navigate(DemoRoute.REFUNDED) },
-                        onLeaveReview = { navigate(DemoRoute.REVIEW) },
-                    )
                     DemoRoute.WARN_PAID -> WarnPaidScreen(
                         trade = activeTrade,
                         onConfirmPaid = {
