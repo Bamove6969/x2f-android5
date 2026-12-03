@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
 
 /*
  * The live trade start (Track 6, slice 1): Trade on a live quote → `POST /v1/offers/:id/take` → the
@@ -173,40 +172,52 @@ class LiveTradeStartViewModel(
     )
     val state: StateFlow<LiveTradeStartState> = _state.asStateFlow()
 
-    /** One step at a time: a second tap while a step runs is dropped (web quoteKept `busy`). */
-    private val busy = AtomicBoolean(false)
-
     /** The record this flow holds once a take locked (never replaced: one trade per flow). */
     @Volatile private var record: ConfirmedTradeRecord? = null
 
-    /** Taps Trade on [quote]. Ignored unless a take may be sent now. */
-    fun take(quote: TakeQuote) {
-        if (record != null || !takeable(_state.value)) return
-        if (!busy.compareAndSet(false, true)) return
-        scope.launch {
-            try {
-                runTake(quote)
-            } finally {
-                busy.set(false)
-            }
+    /*
+     * One step at a time (web quoteKept `busy`): the state itself is the lock. A tap moves the state from
+     * a resting state to a busy one (Taking, Recording, CheckingTrade) with compareAndSet, synchronously,
+     * before anything runs; the step's coroutine publishes a resting state only as its very last write.
+     * So a tap is accepted exactly when the screen shows a resting state, two taps never both run, and
+     * after an accepted tap the state is the busy one or the step's own result, never the one before.
+     * (A separate busy flag released after the last write left a window in which the screen showed a
+     * resting state but a tap was dropped.)
+     */
+
+    /**
+     * Taps Trade on [quote]. Ignored unless a take may be sent now. True when the tap was accepted: the
+     * state then is Taking or whatever the take ended in (never the state from before the tap), or
+     * Invalid when the quote was refused without sending anything.
+     */
+    fun take(quote: TakeQuote): Boolean {
+        val from = _state.value
+        if (record != null || !takeable(from)) return false
+        takeQuoteProblem(quote)?.let {
+            return _state.compareAndSet(from, LiveTradeStartState.Invalid(it))
         }
+        if (!_state.compareAndSet(from, LiveTradeStartState.Taking)) return false
+        scope.launch { runTake(quote) }
+        return true
     }
 
-    /** Repeats the step that failed after a trade was recorded (store, view read, view check, hand-off). Never takes again. */
-    fun retry() {
-        val r = record ?: return
-        val s = _state.value
-        if (s !is LiveTradeStartState.StoreFailed && s !is LiveTradeStartState.TradeUnreadable &&
-            s !is LiveTradeStartState.DealMismatch && s !is LiveTradeStartState.EscrowFailed
-        ) return
-        if (!busy.compareAndSet(false, true)) return
-        scope.launch {
-            try {
-                continueFrom(r, stored = s !is LiveTradeStartState.StoreFailed)
-            } finally {
-                busy.set(false)
-            }
+    /**
+     * Repeats the step that failed after a trade was recorded (store, view read, view check, hand-off).
+     * Never takes again. True when accepted (as [take]).
+     */
+    fun retry(): Boolean {
+        val r = record ?: return false
+        val from = _state.value
+        val summary = TradeStartSummary.of(r)
+        val next = when (from) {
+            is LiveTradeStartState.StoreFailed -> LiveTradeStartState.Recording(summary)
+            is LiveTradeStartState.TradeUnreadable, is LiveTradeStartState.DealMismatch,
+            is LiveTradeStartState.EscrowFailed -> LiveTradeStartState.CheckingTrade(summary)
+            else -> return false
         }
+        if (!_state.compareAndSet(from, next)) return false
+        scope.launch { continueFrom(r, stored = next !is LiveTradeStartState.Recording) }
+        return true
     }
 
     /** The states a take may be sent from: none once a trade exists, none while Unavailable or in flight. */
@@ -218,11 +229,6 @@ class LiveTradeStartViewModel(
     }
 
     private suspend fun runTake(q: TakeQuote) {
-        takeQuoteProblem(q)?.let {
-            _state.value = LiveTradeStartState.Invalid(it)
-            return
-        }
-        _state.value = LiveTradeStartState.Taking
         val taken = try {
             api.take(q.offerId, takeRequestOf(q))
         } catch (e: CancellationException) {

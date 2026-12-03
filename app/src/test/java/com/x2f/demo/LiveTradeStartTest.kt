@@ -153,9 +153,23 @@ class LiveTradeStartTest {
         LiveTradeStartState.CheckingTrade::class, LiveTradeStartState.HandingOff::class,
     )
 
-    private suspend fun Flow.settle(): LiveTradeStartState = withTimeout(5_000) {
-        vm.state.first { it::class !in busyStates }
+    /**
+     * Waits for the step an accepted tap started to end. The VM moves the state to a busy one with
+     * compareAndSet before take()/retry() return, and the step's last write is its resting result, so
+     * after an accepted tap the state is either busy (wait) or already the step's result: never the
+     * resting state from before the tap. (Waiting for "not busy" without knowing the tap was accepted
+     * could return that stale state.)
+     */
+    private suspend fun Flow.settled(accepted: Boolean): LiveTradeStartState {
+        assertTrue("tap was not accepted: state is ${vm.state.value}", accepted)
+        return withTimeout(5_000) { vm.state.first { it::class !in busyStates } }
     }
+
+    /** Taps Trade on [q] and returns the state the take ends in. */
+    private suspend fun Flow.taken(q: TakeQuote): LiveTradeStartState = settled(vm.take(q))
+
+    /** Taps Retry and returns the state the repeated step ends in. */
+    private suspend fun Flow.retried(): LiveTradeStartState = settled(vm.retry())
 
     private fun bodyText(r: HttpRequestData): String = (r.body as TextContent).text
 
@@ -167,8 +181,7 @@ class LiveTradeStartTest {
     fun buyingTakerSendsTheWebBodyExactly() = runBlocking {
         val server = Server()
         val f = flow(server)
-        f.vm.take(quote())
-        f.settle()
+        f.taken(quote())
         val take = server.requests.first()
         assertEquals(HttpMethod.Post, take.method)
         assertEquals("/v1/offers/$OFFER/take", take.url.encodedPath)
@@ -200,8 +213,7 @@ class LiveTradeStartTest {
     fun takeRecordsChecksAndHandsOffWithoutEverKeepingTheApiDepositAddress() = runBlocking {
         val server = Server(take = HttpStatusCode.OK to takeAnswer(rate = "2510000", max = "150000"), view = HttpStatusCode.OK to tradeView(rate = "2510000", max = "150000"))
         val f = flow(server)
-        f.vm.take(quote())
-        val end = f.settle()
+        val end = f.taken(quote())
         assertTrue(end.toString(), end is LiveTradeStartState.Started)
         // Stored before the trade view was read (web: storeConfirmed before the room; the record before the API sees an identity).
         val stored = f.store.readConfirmed(CODE)!!
@@ -224,8 +236,7 @@ class LiveTradeStartTest {
         val server = Server()
         val starter = Starter()
         val f = flow(server, starter)
-        f.vm.take(quote())
-        f.settle()
+        f.taken(quote())
         assertEquals(listOf(CODE to f.store.readConfirmed(CODE)!!), starter.started)
     }
 
@@ -238,8 +249,8 @@ class LiveTradeStartTest {
         val server = Server()
         val f = flow(server, starter = null)
         assertEquals(LiveTradeStartState.Unavailable(LiveTradeStartViewModel.ESCROW_RUNTIME_MISSING), f.vm.state.value)
-        f.vm.take(quote())
-        f.vm.retry()
+        assertFalse(f.vm.take(quote()))
+        assertFalse(f.vm.retry())
         assertEquals(0, server.requests.size)
         assertTrue(f.vault.map.isEmpty())
         assertEquals(LiveTradeStartState.Unavailable(LiveTradeStartViewModel.ESCROW_RUNTIME_MISSING), f.vm.state.value)
@@ -249,7 +260,7 @@ class LiveTradeStartTest {
     fun anUnconfiguredBuildSendsNoTake() = runBlocking {
         val server = Server()
         val f = flow(server, configComplete = false)
-        f.vm.take(quote())
+        assertFalse(f.vm.take(quote()))
         assertEquals(0, server.requests.size)
         assertEquals(LiveTradeStartState.Unavailable(LiveTradeStartViewModel.BUILD_UNCONFIGURED), f.vm.state.value)
     }
@@ -263,8 +274,7 @@ class LiveTradeStartTest {
         // 0.5% of the locked rate is the bound: 2,500,000 quoted vs 2,512,563 locked is 12,563 * 1000 > 2,512,563 * 5.
         val server = Server(take = HttpStatusCode.OK to takeAnswer(rate = "2512563"))
         val f = flow(server)
-        f.vm.take(quote())
-        assertEquals(LiveTradeStartState.NotRecorded("locked-rate"), f.settle())
+        assertEquals(LiveTradeStartState.NotRecorded("locked-rate"), f.taken(quote()))
         assertTrue(f.vault.map.isEmpty())
         assertTrue(f.starter.started.isEmpty())
         assertEquals(1, server.requests.size) // no trade view read either
@@ -301,8 +311,7 @@ class LiveTradeStartTest {
         // The DTO used to have no buyerFeeOwedAtomic: an unknown key was ignored and the reservation went unchecked.
         val server = Server(take = HttpStatusCode.OK to takeAnswer(extra = ""","buyerFeeOwedAtomic":"4200""""))
         val f = flow(server)
-        f.vm.take(quote())
-        assertEquals(LiveTradeStartState.NotRecorded("figures-changed"), f.settle())
+        assertEquals(LiveTradeStartState.NotRecorded("figures-changed"), f.taken(quote()))
         assertTrue(f.vault.map.isEmpty())
     }
 
@@ -347,13 +356,11 @@ class LiveTradeStartTest {
         )) {
             val server = Server(view = HttpStatusCode.OK to bad)
             val f = flow(server)
-            f.vm.take(quote())
-            assertTrue(bad, f.settle() is LiveTradeStartState.DealMismatch)
+            assertTrue(bad, f.taken(quote()) is LiveTradeStartState.DealMismatch)
             assertTrue(f.starter.started.isEmpty())
             // The view is fixed: Retry reads it again (never a second take) and goes on.
             server.view = HttpStatusCode.OK to tradeView()
-            f.vm.retry()
-            assertTrue(f.settle() is LiveTradeStartState.Started)
+            assertTrue(f.retried() is LiveTradeStartState.Started)
             assertEquals(1, server.takes)
             assertEquals(1, f.starter.started.size)
         }
@@ -363,14 +370,13 @@ class LiveTradeStartTest {
     fun anUnreadableViewIsRetriedWithoutASecondTake() = runBlocking {
         val server = Server(view = HttpStatusCode.ServiceUnavailable to """{"error":"busy"}""")
         val f = flow(server)
-        f.vm.take(quote())
-        val s = f.settle()
+        val s = f.taken(quote())
         assertTrue(s.toString(), s is LiveTradeStartState.TradeUnreadable && s.errorCode == "busy")
-        f.vm.take(quote()) // a trade exists: no new take
+        assertFalse(f.vm.take(quote())) // a trade exists: no new take
+        assertEquals(s, f.vm.state.value)
         assertEquals(1, server.takes)
         server.view = HttpStatusCode.OK to tradeView()
-        f.vm.retry()
-        assertTrue(f.settle() is LiveTradeStartState.Started)
+        assertTrue(f.retried() is LiveTradeStartState.Started)
         assertEquals(1, server.takes)
     }
 
@@ -379,13 +385,11 @@ class LiveTradeStartTest {
         val server = Server()
         val f = flow(server)
         f.vault.failWrites = true
-        f.vm.take(quote())
-        val s = f.settle()
+        val s = f.taken(quote())
         assertTrue(s.toString(), s is LiveTradeStartState.StoreFailed && s.errorCode == LocalEscrowException.UNAVAILABLE)
         assertEquals(1, server.requests.size)
         f.vault.failWrites = false
-        f.vm.retry()
-        assertTrue(f.settle() is LiveTradeStartState.Started)
+        assertTrue(f.retried() is LiveTradeStartState.Started)
         assertEquals(1, server.takes)
         assertTrue(f.store.readConfirmed(CODE) != null)
     }
@@ -395,11 +399,9 @@ class LiveTradeStartTest {
         val server = Server()
         val starter = Starter().apply { fail = "no-identity" }
         val f = flow(server, starter)
-        f.vm.take(quote())
-        assertEquals("no-identity", (f.settle() as LiveTradeStartState.EscrowFailed).errorCode)
+        assertEquals("no-identity", (f.taken(quote()) as LiveTradeStartState.EscrowFailed).errorCode)
         starter.fail = null
-        f.vm.retry()
-        assertTrue(f.settle() is LiveTradeStartState.Started)
+        assertTrue(f.retried() is LiveTradeStartState.Started)
         assertEquals(1, server.takes)
     }
 
@@ -407,10 +409,11 @@ class LiveTradeStartTest {
     fun noSecondTakeOnceATradeIsStarted() = runBlocking {
         val server = Server()
         val f = flow(server)
-        f.vm.take(quote())
-        f.settle()
-        f.vm.take(quote())
-        f.vm.retry()
+        val started = f.taken(quote())
+        assertTrue(started is LiveTradeStartState.Started)
+        assertFalse(f.vm.take(quote()))
+        assertFalse(f.vm.retry())
+        assertEquals(started, f.vm.state.value) // both ignored synchronously: nothing was launched
         assertEquals(1, server.takes)
     }
 
@@ -422,21 +425,16 @@ class LiveTradeStartTest {
     fun refusalsMapAsTheWebAndATakeMayBeSentAgain() = runBlocking {
         val server = Server(take = HttpStatusCode.Conflict to """{"error":"price-changed"}""")
         val f = flow(server)
-        f.vm.take(quote())
-        assertEquals(LiveTradeStartState.QuoteMoved("price-changed"), f.settle())
+        assertEquals(LiveTradeStartState.QuoteMoved("price-changed"), f.taken(quote()))
         server.take = HttpStatusCode.Conflict to """{"error":"fee-owed-changed"}"""
-        f.vm.take(quote())
-        assertEquals(LiveTradeStartState.QuoteMoved("fee-owed-changed"), f.settle())
+        assertEquals(LiveTradeStartState.QuoteMoved("fee-owed-changed"), f.taken(quote()))
         server.take = HttpStatusCode.Unauthorized to """{"error":"not-authenticated"}"""
-        f.vm.take(quote())
-        assertEquals(LiveTradeStartState.SignedOut, f.settle())
+        assertEquals(LiveTradeStartState.SignedOut, f.taken(quote()))
         server.take = HttpStatusCode.Conflict to """{"error":"offer-busy"}"""
-        f.vm.take(quote())
-        assertEquals(LiveTradeStartState.Refused("offer-busy"), f.settle())
+        assertEquals(LiveTradeStartState.Refused("offer-busy"), f.taken(quote()))
         assertTrue(f.vault.map.isEmpty())
         server.take = HttpStatusCode.OK to takeAnswer()
-        f.vm.take(quote())
-        assertTrue(f.settle() is LiveTradeStartState.Started)
+        assertTrue(f.taken(quote()) is LiveTradeStartState.Started)
         assertEquals(5, server.takes)
     }
 
@@ -444,14 +442,14 @@ class LiveTradeStartTest {
     fun aQuoteTheServerWouldRefuseIsNeverSent() = runBlocking {
         val server = Server()
         val f = flow(server)
-        f.vm.take(quote(walletId = "w1"))
-        assertEquals(LiveTradeStartState.Invalid("bad-wallet"), f.settle())
-        f.vm.take(quote(adSide = "both"))
-        assertEquals(LiveTradeStartState.Invalid("bad-side"), f.settle())
-        f.vm.take(quote().copy(fiatCents = BigInteger.valueOf(2_500_001)))
-        assertEquals(LiveTradeStartState.Invalid("bad-total"), f.settle())
-        f.vm.take(quote(lien = BigInteger.valueOf(-1)))
-        assertEquals(LiveTradeStartState.Invalid("bad-figure"), f.settle())
+        assertTrue(f.vm.take(quote(walletId = "w1")))
+        assertEquals(LiveTradeStartState.Invalid("bad-wallet"), f.vm.state.value)
+        assertTrue(f.vm.take(quote(adSide = "both")))
+        assertEquals(LiveTradeStartState.Invalid("bad-side"), f.vm.state.value)
+        assertTrue(f.vm.take(quote().copy(fiatCents = BigInteger.valueOf(2_500_001))))
+        assertEquals(LiveTradeStartState.Invalid("bad-total"), f.vm.state.value)
+        assertTrue(f.vm.take(quote(lien = BigInteger.valueOf(-1))))
+        assertEquals(LiveTradeStartState.Invalid("bad-figure"), f.vm.state.value)
         assertEquals(0, server.requests.size)
     }
 
