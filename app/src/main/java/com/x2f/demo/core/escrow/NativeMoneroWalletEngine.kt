@@ -3,19 +3,16 @@ package com.x2f.demo.core.escrow
 import com.x2f.demo.core.crypto.Ed25519RulingVerifier
 import com.x2f.demo.core.crypto.JcaEd25519RulingVerifier
 import com.x2f.demo.core.crypto.canonicalRulingBytes
-import com.x2f.demo.core.crypto.isValidMoneroAddress
 import com.x2f.demo.core.security.CosignDecision
 import com.x2f.demo.core.security.EscrowOutcome
 import com.x2f.demo.core.security.PayoutOutput
 import com.x2f.demo.core.security.VerifiedRuling
 import com.x2f.demo.core.security.evaluateCosign
 import java.security.PublicKey
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
 /**
  * First-round multisig message prefix X2F requires from wallet2
@@ -39,9 +36,19 @@ internal fun kexSignerKey(multisigInfo: String): ByteArray? {
     return body.copyOfRange(KEX_SIGNER_KEY_START, KEX_SIGNER_KEY_END)
 }
 
-/** Why [NativeMoneroWalletEngine.createMultisigSession] refuses: the bridge has no multisig session. */
-const val NATIVE_SESSION_MISSING =
-    "MoneroNativeBridge has no exchange_multisig_keys, multisig info or wallet save/open (JNI contract v1)"
+/** Why [NativeMoneroWalletEngine.createMultisigSession] refuses: `libx2f_monero.so` is not loaded (or of another contract). */
+const val NATIVE_SESSION_UNAVAILABLE = "native-wallet-unavailable"
+
+/** Why [NativeMoneroWalletEngine.createMultisigSession] refuses: the engine was given no wallet password store. */
+const val NATIVE_SESSION_NO_PASSWORDS = "no native wallet password store (KeystoreVault) was wired"
+
+/**
+ * Why the one-shot [NativeMoneroWalletEngine.makeMultisig] refuses: wallet2's make_multisig for a 2-of-3 returns
+ * the round-2 kex message, not an address; the address only exists after two exchange_multisig_keys rounds, which
+ * only a [MultisigSession] runs.
+ */
+const val NATIVE_ONE_SHOT_MAKE =
+    "wallet2 make_multisig gives a 2-of-3 no address (two exchange_multisig_keys rounds follow): use createMultisigSession"
 
 /** [SignTxResult.Refused] reason when `libx2f_monero.so` is not loaded. */
 const val REFUSED_NATIVE_UNAVAILABLE = "native-wallet-unavailable"
@@ -90,6 +97,10 @@ sealed class NativeMoneroException(
  * - When the library is not loaded, [prepareMultisig] / [makeMultisig] throw
  *   [NativeMoneroException.Unavailable] and [cosignTransaction] returns
  *   [SignTxResult.Refused] with [REFUSED_NATIVE_UNAVAILABLE]. The bridge is never called.
+ * - Multisig setup runs only through [createMultisigSession] / [resumeMultisigSession] ([NativeMultisigSession],
+ *   JNI contract v2); both refuse with `unsupported` when the library is not loaded or no
+ *   [NativeWalletPasswords] was wired. The one-shot [makeMultisig] always refuses (`unsupported`): wallet2 gives
+ *   a 2-of-3 no address at make_multisig.
  * - [evaluateCosign] runs in Kotlin before any native call; a policy refusal never reaches
  *   native code.
  * - Tx-set binding: the exact `unsignedTxHex` is described natively and must pass
@@ -105,6 +116,10 @@ class NativeMoneroWalletEngine(
     private val rulingVerifier: Ed25519RulingVerifier = JcaEd25519RulingVerifier(),
     private val walletDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxFeeAtomic: Long = MAX_NETWORK_FEE_ATOMIC,
+    /** The wallets' password (KeystoreVault); null refuses every multisig session (`unsupported`). */
+    private val walletPasswords: NativeWalletPasswords? = null,
+    private val network: MoneroNetwork = MoneroNetwork.MAINNET,
+    private val newWalletId: () -> String = { "w" + ByteArray(16).also { SecureRandom().nextBytes(it) }.toLowerHex() },
 ) : EscrowWalletEngine {
 
     override val mode: WalletEngineMode = WalletEngineMode.NATIVE_MONERO_JNI
@@ -116,6 +131,11 @@ class NativeMoneroWalletEngine(
     val isNativeAvailable: Boolean
         get() = bridge.loadState() is NativeLoadState.Loaded
 
+    /**
+     * Legacy one-shot prepare. Under contract v2 the native argument is a wallet id, so this only answers for a
+     * wallet opened under [tradeCode] (otherwise `native-error:WALLET_NOT_OPEN`); multisig setup runs through
+     * [createMultisigSession].
+     */
     override suspend fun prepareMultisig(tradeCode: String): MultisigPrepareResult {
         require(tradeCode.isNotBlank()) { "tradeCode must not be blank" }
         requireLoaded()
@@ -163,28 +183,9 @@ class NativeMoneroWalletEngine(
             "multisig signer keys must be distinct (own and both peers)"
         }
         requireLoaded()
-
-        val fields = okFieldsOrThrow(
-            onWalletLane { bridge.makeMultisig(tradeCode, peerMultisigInfos, MULTISIG_THRESHOLD) },
-            expected = 3,
-        )
-        val escrowAddress = fields[0]
-        val threshold = fields[1].toIntOrNull()
-        val totalSigners = fields[2].toIntOrNull()
-        if (threshold != MULTISIG_THRESHOLD || totalSigners != MULTISIG_TOTAL_SIGNERS) {
-            throw NativeMoneroException.MalformedResult(
-                "wallet is not $MULTISIG_THRESHOLD-of-$MULTISIG_TOTAL_SIGNERS (got ${fields[1]}-of-${fields[2]})",
-            )
-        }
-        if (!isValidMoneroAddress(escrowAddress)) {
-            throw NativeMoneroException.MalformedResult("escrow address failed Monero address validation")
-        }
-        return MultisigAddressResult(
-            tradeCode = tradeCode,
-            escrowAddress = escrowAddress,
-            threshold = MULTISIG_THRESHOLD,
-            totalSigners = MULTISIG_TOTAL_SIGNERS,
-        )
+        // Contract v2: nativeMakeMultisig returns wallet2's round-2 kex message. A one-shot "make gives the
+        // address" cannot exist for a 2-of-3, so this refuses before wallet2 is touched (no half-made wallet).
+        throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, NATIVE_ONE_SHOT_MAKE)
     }
 
     override suspend fun cosignTransaction(
@@ -238,20 +239,63 @@ class NativeMoneroWalletEngine(
     }
 
     /**
-     * NOT IMPLEMENTED (fails closed). The escrow party ([EscrowParty]) needs a wallet2 session that can
-     * prepare, make, run exchange_multisig_keys rounds, read the finished wallet's shape and address, and be
-     * saved and reopened. [MoneroNativeBridge] exposes only prepare_multisig and a make_multisig that
-     * returns the address directly: there is no exchange_multisig_keys, no multisig-info read and no
-     * session save/restore. So this refuses before any wallet call, and a party on this engine stops before
-     * it sends anything. Needs (JNI contract v2): nativeExchangeMultisigKeys, nativeMultisigInfo
-     * (ready, threshold, total), nativeWalletSave / nativeWalletOpen.
+     * A fresh wallet2 wallet for one escrow party (engine.ts `EscrowEngine.create`): a random wallet made in native
+     * memory (no file) under the KeystoreVault-held password, driven as a [NativeMultisigSession]. Refuses with
+     * `unsupported` before any native call when the library is not loaded (or is of another contract version) or
+     * no password store was wired, so a party on this engine then stops before it sends anything.
      */
-    override suspend fun createMultisigSession(): MultisigSession =
-        throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, NATIVE_SESSION_MISSING)
+    override suspend fun createMultisigSession(): MultisigSession {
+        val passwords = sessionPreconditions()
+        val walletId = newWalletId()
+        val password = passwords.password()
+        try {
+            onWalletLane { expectEmptyOk(bridge.walletCreate(walletId, network.code, password)) }
+        } finally {
+            password.fill(0)
+        }
+        return NativeMultisigSession(bridge, walletId, network, walletDispatcher)
+    }
 
-    /** NOT IMPLEMENTED: see [createMultisigSession]. */
-    override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession =
-        throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, NATIVE_SESSION_MISSING)
+    /**
+     * engine.ts `EscrowEngine.resume`: reopens what [NativeMultisigSession.save] wrote. `bad-saved-session` for a
+     * save of another version, keys or cache that are not strict non-empty base64, or buffers wallet2 cannot open
+     * (corrupt, or sealed under another password). Refuses like [createMultisigSession] first.
+     */
+    override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession {
+        val passwords = sessionPreconditions()
+        fun badSaved(detail: String): Nothing =
+            throw EscrowEngineException(EscrowEngineException.BAD_SAVED_SESSION, detail)
+        if (saved.v != NativeMultisigSession.SAVED_SESSION_V) badSaved("version")
+        val keys = strictBase64(saved.keys) ?: badSaved("keys are not base64")
+        val cache = strictBase64(saved.cache) ?: run { keys.fill(0); badSaved("cache is not base64") }
+        val walletId = newWalletId()
+        val password = passwords.password()
+        try {
+            onWalletLane { expectEmptyOk(bridge.walletOpen(walletId, network.code, password, keys, cache)) }
+        } finally {
+            password.fill(0)
+            keys.fill(0)
+            cache.fill(0)
+        }
+        return NativeMultisigSession(bridge, walletId, network, walletDispatcher)
+    }
+
+    private fun sessionPreconditions(): NativeWalletPasswords {
+        val state = bridge.loadState()
+        if (state is NativeLoadState.Unavailable) {
+            throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, "$NATIVE_SESSION_UNAVAILABLE: ${state.reason}")
+        }
+        return walletPasswords ?: throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, NATIVE_SESSION_NO_PASSWORDS)
+    }
+
+    private fun expectEmptyOk(result: NativeCallResult) {
+        when (result) {
+            is NativeCallResult.Err -> throw nativeSessionError(result.code, result.message)
+            is NativeCallResult.Ok -> if (result.fields.isNotEmpty()) {
+                throw NativeMoneroException.MalformedResult("expected 0 fields, got ${result.fields.size}")
+            }
+        }
+    }
 
     private fun mapSigned(result: NativeCallResult): SignTxResult = when (result) {
         is NativeCallResult.Err -> SignTxResult.Refused("$REFUSED_NATIVE_ERROR_PREFIX${result.code}")
@@ -315,13 +359,8 @@ class NativeMoneroWalletEngine(
         }
     }
 
-    private suspend fun <T> onWalletLane(block: suspend () -> T): T =
-        walletLane.withLock { withContext(walletDispatcher) { block() } }
-
-    private companion object {
-        /** Process-wide: one native wallet thread no matter how many engines exist (I15). */
-        val walletLane = Mutex()
-    }
+    /** The process-wide lane shared with every [NativeMultisigSession] (one wallet thread, I15). */
+    private suspend fun <T> onWalletLane(block: suspend () -> T): T = onNativeWalletLane(walletDispatcher, block)
 
     private fun okFieldsOrThrow(result: NativeCallResult, expected: Int): List<String> = when (result) {
         is NativeCallResult.Err -> throw NativeMoneroException.NativeError(result.code, result.message)

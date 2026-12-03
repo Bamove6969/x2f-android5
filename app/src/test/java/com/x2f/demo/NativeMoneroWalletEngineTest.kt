@@ -1,12 +1,14 @@
 package com.x2f.demo
 
 import com.x2f.demo.core.escrow.CheckedTxSet
+import com.x2f.demo.core.escrow.EscrowEngineException
 import com.x2f.demo.core.escrow.JniMoneroNativeBridge
 import com.x2f.demo.core.escrow.MAX_NETWORK_FEE_ATOMIC
 import com.x2f.demo.core.escrow.MoneroBase58
 import com.x2f.demo.core.escrow.MoneroNativeBridge
 import com.x2f.demo.core.escrow.NATIVE_ERR_MALFORMED
 import com.x2f.demo.core.escrow.NATIVE_ERR_NOT_BUILT
+import com.x2f.demo.core.escrow.NATIVE_ONE_SHOT_MAKE
 import com.x2f.demo.core.escrow.NativeCallResult
 import com.x2f.demo.core.escrow.NativeLoadState
 import com.x2f.demo.core.escrow.NativeMoneroException
@@ -293,33 +295,19 @@ class NativeMoneroWalletEngineTest {
     }
 
     @Test
-    fun makeMultisigPassesPeersAndThresholdAndValidatesResult() = runBlocking {
-        val peers = listOf(kexInfo(2), kexInfo(3))
+    fun oneShotMakeMultisigIsUnsupportedForAWallet2TwoOfThree() = runBlocking {
+        // Contract v2: wallet2 make_multisig returns the round-2 kex message, never an address, for a 2-of-3.
+        // Even a v1-shaped "address" answer from the bridge is never reached.
         val bridge = FakeBridge(makeResult = NativeCallResult.Ok(listOf(escrowAddress, "2", "3")))
         val engine = NativeMoneroWalletEngine(bridge = bridge)
-
-        val result = engine.makeMultisig(tradeCode, peers)
-        assertEquals(Triple(tradeCode, peers, 2), bridge.lastMakeArgs)
-        assertEquals(escrowAddress, result.escrowAddress)
-        assertEquals(2, result.threshold)
-        assertEquals(3, result.totalSigners)
-
-        val malformed = listOf(
-            listOf(escrowAddress, "1", "3"),
-            listOf(escrowAddress, "2", "2"),
-            listOf(escrowAddress, "two", "3"),
-            listOf("not-an-address", "2", "3"),
-            listOf(escrowAddress, "2"),
-        )
-        for (fields in malformed) {
-            bridge.makeResult = NativeCallResult.Ok(fields)
-            try {
-                engine.makeMultisig(tradeCode, peers)
-                fail("Expected MalformedResult for $fields")
-            } catch (_: NativeMoneroException.MalformedResult) {
-                // Expected
-            }
+        try {
+            engine.makeMultisig(tradeCode, listOf(kexInfo(2), kexInfo(3)))
+            fail("Expected unsupported")
+        } catch (e: EscrowEngineException) {
+            assertEquals(EscrowEngineException.UNSUPPORTED, e.code)
+            assertEquals("unsupported: $NATIVE_ONE_SHOT_MAKE", e.message)
         }
+        assertFalse("make" in bridge.calls)
     }
 
     @Test
@@ -502,7 +490,12 @@ class NativeMoneroWalletEngineTest {
             // Expected
         }
         assertFalse("make" in bridge.calls)
-        assertEquals(escrowAddress, engine.makeMultisig(tradeCode, listOf(kexInfo(6), kexInfo(7))).escrowAddress)
+        try {
+            engine.makeMultisig(tradeCode, listOf(kexInfo(6), kexInfo(7)))
+            fail("Expected unsupported")
+        } catch (e: EscrowEngineException) {
+            assertEquals(EscrowEngineException.UNSUPPORTED, e.code)
+        }
     }
 
     @Test

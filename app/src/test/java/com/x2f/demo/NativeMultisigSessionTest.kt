@@ -1,0 +1,348 @@
+package com.x2f.demo
+
+import com.x2f.demo.core.escrow.EscrowEngineException
+import com.x2f.demo.core.escrow.JniMoneroNativeBridge
+import com.x2f.demo.core.escrow.MoneroBase58
+import com.x2f.demo.core.escrow.MoneroNetwork
+import com.x2f.demo.core.escrow.MultisigSession
+import com.x2f.demo.core.escrow.NATIVE_ERR_BAD_ARGUMENT
+import com.x2f.demo.core.escrow.NATIVE_ERR_BAD_MULTISIG
+import com.x2f.demo.core.escrow.NATIVE_ERR_BAD_SAVED_SESSION
+import com.x2f.demo.core.escrow.NATIVE_ERR_EXCEPTION
+import com.x2f.demo.core.escrow.NATIVE_ERR_LINK
+import com.x2f.demo.core.escrow.NATIVE_ERR_MALFORMED
+import com.x2f.demo.core.escrow.NATIVE_ERR_NOT_BUILT
+import com.x2f.demo.core.escrow.NATIVE_ERR_NOT_READY
+import com.x2f.demo.core.escrow.NATIVE_ERR_WALLET
+import com.x2f.demo.core.escrow.NATIVE_ERR_WALLET_NOT_OPEN
+import com.x2f.demo.core.escrow.NATIVE_SESSION_NO_PASSWORDS
+import com.x2f.demo.core.escrow.NATIVE_SESSION_UNAVAILABLE
+import com.x2f.demo.core.escrow.NATIVE_WALLET_PASSWORD_KEY
+import com.x2f.demo.core.escrow.NativeCallResult
+import com.x2f.demo.core.escrow.NativeLoadState
+import com.x2f.demo.core.escrow.NativeMoneroException
+import com.x2f.demo.core.escrow.NativeMoneroWalletEngine
+import com.x2f.demo.core.escrow.NativeMultisigSession
+import com.x2f.demo.core.escrow.NativeWalletPasswordVault
+import com.x2f.demo.core.escrow.NativeWalletPasswords
+import com.x2f.demo.core.escrow.SavedMultisigSession
+import com.x2f.demo.core.escrow.contractLoadState
+import com.x2f.demo.core.escrow.nativeSessionError
+import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/** An in-memory stand-in for the KeystoreVault adapter. */
+class MemoryPasswordVault : NativeWalletPasswordVault {
+    val map = HashMap<String, String>()
+    val unreadable = HashSet<String>()
+    var writes = 0
+    override fun read(key: String): String? = if (key in unreadable) null else map[key]
+    override fun contains(key: String): Boolean = key in map || key in unreadable
+    override fun write(key: String, value: String) {
+        writes++
+        map[key] = value
+    }
+}
+
+/** Wallet ids are unique per process, as the engine's random ids are (the native side refuses a duplicate). */
+private val walletIds = java.util.concurrent.atomic.AtomicInteger()
+
+private fun nativeEngine(
+    bridge: FakeWallet2Bridge,
+    passwords: NativeWalletPasswords? = NativeWalletPasswords(MemoryPasswordVault()),
+    network: MoneroNetwork = MoneroNetwork.MAINNET,
+): NativeMoneroWalletEngine {
+    return NativeMoneroWalletEngine(
+        bridge = bridge,
+        walletDispatcher = Dispatchers.Unconfined,
+        walletPasswords = passwords,
+        network = network,
+        newWalletId = { "w${walletIds.incrementAndGet()}" },
+    )
+}
+
+/** The shared contract on NativeMultisigSession over the wallet2-modelling fake bridge (JNI contract v2). */
+class NativeMultisigSessionContractTest : MultisigSessionContract() {
+    private val bridge = FakeWallet2Bridge()
+    private val engine = nativeEngine(bridge)
+
+    override suspend fun newSession(label: String): MultisigSession {
+        bridge.nextSeeds.addLast(MessageDigest.getInstance("SHA-256").digest(label.toByteArray()))
+        return engine.createMultisigSession()
+    }
+
+    override suspend fun resume(saved: SavedMultisigSession): MultisigSession = engine.resumeMultisigSession(saved)
+
+    override fun isEscrowAddress(address: String): Boolean =
+        address.length == 95 && address[0] == '4' && MoneroBase58.decode(address)?.size == 69
+}
+
+/** What only the native session has: the bridge's own errors, malformed answers, passwords, contract version. */
+class NativeMultisigSessionTest {
+    private val bridge = FakeWallet2Bridge()
+    private val passwords = NativeWalletPasswords(MemoryPasswordVault())
+    private val engine = nativeEngine(bridge, passwords)
+
+    private suspend fun code(block: suspend () -> Unit): String = try {
+        block()
+        "ok"
+    } catch (e: EscrowEngineException) {
+        e.code
+    } catch (e: NativeMoneroException) {
+        e.code
+    }
+
+    /** Three native sessions run to [stage] (1 prepared, 2 made, 3 one exchange, 4 ready). */
+    private suspend fun trio(stage: Int): Triple<List<MultisigSession>, List<String>, List<String>> {
+        val s = (0..2).map { engine.createMultisigSession() }
+        val r1 = s.map { it.prepare() }
+        if (stage < 2) return Triple(s, r1, emptyList())
+        val r2 = s.mapIndexed { i, x -> x.make(r1.filterIndexed { j, _ -> j != i }) }
+        if (stage < 3) return Triple(s, r1, r2)
+        val r3 = s.mapIndexed { i, x -> x.exchange(r2.filterIndexed { j, _ -> j != i }).hex }
+        if (stage < 4) return Triple(s, r1, r3)
+        val r4 = s.mapIndexed { i, x -> x.exchange(r3.filterIndexed { j, _ -> j != i }).hex }
+        return Triple(s, r1, r4)
+    }
+
+    @Test
+    fun contractVersionTwoIsTheOnlyOneThatLoads() {
+        assertEquals(2, JniMoneroNativeBridge.CONTRACT_VERSION)
+        assertEquals(NativeLoadState.Loaded, contractLoadState(2))
+        for (v in listOf(0, 1, 3, -1)) {
+            val state = contractLoadState(v)
+            assertTrue("v=$v", state is NativeLoadState.Unavailable)
+            assertTrue((state as NativeLoadState.Unavailable).reason.startsWith("contract-version-mismatch: native=$v kotlin=2"))
+        }
+    }
+
+    @Test
+    fun withoutTheLibraryOrAPasswordStoreSessionsAreUnsupportedAndNativeIsNeverCalled() = runBlocking {
+        bridge.state = NativeLoadState.Unavailable("contract-version-mismatch: native=1 kotlin=2")
+        for (call in listOf<suspend () -> Unit>({ engine.createMultisigSession() }, { engine.resumeMultisigSession(SavedMultisigSession(1, "AAAA", "AAAA")) })) {
+            try {
+                call()
+                fail("expected unsupported")
+            } catch (e: EscrowEngineException) {
+                assertEquals(EscrowEngineException.UNSUPPORTED, e.code)
+                assertTrue(e.message!!.contains(NATIVE_SESSION_UNAVAILABLE))
+            }
+        }
+        bridge.state = NativeLoadState.Loaded
+        val noPasswords = nativeEngine(bridge, passwords = null)
+        try {
+            noPasswords.createMultisigSession()
+            fail("expected unsupported")
+        } catch (e: EscrowEngineException) {
+            assertEquals("unsupported: $NATIVE_SESSION_NO_PASSWORDS", e.message)
+        }
+        assertEquals(EscrowEngineException.UNSUPPORTED, code { noPasswords.resumeMultisigSession(SavedMultisigSession(1, "AAAA", "AAAA")) })
+        assertTrue("bridge calls: ${bridge.calls}", bridge.calls.isEmpty())
+        // The real JNI bridge on the JVM: no library, so the default engine is unsupported too.
+        assertEquals(EscrowEngineException.UNSUPPORTED, code { NativeMoneroWalletEngine(walletPasswords = NativeWalletPasswords(MemoryPasswordVault())).createMultisigSession() })
+    }
+
+    @Test
+    fun everyNativeErrorCodeMapsToTheWebCodeOrAnOpaqueNativeError() {
+        val web = mapOf(
+            NATIVE_ERR_BAD_MULTISIG to EscrowEngineException.BAD_MULTISIG,
+            NATIVE_ERR_NOT_READY to EscrowEngineException.NOT_READY,
+            NATIVE_ERR_BAD_SAVED_SESSION to EscrowEngineException.BAD_SAVED_SESSION,
+        )
+        for ((native, expected) in web) {
+            val e = nativeSessionError(native, "detail")
+            assertTrue(native, e is EscrowEngineException)
+            assertEquals(native, expected, (e as EscrowEngineException).code)
+        }
+        val opaque = listOf(NATIVE_ERR_NOT_BUILT, NATIVE_ERR_WALLET, NATIVE_ERR_WALLET_NOT_OPEN, NATIVE_ERR_BAD_ARGUMENT, NATIVE_ERR_LINK, NATIVE_ERR_EXCEPTION, NATIVE_ERR_MALFORMED, "bad-multisig", "SOMETHING_NEW")
+        for (native in opaque) {
+            val e = nativeSessionError(native, "x".repeat(1000))
+            assertTrue(native, e is NativeMoneroException.NativeError)
+            assertEquals(native, (e as NativeMoneroException.NativeError).nativeCode)
+            assertEquals(200, e.nativeMessage.length)
+        }
+    }
+
+    @Test
+    fun aNativeErrorFromEachCallIsMappedNeverSwallowed() = runBlocking {
+        val calls = listOf("prepare", "make", "exchange", "info", "address", "save")
+        val codes = mapOf(
+            NATIVE_ERR_BAD_MULTISIG to EscrowEngineException.BAD_MULTISIG,
+            NATIVE_ERR_BAD_SAVED_SESSION to EscrowEngineException.BAD_SAVED_SESSION,
+            NATIVE_ERR_WALLET to "native-error:$NATIVE_ERR_WALLET",
+            NATIVE_ERR_NOT_BUILT to "native-error:$NATIVE_ERR_NOT_BUILT",
+        )
+        for (call in calls) {
+            for ((native, expected) in codes) {
+                // A session at the stage where [call] is reached: ready for address/save, otherwise per step.
+                val stage = when (call) { "prepare" -> 1; "make" -> 1; "exchange" -> 2; else -> 4 }
+                val (s, r1, last) = trio(stage)
+                bridge.overrides[call] = NativeCallResult.Err(native, "scripted")
+                val got = code {
+                    when (call) {
+                        "prepare" -> s[0].prepare()
+                        "make" -> s[0].make(r1.drop(1))
+                        "exchange" -> s[0].exchange(last.drop(1))
+                        "info", "address" -> s[0].address()
+                        "save" -> s[0].save()
+                    }
+                }
+                bridge.overrides.clear()
+                assertEquals("$call/$native", expected, got)
+            }
+        }
+        // NOT_READY from address: not-ready.
+        val (s, _, _) = trio(4)
+        bridge.overrides["address"] = NativeCallResult.Err(NATIVE_ERR_NOT_READY, "")
+        assertEquals(EscrowEngineException.NOT_READY, code { s[0].address() })
+    }
+
+    @Test
+    fun malformedNativeAnswersAreRefusedNeverPassedOn() = runBlocking {
+        val r1 = "MultisigxV2R1" + MoneroBase58.encode(ByteArray(128) { 3 })
+        val rn = "MultisigxV2Rn" + MoneroBase58.encode(ByteArray(65) { 4 })
+        val stagenetAddress = MoneroBase58.encode(byteArrayOf(24) + ByteArray(68) { 1 })
+        val subaddress = MoneroBase58.encode(byteArrayOf(42) + ByteArray(68) { 1 })
+        val cases = listOf(
+            Triple("prepare", 1, NativeCallResult.Ok(listOf("MultisigV1abc", "ab".repeat(32)))),
+            Triple("prepare", 1, NativeCallResult.Ok(listOf(r1, "ab".repeat(32)))), // key is not the message's
+            Triple("prepare", 1, NativeCallResult.Ok(listOf(r1))),
+            Triple("make", 1, NativeCallResult.Ok(listOf(r1))), // a round-1 message back
+            Triple("make", 1, NativeCallResult.Ok(listOf("4" + "1".repeat(94)))), // a v1 "address"
+            Triple("make", 1, NativeCallResult.Ok(listOf(rn, "2", "3"))),
+            Triple("exchange", 2, NativeCallResult.Ok(listOf(""))), // not ready yet, no message
+            Triple("exchange", 2, NativeCallResult.Ok(listOf("MultisigxV2Rn"))),
+            Triple("exchange", 2, NativeCallResult.Ok(emptyList())),
+            Triple("info", 4, NativeCallResult.Ok(listOf("1", "yes", "2", "3"))),
+            Triple("info", 4, NativeCallResult.Ok(listOf("0", "1", "2", "3"))), // ready but not multisig
+            Triple("info", 4, NativeCallResult.Ok(listOf("1", "1", "-2", "3"))),
+            Triple("info", 4, NativeCallResult.Ok(listOf("1", "1", "2"))),
+            Triple("address", 4, NativeCallResult.Ok(listOf(stagenetAddress))),
+            Triple("address", 4, NativeCallResult.Ok(listOf(subaddress))),
+            Triple("address", 4, NativeCallResult.Ok(listOf("4" + "1".repeat(94)))),
+            Triple("save", 4, NativeCallResult.Ok(listOf("ABCD", "00"))),
+            Triple("save", 4, NativeCallResult.Ok(listOf("abc", "00"))),
+            Triple("save", 4, NativeCallResult.Ok(listOf("", "00"))),
+            Triple("save", 4, NativeCallResult.Ok(listOf("00"))),
+        )
+        for ((call, stage, answer) in cases) {
+            val (s, r1s, last) = trio(stage)
+            bridge.overrides[call] = answer
+            val got = code {
+                when (call) {
+                    "prepare" -> s[0].prepare()
+                    "make" -> s[0].make(r1s.drop(1))
+                    "exchange" -> s[0].exchange(last.drop(1))
+                    "info", "address" -> s[0].address()
+                    "save" -> s[0].save()
+                }
+            }
+            bridge.overrides.clear()
+            assertEquals("$call ${(answer as NativeCallResult.Ok).fields}", "native-malformed-result", got)
+        }
+        // create/open must answer no fields.
+        bridge.overrides["create"] = NativeCallResult.Ok(listOf("w9"))
+        assertEquals("native-malformed-result", code { engine.createMultisigSession() })
+    }
+
+    @Test
+    fun aWalletOfAnotherShapeIsBadMultisigAndHasNoAddress() = runBlocking {
+        // make leaves the wallet "not multisig": malformed; a 2-of-2 (e.g. own message taken as a peer): bad-multisig.
+        val (s, r1, _) = trio(1)
+        bridge.queued["info"] = ArrayDeque(listOf(NativeCallResult.Ok(listOf("0", "0", "0", "0")), NativeCallResult.Ok(listOf("0", "0", "0", "0"))))
+        assertEquals("native-malformed-result", code { s[0].make(r1.drop(1)) })
+        val (s2, r12, _) = trio(1)
+        bridge.queued["info"] = ArrayDeque(listOf(NativeCallResult.Ok(listOf("0", "0", "0", "0")), NativeCallResult.Ok(listOf("1", "0", "2", "2"))))
+        assertEquals(EscrowEngineException.BAD_MULTISIG, code { s2[0].make(r12.drop(1)) })
+        // exchange that leaves a 3-of-3: bad-multisig.
+        val (s3, _, r2) = trio(2)
+        bridge.queued["info"] = ArrayDeque(listOf(NativeCallResult.Ok(listOf("1", "0", "2", "3")), NativeCallResult.Ok(listOf("1", "0", "3", "3"))))
+        assertEquals(EscrowEngineException.BAD_MULTISIG, code { s3[0].exchange(r2.drop(1)) })
+        bridge.queued.clear()
+        val (ready, _, _) = trio(4)
+        for (shape in listOf(listOf("1", "1", "2", "2"), listOf("1", "1", "3", "3"), listOf("1", "1", "1", "3"))) {
+            bridge.overrides["info"] = NativeCallResult.Ok(shape)
+            assertEquals("$shape", EscrowEngineException.BAD_MULTISIG, code { ready[0].address() })
+            assertFalse("address" in bridge.calls.takeLast(1))
+        }
+        bridge.overrides.clear()
+    }
+
+    @Test
+    fun passwordIsMadeOnceKeptInTheVaultAndWipedAfterEveryNativeCall() = runBlocking {
+        val vault = MemoryPasswordVault()
+        val passwords = NativeWalletPasswords(vault, random = { n -> ByteArray(n) { 0x5a } })
+        val e = nativeEngine(bridge, passwords)
+        val s = e.createMultisigSession()
+        val saved = s.save()
+        e.resumeMultisigSession(saved)
+        assertEquals(1, vault.writes)
+        assertEquals("5a".repeat(32), vault.map[NATIVE_WALLET_PASSWORD_KEY])
+        assertEquals(2, bridge.passwordArgs.size)
+        for (copy in bridge.passwordCopies) assertArrayEquals("5a".repeat(32).toByteArray(), copy)
+        for (arg in bridge.passwordArgs + bridge.openArgs) assertTrue("wiped", arg.all { it == 0.toByte() })
+        // Another password does not open the saved wallet.
+        val other = nativeEngine(bridge, NativeWalletPasswords(MemoryPasswordVault(), random = { n -> ByteArray(n) { 1 } }))
+        assertEquals(EscrowEngineException.BAD_SAVED_SESSION, code { other.resumeMultisigSession(saved) })
+    }
+
+    @Test
+    fun passwordStoreRefusesAnUnreadableOrMalformedEntryRatherThanReplacingIt() {
+        val vault = MemoryPasswordVault()
+        vault.unreadable += NATIVE_WALLET_PASSWORD_KEY
+        try {
+            NativeWalletPasswords(vault).password()
+            fail("expected refusal")
+        } catch (_: IllegalStateException) {
+        }
+        assertEquals(0, vault.writes)
+        val bad = MemoryPasswordVault().apply { map[NATIVE_WALLET_PASSWORD_KEY] = "AB".repeat(32) }
+        try {
+            NativeWalletPasswords(bad).password()
+            fail("expected refusal")
+        } catch (_: IllegalStateException) {
+        }
+        val fresh = NativeWalletPasswords(MemoryPasswordVault())
+        val a = fresh.password()
+        assertEquals(64, a.size)
+        assertArrayEquals(a, fresh.password())
+        assertNotEquals(String(a), String(NativeWalletPasswords(MemoryPasswordVault()).password()))
+    }
+
+    @Test
+    fun savedSessionIsTheWebFormAndClosedWalletsAreGone() = runBlocking {
+        val (s, _, _) = trio(4)
+        val saved = s[0].save()
+        assertEquals(1, saved.v)
+        assertTrue(java.util.Base64.getDecoder().decode(saved.keys).isNotEmpty())
+        val id = (s[0] as NativeMultisigSession).walletId
+        assertTrue(id in bridge.openWallets)
+        (s[0] as NativeMultisigSession).close()
+        assertFalse(id in bridge.openWallets)
+        assertEquals("native-error:$NATIVE_ERR_WALLET_NOT_OPEN", code { s[0].save() })
+        // Every session is its own native wallet.
+        assertEquals(3, s.map { (it as NativeMultisigSession).walletId }.toSet().size)
+        assertFalse(s[1].toString().contains(id))
+    }
+
+    @Test
+    fun stagenetSessionsGiveStagenetAddresses() = runBlocking {
+        val stagenet = nativeEngine(bridge, passwords, network = MoneroNetwork.STAGENET)
+        val s = stagenet.createMultisigSession()
+        assertEquals("create", bridge.calls.last())
+        // The fake gives mainnet-tagged addresses: a stagenet session must refuse them.
+        val (ready, _, _) = trio(4)
+        val saved = ready[0].save()
+        val reopened = stagenet.resumeMultisigSession(saved)
+        assertEquals("native-malformed-result", code { reopened.address() })
+        assertTrue(s.toString().contains("STAGENET"))
+    }
+}

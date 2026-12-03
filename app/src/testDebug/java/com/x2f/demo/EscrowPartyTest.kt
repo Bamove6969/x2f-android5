@@ -14,6 +14,7 @@ import com.x2f.demo.core.escrow.EscrowWalletEngine
 import com.x2f.demo.core.escrow.KexResult
 import com.x2f.demo.core.escrow.MultisigSession
 import com.x2f.demo.core.escrow.NativeMoneroWalletEngine
+import com.x2f.demo.core.escrow.NativeWalletPasswords
 import com.x2f.demo.core.escrow.PartyError
 import com.x2f.demo.core.escrow.PartyListener
 import com.x2f.demo.core.escrow.PartyState
@@ -109,6 +110,21 @@ class EscrowPartyTest {
             assertTrue(it.ignored.isEmpty())
         }
         assertTrue(addrs[0].startsWith("4") && addrs[0].length == 95)
+    }
+
+    @Test
+    fun threePartiesOnTheJniV2EngineReachTheSameAddressOverAWallet2ModelBridge() = runBlocking {
+        // NativeMultisigSession end to end through the party (make returns a kex message, two exchange rounds).
+        val bridge = FakeWallet2Bridge()
+        val passwords = NativeWalletPasswords(MemoryPasswordVault())
+        val nodes = ChatRole.entries.map { Node(it, NativeMoneroWalletEngine(bridge = bridge, walletPasswords = passwords)) }
+        nodes.forEach { it.party.start() }
+        pump(nodes)
+        val addrs = nodes.map { assertNotNull(it.refused ?: "", it.ready); it.ready!!.address }
+        assertEquals(1, addrs.toSet().size)
+        assertTrue(addrs[0].startsWith("4") && addrs[0].length == 95)
+        nodes.forEach { assertEquals(1, stateOf(it).session.v) }
+        assertEquals(3, bridge.calls.count { it == "create" })
     }
 
     @Test
