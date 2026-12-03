@@ -2,6 +2,7 @@ package com.x2f.demo.core.state
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.crypto.Ed25519RulingVerifier
 import com.x2f.demo.core.crypto.JcaEd25519RulingVerifier
 import com.x2f.demo.core.escrow.EscrowWalletEngine
@@ -120,7 +121,28 @@ interface LiveChatCodec {
 
     /** The plain text of [envelope], or null when this device cannot open or verify it. */
     suspend fun open(chat: String, envelope: ChatEnvelopeDto): String?
+
+    /**
+     * Called once before each read of [chat]: re-reads the chat's session from the API (which device
+     * holds the role, whether a dispute is open) and sets it up on first use. Default: a codec with no
+     * session to refresh, under which no moderator line is accepted.
+     */
+    suspend fun refresh(chat: String): LiveChatStatus = LiveChatStatus()
+
+    /**
+     * The caller has just read [chat] from its first envelope through [open] (a cold re-read);
+     * [highestOwnSeq] is the highest verified seq it saw from this device's role (null for none). Codecs
+     * whose seals need it ([ProtocolLiveChatCodec.resynced]) refuse to seal until then.
+     */
+    suspend fun resynced(chat: String, highestOwnSeq: Long?) {}
 }
+
+/**
+ * What a chat read may show (web engine.ts snapshot): [modMayPost] is the API's `disputeOpen` (a
+ * moderator line is accepted only while a dispute is open), [problem] why this device has no chat
+ * session now ([LiveChatProblem]), or null.
+ */
+data class LiveChatStatus(val modMayPost: Boolean = false, val problem: String? = null)
 
 /** X2F's fee and payroll wallets, from the build config: never from the API. */
 data class FeeWallets(val feeWallet: String, val payrollWallet: String) {
@@ -252,6 +274,8 @@ data class LiveTradeUiState(
     val trade: TradeViewDto? = null,
     val chatId: String? = null,
     val messages: List<LiveChatMessage> = emptyList(),
+    /** Why this device has no chat session now ([LiveChatProblem]), or null. */
+    val chatProblem: String? = null,
     val stream: X2fStreamState = X2fStreamState.Idle,
     val sessionProblem: LiveSessionProblem? = null,
     val ruling: RulingCheck = RulingCheck.None,
@@ -293,6 +317,11 @@ private const val ROLE_SELLER = "seller"
 private val CLOSED_STATES = setOf("released", "refunded", "cancelled")
 private val CENTS = Regex("^(0|[1-9][0-9]{0,17})$")
 private const val MAX_ENVELOPE_PAGES = 50
+private const val ROLE_MOD = "mod"
+private const val STALE_SEQ = "stale-seq"
+
+/** Most pages one cold re-read reads (web engine.ts MAX_TOTAL_PAGES). */
+private const val MAX_COLD_PAGES = 1_000
 
 // ---------------------------------------------------------------------------------------------
 // ViewModel
@@ -331,6 +360,9 @@ class LiveTradeViewModel(
     private val chatLock = Mutex()
     private val actionLock = Mutex()
     private var lastEnvelopeId: String? = null
+
+    /** The chat this room has re-read cold and resynced the codec for (guarded by [chatLock]). */
+    private var resyncedChat: String? = null
     private var handledResync: Long = events.resync.value?.connection ?: Long.MIN_VALUE
 
     /** From the stream (cleared when it leaves its terminal state) and from REST (cleared by a successful load). */
@@ -439,37 +471,101 @@ class LiveTradeViewModel(
     private suspend fun loadChat() {
         chatLock.withLock {
             try {
-                val chat = _state.value.chatId ?: api.chat.forTrade(code).chat.also { id ->
-                    _state.update { it.copy(chatId = id) }
-                }
-                val myRole = _state.value.trade?.role
-                var pages = 0
-                while (pages++ < MAX_ENVELOPE_PAGES) {
-                    val page = api.chat.envelopes(chat, after = lastEnvelopeId)
-                    if (page.envelopes.isEmpty()) break
-                    val decoded = page.envelopes.map { env ->
-                        LiveChatMessage(
-                            id = env.id,
-                            senderRole = env.senderRole,
-                            mine = env.senderRole == myRole,
-                            at = env.at,
-                            text = runCatching { chatCodec.open(chat, env) }.getOrNull(),
-                            privateLane = env.to != null,
-                        )
-                    }
-                    lastEnvelopeId = page.envelopes.last().id
-                    _state.update { s ->
-                        val known = s.messages.mapTo(HashSet()) { it.id }
-                        s.copy(messages = s.messages + decoded.filter { it.id !in known })
-                    }
-                    if (!page.more) break
-                }
+                readChatLocked(chatIdLocked(), cold = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 fail(e)
             }
         }
+    }
+
+    private suspend fun chatIdLocked(): String = _state.value.chatId ?: api.chat.forTrade(code).chat.also { id ->
+        _state.update { it.copy(chatId = id) }
+    }
+
+    /** How a read went: it reached the chat's end, and the highest verified seq seen from this device's role. */
+    private class ChatRead(val complete: Boolean, val highestOwnSeq: Long?)
+
+    /**
+     * Reads envelopes past the cursor ([cold]: from the chat's first envelope) and opens each through the
+     * codec, after refreshing the chat's session. As the web (engine.ts readAll): a moderator line is
+     * shown only once it opens, which it does only while a dispute is open; one that does not open is
+     * never shown, and outside a dispute it holds the cursor (it is read again on a later load, so it
+     * shows once a dispute opens). Lines are kept by id, in the server's order.
+     */
+    private suspend fun readChatLocked(chat: String, cold: Boolean): ChatRead {
+        val status = chatCodec.refresh(chat)
+        _state.update { it.copy(chatProblem = status.problem) }
+        val myRole = _state.value.trade?.role
+        val channel = runCatching { ChatProtocolV2.chatChannel(chat) }.getOrNull()
+        var after = if (cold) null else lastEnvelopeId
+        var cursor = after
+        var held = false
+        var highestOwn: Long? = null
+        val maxPages = if (cold) MAX_COLD_PAGES else MAX_ENVELOPE_PAGES
+        var pages = 0
+        while (pages++ < maxPages) {
+            val page = api.chat.envelopes(chat, after = after)
+            if (page.envelopes.isEmpty()) return ChatRead(true, highestOwn).also { lastEnvelopeId = cursor }
+            val decoded = ArrayList<LiveChatMessage>(page.envelopes.size)
+            for (env in page.envelopes) {
+                val text = try {
+                    chatCodec.open(chat, env)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (env.senderRole == ROLE_MOD && text == null) {
+                    if (!status.modMayPost) held = true
+                } else {
+                    decoded += LiveChatMessage(
+                        id = env.id,
+                        senderRole = env.senderRole,
+                        mine = env.senderRole == myRole,
+                        at = env.at,
+                        text = text,
+                        privateLane = env.to != null,
+                    )
+                }
+                // Only a line that opened (its signature verified) counts toward this device's own seq.
+                if (text != null && env.to == null && myRole != null && env.senderRole == myRole && channel != null) {
+                    runCatching { ChatProtocolV2.checkChatEnvelopeV2(env.envelope, channel).seq }.getOrNull()?.let { seq ->
+                        highestOwn = maxOf(highestOwn ?: seq, seq)
+                    }
+                }
+                if (!held) cursor = env.id
+            }
+            after = page.envelopes.last().id
+            lastEnvelopeId = cursor
+            _state.update { s -> s.copy(messages = mergeMessages(s.messages, decoded)) }
+            if (!page.more) return ChatRead(true, highestOwn)
+        }
+        return ChatRead(false, highestOwn)
+    }
+
+    /** [old] with [new] added by id (a known id gets the text it now opens to), in the server's id order. */
+    private fun mergeMessages(old: List<LiveChatMessage>, new: List<LiveChatMessage>): List<LiveChatMessage> {
+        val byId = LinkedHashMap<String, LiveChatMessage>()
+        old.forEach { byId[it.id] = it }
+        new.forEach { m -> byId[m.id] = byId[m.id]?.let { o -> if (o.text == null) m else o } ?: m }
+        // Stable: ids that are not numbers keep their arrival order.
+        return byId.values.sortedWith(compareBy(nullsLast()) { it.id.toBigIntegerOrNull() })
+    }
+
+    /**
+     * A cold re-read of [chat] from its first envelope through the codec, then [LiveChatCodec.resynced]
+     * with the highest own seq it verified: what [ProtocolLiveChatCodec] needs before it seals on a new,
+     * lost or reset state, so no seq this device already sent is sealed again. Null when done, else the
+     * refusal.
+     */
+    private suspend fun resyncLocked(chat: String): String? {
+        val read = readChatLocked(chat, cold = true)
+        if (!read.complete) return "chat-too-long"
+        chatCodec.resynced(chat, read.highestOwnSeq)
+        resyncedChat = chat
+        return null
     }
 
     /** The ruling check, the payout prompt, the Mark Paid block and the release gate, from this device's own facts. */
@@ -635,27 +731,50 @@ class LiveTradeViewModel(
         LiveActionResult.Done
     }
 
-    /** Seals [text] on the device and posts it to the trade's chat, then reads new envelopes. */
+    /**
+     * Seals [text] on the device and posts it to the trade's chat, then reads new envelopes. The text is
+     * sent as typed, not trimmed (web ChatPanel sends its draft as is; only a blank one is not sent).
+     * Before the first send on the chat in this room, and again whenever the codec says its state was
+     * reset, the chat is re-read cold and [LiveChatCodec.resynced] called. A post the API refuses as
+     * `stale-seq` is sealed again once, after reading what is new (web engine.ts `post`).
+     */
     suspend fun sendChat(text: String): LiveActionResult = action(LiveTradeAction.SEND_CHAT) {
-        val body = text.trim()
-        if (body.isEmpty()) return@action LiveActionResult.Refused("empty")
-        val chat = _state.value.chatId ?: run {
-            loadChat()
-            _state.value.chatId
-        } ?: return@action LiveActionResult.Refused("no-chat")
-        val envelope = try {
-            chatCodec.seal(chat, body)
-        } catch (e: LiveChatUnavailableException) {
-            return@action LiveActionResult.Refused(e.reason)
-        }
-        try {
-            api.chat.postEnvelope(chat, envelope)
-        } catch (e: X2fApiException) {
-            fail(e)
-            return@action LiveActionResult.Failed(e.error.code)
+        if (text.isBlank()) return@action LiveActionResult.Refused("empty")
+        if (_state.value.trade == null) return@action LiveActionResult.Refused("not-loaded")
+        val chat = chatLock.withLock { chatIdLocked() }
+        for (attempt in 0..1) {
+            val envelope = try {
+                sealResynced(chat, text)
+            } catch (e: LiveChatUnavailableException) {
+                return@action LiveActionResult.Refused(e.reason)
+            }
+            try {
+                api.chat.postEnvelope(chat, envelope)
+            } catch (e: X2fApiException) {
+                if (attempt == 0 && e.status == 409 && e.error.code == STALE_SEQ) {
+                    loadChat()
+                    continue
+                }
+                fail(e)
+                return@action LiveActionResult.Failed(e.error.code)
+            }
+            break
         }
         loadChat()
         LiveActionResult.Done
+    }
+
+    /** Seals under [chatLock], resyncing first when this room has not yet (or the codec's state was reset). */
+    private suspend fun sealResynced(chat: String, text: String): JsonObject = chatLock.withLock {
+        if (resyncedChat != chat) resyncLocked(chat)?.let { throw LiveChatUnavailableException(it) }
+        try {
+            chatCodec.seal(chat, text)
+        } catch (e: LiveChatUnavailableException) {
+            if (e.reason != ProtocolLiveChatCodec.RESYNC_REQUIRED) throw e
+            resyncedChat = null
+            resyncLocked(chat)?.let { throw LiveChatUnavailableException(it) }
+            chatCodec.seal(chat, text)
+        }
     }
 
     /**

@@ -299,7 +299,8 @@ class LiveTradeViewModelTest {
         loaded(vm)
         assertEquals(LiveActionResult.Done, runBlocking { vm.sendChat("  hello  ") })
         val post = synchronized(requests) { requests.single { it.url.encodedPath == "/v1/chats/chat1/envelopes" && it.method == HttpMethod.Post } }
-        assertEquals("""{"box":"sealed:hello"}""", (post.body as TextContent).text)
+        // Sent as typed, as the web's composer does (only a blank draft is not sent).
+        assertEquals("""{"box":"sealed:  hello  "}""", (post.body as TextContent).text)
         assertEquals(LiveActionResult.Refused("empty"), runBlocking { vm.sendChat("   ") })
     }
 

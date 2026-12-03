@@ -33,6 +33,8 @@ object UnavailableLiveChatCodec : LiveChatCodec {
     override suspend fun seal(chat: String, text: String): JsonObject = throw LiveChatUnavailableException(REASON)
 
     override suspend fun open(chat: String, envelope: ChatEnvelopeDto): String? = null
+
+    override suspend fun refresh(chat: String): LiveChatStatus = LiveChatStatus(problem = REASON)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -267,7 +269,7 @@ class ProtocolLiveChatCodec(
      * highest seq seen from this device's role (null for none). Until then [seal] refuses with
      * [RESYNC_REQUIRED], so a seq this device already sent is never sealed again.
      */
-    suspend fun resynced(chat: String, highestOwnSeq: Long?) {
+    override suspend fun resynced(chat: String, highestOwnSeq: Long?) {
         val s = sessions.session(chat) ?: throw LiveChatUnavailableException(UnavailableLiveChatCodec.REASON)
         lock.withLock {
             if (!states.resynced(s.channel, highestOwnSeq)) throw LiveChatUnavailableException(RESYNC_REQUIRED)
@@ -294,7 +296,8 @@ class ProtocolLiveChatCodec(
             // again with the guard untouched. Anything else under a known id is refused.
             if (known.from != header.from.wire || known.seq != header.seq || known.sig != header.sig) return null
             return try {
-                ChatProtocolV2.openChatMessage(body, ChatState.new(s.channel), s.participants, s.tk, s.modMayPost).first.text
+                // A moderator line the guard took during a dispute is shown again after it (web engine.ts reopen).
+                ChatProtocolV2.openChatMessage(body, ChatState.new(s.channel), s.participants, s.tk, modMayPost = true).first.text
             } catch (_: ChatProtocolException) {
                 null
             }

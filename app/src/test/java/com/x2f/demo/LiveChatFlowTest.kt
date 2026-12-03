@@ -1,0 +1,611 @@
+package com.x2f.demo
+
+import com.x2f.demo.core.crypto.ChatIdentity
+import com.x2f.demo.core.crypto.ChatParticipants
+import com.x2f.demo.core.crypto.ChatProtocolV2
+import com.x2f.demo.core.crypto.ChatPublicKeys
+import com.x2f.demo.core.crypto.ChatRole
+import com.x2f.demo.core.crypto.ChatSodium
+import com.x2f.demo.core.crypto.ChatState
+import com.x2f.demo.core.crypto.ModAttestation
+import com.x2f.demo.core.escrow.LocalEscrowVault
+import com.x2f.demo.core.network.X2fApiEndpoints
+import com.x2f.demo.core.network.X2fCookieJar
+import com.x2f.demo.core.network.X2fSite
+import com.x2f.demo.core.security.PayoutPinStore
+import com.x2f.demo.core.state.FeeWallets
+import com.x2f.demo.core.state.LiveActionResult
+import com.x2f.demo.core.state.LiveChatProblem
+import com.x2f.demo.core.state.LiveChatVault
+import com.x2f.demo.core.state.LiveTradeConfig
+import com.x2f.demo.core.state.LiveTradeGraph
+import com.x2f.demo.core.state.LiveTradeViewModel
+import com.x2f.demo.core.state.UnavailableLiveChatCodec
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.Headers
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Collections
+
+/**
+ * The live trade chat end to end, over MockEngine and the real crypto: LiveTradeGraph.create wires
+ * ApiLiveChatSessionSource + ProtocolLiveChatCodec; a fake API plays the server (identity proof and key
+ * record checked as chat/routes.ts does, `stale-seq` enforced) and moderation (it signs the chat
+ * attestation over the registered identities with a test key the build pins). The peer (seller), the
+ * moderator, their lines, the chat key and the peer's key record are the web's golden vectors
+ * (chat-v2-vectors.json); this device is the vectors' buyer when the test pins its seed.
+ */
+class LiveChatFlowTest {
+    // ----- golden vectors ------------------------------------------------------------------------
+
+    private val v = Json.parseToJsonElement(resource("chat-v2-vectors.json")).jsonObject
+    private val att = Json.parseToJsonElement(resource("attestation-vectors.json")).jsonObject
+    private val ids = v.getValue("identities").jsonArray.associate {
+        val o = it.jsonObject
+        o.getValue("label").jsonPrimitive.content to o.getValue("seed").jsonPrimitive.content
+    }
+    private val chatV = v.getValue("chat").jsonObject
+    private val chat = chatV.getValue("code").jsonPrimitive.content
+    private val channel = chatV.getValue("channel").jsonPrimitive.content
+    private val tk = chatV.getValue("tk").jsonPrimitive.content.unhex()
+    private val seller = ChatIdentity.fromSeed(ids.getValue("seller").unhex())
+    private val mod = ChatIdentity.fromSeed(ids.getValue("mod").unhex())
+    private val goldenBuyerSeed = ids.getValue("buyer")
+
+    private fun resource(name: String) = javaClass.classLoader!!.getResourceAsStream(name)!!.bufferedReader().use { it.readText() }
+
+    private fun String.unhex(): ByteArray = ByteArray(length / 2) { i -> substring(2 * i, 2 * i + 2).toInt(16).toByte() }
+
+    private fun ByteArray.hex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    private fun sealVector(name: String): JsonElement = Json.parseToJsonElement(
+        v.getValue("seal").jsonArray.map { it.jsonObject }.first { it.getValue("name").jsonPrimitive.content == name }.getValue("envelopeJson").jsonPrimitive.content,
+    )
+
+    private fun keyRecordVector(name: String): JsonObject = Json.parseToJsonElement(
+        v.getValue("keyRecord").jsonObject.getValue("cases").jsonArray.map { it.jsonObject }
+            .first { it.getValue("name").jsonPrimitive.content == name }.getValue("recordJson").jsonPrimitive.content,
+    ).jsonObject
+
+    private val modLine = Json.parseToJsonElement(v.getValue("modEnvelope").jsonObject.getValue("envelopeJson").jsonPrimitive.content)
+
+    // ----- the build's pinned moderation key (a test key; real Ed25519) ---------------------------
+
+    private val modKeys = ChatSodium.ed25519KeyPairFromSeed(ByteArray(32) { 7 })
+    private val modPublic = modKeys.first.hex()
+    private val otherKeys = ChatSodium.ed25519KeyPairFromSeed(ByteArray(32) { 9 })
+    private val issuedAt = "2026-12-01T12:00:00.000Z"
+    private val now = ModAttestation.isoMs(issuedAt)!! + 60_000
+
+    // ----- fake API ------------------------------------------------------------------------------
+
+    private class Env(val id: Long, val senderRole: String, val envelope: JsonElement)
+
+    private val requests = Collections.synchronizedList(mutableListOf<Triple<HttpMethod, String, String?>>())
+
+    /** The buyer's registered identity (what this device posted), or one pre-set by a test. */
+    @Volatile private var registered: JsonObject? = null
+    @Volatile private var mySignPublicOverride: String? = null
+    @Volatile private var disputeOpen = false
+
+    /** `ok` | `pending` | `refused` | `wrong-key` | `golden` */
+    @Volatile private var attestMode = "ok"
+    @Volatile private var keyRecord: JsonObject? = null
+
+    /** When set, a POST /key loses the race: this record lands first (the peer's) and the post is 409. */
+    @Volatile private var peerWinsRace: JsonObject? = null
+    private val envelopes = Collections.synchronizedList(mutableListOf<Env>())
+    private var nextId = 100L
+    private val pageSize = 2
+
+    private fun store(senderRole: String, envelope: JsonElement): Long = synchronized(envelopes) {
+        val id = nextId++
+        envelopes += Env(id, senderRole, envelope)
+        id
+    }
+
+    private fun participants(): ChatParticipants {
+        val b = registered!!
+        return ChatParticipants(
+            ChatPublicKeys(b.getValue("signPublic").jsonPrimitive.content, b.getValue("boxPublic").jsonPrimitive.content),
+            seller.publicKeys,
+            mod.publicKeys,
+        )
+    }
+
+    private fun keys(k: ChatPublicKeys) = JsonObject(mapOf("signPublic" to JsonPrimitive(k.signPublic), "boxPublic" to JsonPrimitive(k.boxPublic)))
+
+    /** What moderation signs once both traders registered: exactly the chat channel, no terms. */
+    private fun attestationBody(): JsonObject {
+        val p = participants()
+        return JsonObject(
+            mapOf(
+                "v" to JsonPrimitive(1),
+                "trade" to JsonPrimitive(chat),
+                "channels" to JsonObject(mapOf("chat" to JsonPrimitive(channel))),
+                "participants" to JsonObject(mapOf("buyer" to keys(p.buyer), "seller" to keys(p.seller), "mod" to keys(p.mod))),
+                "issuedAt" to JsonPrimitive(issuedAt),
+            ),
+        )
+    }
+
+    private fun signed(body: JsonObject, secret: ByteArray) =
+        JsonObject(mapOf("attestation" to body, "sig" to JsonPrimitive(ChatSodium.ed25519Sign(secret, ModAttestation.attestationBytes(body)).hex())))
+
+    private fun api(): X2fApiEndpoints {
+        val engine = MockEngine { req ->
+            val path = req.url.encodedPath
+            val body = (req.body as? TextContent)?.text
+            requests += Triple(req.method, path + (req.url.parameters["after"]?.let { "?after=$it" } ?: ""), body)
+            val json = Headers.build { append(HttpHeaders.ContentType, "application/json") }
+            fun ok(o: JsonElement, s: HttpStatusCode = HttpStatusCode.OK) = respond(o.toString(), s, json)
+            fun err(s: HttpStatusCode, code: String) = respond("""{"error":"$code"}""", s, json)
+            val get = req.method == HttpMethod.Get
+            when {
+                path == "/v1/trades/$TRADE" -> respond(TRADE_VIEW, HttpStatusCode.OK, json)
+                path == "/v1/trades/$TRADE/ruling-statement" -> respond("", HttpStatusCode.NoContent)
+                path == "/v1/trades/$TRADE/chat" -> respond("""{"chat":"$chat","role":"buyer"}""", HttpStatusCode.OK, json)
+                path == "/v1/chats/$chat" -> {
+                    val mine = mySignPublicOverride ?: registered?.get("signPublic")?.jsonPrimitive?.content
+                    ok(
+                        JsonObject(
+                            mapOf(
+                                "chat" to JsonPrimitive(chat), "role" to JsonPrimitive("buyer"), "offerId" to JsonPrimitive("o1"),
+                                "disputeOpen" to JsonPrimitive(disputeOpen), "mySignPublic" to (mine?.let { JsonPrimitive(it) } ?: JsonNull),
+                                "createdAt" to JsonPrimitive(issuedAt),
+                            ),
+                        ),
+                    )
+                }
+                path == "/v1/chats/$chat/identity" -> {
+                    val b = Json.parseToJsonElement(body!!).jsonObject
+                    // chat/routes.ts: the proof over chatIdentityProofBytes, then one identity per role.
+                    val proofOk = ChatSodium.ed25519Verify(
+                        b.getValue("proof").jsonPrimitive.content.unhex(),
+                        ChatProtocolV2.chatIdentityProofBytes(chat, ChatRole.BUYER, b.getValue("signPublic").jsonPrimitive.content, b.getValue("boxPublic").jsonPrimitive.content),
+                        b.getValue("signPublic").jsonPrimitive.content.unhex(),
+                    )
+                    when {
+                        !proofOk -> err(HttpStatusCode.BadRequest, "bad-proof")
+                        registered != null -> err(HttpStatusCode.Conflict, "identity-exists")
+                        else -> {
+                            registered = b
+                            respond("""{"ok":true,"role":"buyer"}""", HttpStatusCode.Created, json)
+                        }
+                    }
+                }
+                path == "/v1/chats/$chat/attestation" -> when {
+                    attestMode == "refused" -> err(HttpStatusCode.Conflict, "attestation-refused")
+                    attestMode == "pending" || registered == null -> respond("""{"status":"pending"}""", HttpStatusCode.Accepted, json)
+                    attestMode == "wrong-key" -> ok(signed(attestationBody(), otherKeys.second))
+                    attestMode == "golden" -> {
+                        val c = att.getValue("cases").jsonArray.map { it.jsonObject }.first { it.getValue("name").jsonPrimitive.content == "valid-chat-buyer" }
+                        ok(JsonObject(mapOf("attestation" to c.getValue("attestation"), "sig" to c.getValue("sig"))))
+                    }
+                    else -> ok(signed(attestationBody(), modKeys.second))
+                }
+                path == "/v1/chats/$chat/key" && get -> keyRecord?.let { ok(JsonObject(mapOf("record" to it))) } ?: err(HttpStatusCode.NotFound, "no-key")
+                path == "/v1/chats/$chat/key" -> {
+                    peerWinsRace?.let {
+                        keyRecord = it
+                        peerWinsRace = null
+                    }
+                    if (keyRecord != null) {
+                        err(HttpStatusCode.Conflict, "key-exists")
+                    } else {
+                        val rec = try {
+                            ChatProtocolV2.verifyChatKeyRecord(Json.parseToJsonElement(body!!), channel, participants())
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (rec == null || rec.getValue("by").jsonPrimitive.content != "buyer") {
+                            err(HttpStatusCode.BadRequest, "bad-key-record")
+                        } else {
+                            keyRecord = rec
+                            respond("""{"ok":true}""", HttpStatusCode.Created, json)
+                        }
+                    }
+                }
+                path == "/v1/chats/$chat/envelopes" && get -> {
+                    val after = req.url.parameters["after"]?.toLong() ?: 0L
+                    val rest = synchronized(envelopes) { envelopes.filter { it.id > after } }
+                    val page = rest.take(pageSize)
+                    ok(
+                        JsonObject(
+                            mapOf(
+                                "envelopes" to JsonArray(
+                                    page.map {
+                                        JsonObject(
+                                            mapOf(
+                                                "id" to JsonPrimitive(it.id.toString()), "senderRole" to JsonPrimitive(it.senderRole), "to" to JsonNull,
+                                                "envelope" to it.envelope, "at" to JsonPrimitive(issuedAt),
+                                            ),
+                                        )
+                                    },
+                                ),
+                                "more" to JsonPrimitive(rest.size > pageSize),
+                            ),
+                        ),
+                    )
+                }
+                path == "/v1/chats/$chat/envelopes" -> {
+                    val e = Json.parseToJsonElement(body!!)
+                    // chat/routes.ts: a keyed chat takes v2 only, from the session's role, seq above its last.
+                    val h = ChatProtocolV2.checkChatEnvelopeV2(e, channel)
+                    val top = synchronized(envelopes) {
+                        envelopes.filter { it.senderRole == "buyer" }.maxOfOrNull { ChatProtocolV2.checkChatEnvelopeV2(it.envelope, channel).seq }
+                    }
+                    if (h.from != ChatRole.BUYER) err(HttpStatusCode.BadRequest, "bad-envelope")
+                    else if (top != null && h.seq <= top) err(HttpStatusCode.Conflict, "stale-seq")
+                    else respond("""{"id":"${store("buyer", e)}"}""", HttpStatusCode.Created, json)
+                }
+                else -> err(HttpStatusCode.NotFound, "not-found")
+            }
+        }
+        return X2fApiEndpoints(trader = X2fSite(baseUrlProvider = { "https://x2f.example" }), engine = engine)
+    }
+
+    // ----- device --------------------------------------------------------------------------------
+
+    private class MemVault : LiveChatVault, LocalEscrowVault {
+        val map = java.util.concurrent.ConcurrentHashMap<String, String>()
+        override fun read(key: String): String? = map[key]
+        override fun write(key: String, value: String) {
+            map[key] = value
+        }
+        override fun remove(key: String) {
+            map.remove(key)
+        }
+    }
+
+    private val chatVault = MemVault()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val graphs = mutableListOf<LiveTradeGraph>()
+
+    @After
+    fun tearDown() {
+        graphs.forEach { it.close() }
+        scope.cancel()
+    }
+
+    private fun graph(modKey: String = modPublic, seed: String? = null): LiveTradeGraph = LiveTradeGraph.create(
+        pinVault = PayoutPinStoreTest.FakePinVault(),
+        escrowVault = MemVault(),
+        api = api(),
+        cookies = X2fCookieJar(),
+        baseUrlProvider = { "https://x2f.example" },
+        scope = scope,
+        config = LiveTradeConfig(modKey, FeeWallets("feeWalletPlaceholder", "payrollWalletPlaceholder")),
+        connector = { _, _ -> awaitCancellation() },
+        chatVault = chatVault,
+        chatClock = { now },
+        chatSeed = { seed?.unhex() ?: ChatSodium.randomBytes(32) },
+    ).also { graphs += it }
+
+    private fun room(g: LiveTradeGraph = graph()): LiveTradeViewModel = g.roomFor(TRADE)
+
+    private fun await(vm: LiveTradeViewModel, what: String, ok: () -> Boolean) = runBlocking {
+        try {
+            withTimeout(5_000) { while (!ok()) delay(10) }
+        } catch (e: Exception) {
+            throw AssertionError("timed out waiting for $what; state=${vm.state.value}", e)
+        }
+    }
+
+    private fun loaded(vm: LiveTradeViewModel) = await(vm, "trade and chat") {
+        val s = vm.state.value
+        !s.loading && s.trade != null && s.chatId != null && count(HttpMethod.Get, "/v1/chats/$chat/envelopes") >= 1
+    }
+
+    private fun count(m: HttpMethod, path: String) = synchronized(requests) { requests.count { it.first == m && it.second.substringBefore('?') == path } }
+
+    private fun posted(path: String) = synchronized(requests) { requests.filter { it.first == HttpMethod.Post && it.second == path }.map { it.third!! } }
+
+    private fun ownSeqs() = synchronized(envelopes) { envelopes.filter { it.senderRole == "buyer" }.map { ChatProtocolV2.checkChatEnvelopeV2(it.envelope, channel).seq } }
+
+    /** The peer (the vectors' seller) opens a line with the chat key, as the web would. */
+    private fun peerOpens(e: JsonElement, key: ByteArray = tk): String =
+        ChatProtocolV2.openChatMessage(e, ChatState.new(channel), participants(), key, modMayPost = false).first.text
+
+    private fun lastOwn(): JsonElement = synchronized(envelopes) { envelopes.last { it.senderRole == "buyer" }.envelope }
+
+    private fun send(vm: LiveTradeViewModel, text: String) = runBlocking { vm.sendChat(text) }
+
+    private fun noChatTraffic() {
+        assertEquals(0, count(HttpMethod.Get, "/v1/chats/$chat/key"))
+        assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/key"))
+        assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
+    }
+
+    // ----- attestation gate ----------------------------------------------------------------------
+
+    @Test
+    fun attestationRefusedByModeration_noChat_nothingKeyedOrSent() {
+        attestMode = "refused"
+        synchronized(envelopes) { store("seller", sealVector("seller-unicode")) }
+        val vm = room()
+        loaded(vm)
+        await(vm, "problem") { vm.state.value.chatProblem == LiveChatProblem.REFUSED && vm.state.value.messages.isNotEmpty() }
+        assertNull(vm.state.value.messages.single().text)
+        assertEquals(LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
+        noChatTraffic()
+    }
+
+    @Test
+    fun attestationSignedByAnotherKey_orNamingOtherIdentities_isRefused_noChat() {
+        for (mode in listOf("wrong-key", "golden")) {
+            attestMode = mode
+            registered = null
+            requests.clear()
+            chatVault.map.clear()
+            // golden: the web's own signed chat attestation (another chat, other identities), with the build
+            // pinning the key that really signed it: the signature checks out, the slot does not (not-me).
+            val key = if (mode == "golden") att.getValue("modSigningPublic").jsonPrimitive.content else modPublic
+            val vm = room(graph(modKey = key))
+            loaded(vm)
+            await(vm, "problem $mode") { vm.state.value.chatProblem == LiveChatProblem.SECURITY }
+            assertEquals(mode, LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
+            noChatTraffic()
+            // Nothing unverified was kept: no attestation in the vault.
+            assertFalse(mode, chatVault.map.values.any { it.contains("\"attestation\"") })
+        }
+    }
+
+    @Test
+    fun unconfiguredBuild_isTheUnavailableCodec_andMakesNoChatSessionRequest() {
+        val g = graph(modKey = "")
+        assertEquals(UnavailableLiveChatCodec, g.chatCodec)
+        val vm = room(g)
+        loaded(vm)
+        assertEquals(UnavailableLiveChatCodec.REASON, vm.state.value.chatProblem)
+        assertEquals(LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
+        assertEquals(0, count(HttpMethod.Get, "/v1/chats/$chat"))
+        assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/identity"))
+        assertTrue(chatVault.map.isEmpty())
+        noChatTraffic()
+    }
+
+    @Test
+    fun attestationPending_waitsWithoutKeying_thenComesUpOnTheNextRead() {
+        attestMode = "pending"
+        val vm = room()
+        loaded(vm)
+        await(vm, "pending") { vm.state.value.chatProblem == LiveChatProblem.PENDING }
+        noChatTraffic()
+        attestMode = "ok"
+        vm.refresh()
+        await(vm, "ready") { vm.state.value.chatProblem == null && count(HttpMethod.Post, "/v1/chats/$chat/key") == 1 }
+    }
+
+    // ----- identity ------------------------------------------------------------------------------
+
+    @Test
+    fun registersTheChatIdentity_withTheWebsExactBody_onceAndKeepsItsSeedInTheVault() {
+        val vm = room()
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null }
+        val body = Json.parseToJsonElement(posted("/v1/chats/$chat/identity").single()).jsonObject
+        assertEquals(setOf("signPublic", "boxPublic", "proof"), body.keys)
+        val seedHex = chatVault.map.getValue("x2f.chat.identity.v1.$chat")
+        val me = ChatIdentity.fromSeed(seedHex.unhex())
+        assertEquals(me.signPublic, body.getValue("signPublic").jsonPrimitive.content)
+        assertEquals(me.boxPublic, body.getValue("boxPublic").jsonPrimitive.content)
+        assertEquals(ChatProtocolV2.signChatIdentity(me, chat, ChatRole.BUYER), body.getValue("proof").jsonPrimitive.content)
+        // Registered once: later reads (and a new room on the same vault) do not post it again.
+        vm.refresh()
+        await(vm, "second read") { count(HttpMethod.Get, "/v1/chats/$chat") >= 2 }
+        loaded(room(graph()))
+        assertEquals(1, posted("/v1/chats/$chat/identity").size)
+        // The vault never holds the chat key, only its fingerprint.
+        assertFalse(chatVault.map.values.any { it.contains(chatV.getValue("tk").jsonPrimitive.content) })
+    }
+
+    @Test
+    fun anotherDeviceHoldsTheRole_noIdentityIsMadeOrPosted() {
+        mySignPublicOverride = mod.signPublic
+        val vm = room()
+        loaded(vm)
+        await(vm, "other device") { vm.state.value.chatProblem == LiveChatProblem.OTHER_DEVICE }
+        assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/identity"))
+        assertFalse(chatVault.map.containsKey("x2f.chat.identity.v1.$chat"))
+        assertEquals(LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
+        noChatTraffic()
+    }
+
+    // ----- key record ----------------------------------------------------------------------------
+
+    @Test
+    fun keyRecordCreatedByUs_isPostedSigned_andThePeerReadsOurLineWithIt() {
+        val vm = room()
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null }
+        val record = Json.parseToJsonElement(posted("/v1/chats/$chat/key").single())
+        // The peer checks it against the attested buyer identity and opens its own copy of the key.
+        val peerTk = ChatProtocolV2.chatKeyOf(record, channel, ChatRole.SELLER, seller, participants())
+        assertEquals(record.jsonObject.getValue("tkh").jsonPrimitive.content, ChatProtocolV2.chatKeyHash(peerTk))
+        assertEquals(LiveActionResult.Done, send(vm, "  hi there  "))
+        assertEquals("  hi there  ", peerOpens(lastOwn(), peerTk))
+        assertEquals(listOf(0L), ownSeqs())
+        // Our own line reads back in the room.
+        await(vm, "own line") { vm.state.value.messages.any { it.mine && it.text == "  hi there  " } }
+    }
+
+    @Test
+    fun keyRecordCreatedByThePeer_isVerifiedAndUsed_goldenRecordAndLines() {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        synchronized(envelopes) { store("seller", sealVector("seller-unicode")) }
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        val expected = v.getValue("seal").jsonArray.map { it.jsonObject }.first { it.getValue("name").jsonPrimitive.content == "seller-unicode" }.getValue("text").jsonPrimitive.content
+        await(vm, "peer line") { vm.state.value.messages.singleOrNull()?.text == expected }
+        assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/key"))
+        assertEquals(LiveActionResult.Done, send(vm, "reply"))
+        assertEquals("reply", peerOpens(lastOwn()))
+    }
+
+    @Test
+    fun keyRecordRace_thePeersWins_andIsTheOneUsed() {
+        peerWinsRace = keyRecordVector("fixed-buyer-reads")
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null }
+        assertEquals(1, count(HttpMethod.Post, "/v1/chats/$chat/key"))
+        assertEquals(LiveActionResult.Done, send(vm, "after the race"))
+        assertEquals("after the race", peerOpens(lastOwn()))
+    }
+
+    @Test
+    fun aForgedKeyRecord_isASecurityFailure_andNothingIsRead() {
+        keyRecord = keyRecordVector("signed-by-stranger")
+        synchronized(envelopes) { store("seller", sealVector("seller-unicode")) }
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "security") { vm.state.value.chatProblem == LiveChatProblem.SECURITY && vm.state.value.messages.isNotEmpty() }
+        assertNull(vm.state.value.messages.single().text)
+        assertEquals(LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
+        assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
+    }
+
+    // ----- send, cold re-read and resync ---------------------------------------------------------
+
+    @Test
+    fun send_afterAColdReRead_goesPastEverySeqThisDeviceSent_andSendsTheTextUntrimmed() {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        // This identity's earlier lines (the web vectors' buyer, seqs 0..2) and the peer's, over 3 pages.
+        synchronized(envelopes) {
+            listOf("buyer-hello", "buyer-allowed-hidden", "buyer-bucket-edge-255").forEach { store("buyer", sealVector(it)) }
+            store("seller", sealVector("seller-unicode"))
+        }
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "four lines") { vm.state.value.messages.count { it.text != null } == 4 }
+        val before = synchronized(requests) { requests.size }
+        assertEquals(LiveActionResult.Done, send(vm, "  spaced  "))
+        // The send re-read the chat from its first envelope (no `after`) before posting.
+        val after = synchronized(requests) { requests.drop(before) }
+        val coldRead = after.indexOfFirst { it.first == HttpMethod.Get && it.second == "/v1/chats/$chat/envelopes" }
+        val post = after.indexOfFirst { it.first == HttpMethod.Post && it.second == "/v1/chats/$chat/envelopes" }
+        assertTrue("cold read before the post: $after", coldRead in 0 until post)
+        assertEquals(listOf(0L, 1L, 2L, 3L), ownSeqs())
+        assertEquals("  spaced  ", peerOpens(lastOwn()))
+        // A blank line is not sent.
+        assertEquals(LiveActionResult.Refused("empty"), send(vm, " \n "))
+    }
+
+    @Test
+    fun afterAStateReset_theNextSendColdReadsAgain_andNeverReusesASeq() {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        synchronized(envelopes) { listOf("buyer-hello", "buyer-allowed-hidden").forEach { store("buyer", sealVector(it)) } }
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        assertEquals(LiveActionResult.Done, send(vm, "one"))
+        assertEquals(listOf(0L, 1L, 2L), ownSeqs())
+        // The saved chat state is lost (a cleared or corrupt record): the codec must not seal from seq 0.
+        assertNotNull(chatVault.map.remove("x2f.chat.state.v2.$channel"))
+        assertEquals(LiveActionResult.Done, send(vm, "two"))
+        assertEquals(listOf(0L, 1L, 2L, 3L), ownSeqs())
+        assertEquals("two", peerOpens(lastOwn()))
+        // A corrupt one, the same.
+        chatVault.map["x2f.chat.state.v2.$channel"] = "{not json"
+        assertEquals(LiveActionResult.Done, send(vm, "three"))
+        assertEquals(listOf(0L, 1L, 2L, 3L, 4L), ownSeqs())
+    }
+
+    @Test
+    fun reload_aNewProcessOnTheSameVault_reVerifiesShowsTheChatAgainAndGoesOn() {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        synchronized(envelopes) { store("seller", sealVector("seller-unicode")) }
+        val first = room(graph(seed = goldenBuyerSeed))
+        loaded(first)
+        assertEquals(LiveActionResult.Done, send(first, "before restart"))
+        graphs.forEach { it.close() }
+        val attestationReads = count(HttpMethod.Get, "/v1/chats/$chat/attestation")
+        // A new process: nothing in memory, the same vault (identity, record with the pinned tkh, state).
+        val vm = room(graph(seed = null))
+        loaded(vm)
+        await(vm, "lines again") { vm.state.value.messages.map { it.text } .let { it.size == 2 && it.all { t -> t != null } } }
+        assertEquals("before restart", vm.state.value.messages.last { it.mine }.text)
+        // The stored attestation is verified again on the device, not fetched again; nothing re-registered.
+        assertEquals(attestationReads, count(HttpMethod.Get, "/v1/chats/$chat/attestation"))
+        assertEquals(1, posted("/v1/chats/$chat/identity").size)
+        assertEquals(LiveActionResult.Done, send(vm, "after restart"))
+        assertEquals(listOf(0L, 1L), ownSeqs())
+        assertEquals("after restart", peerOpens(lastOwn()))
+    }
+
+    @Test
+    fun reload_whenTheServerSwapsTheKeyRecord_thePinRefusesIt() {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        loaded(room(graph(seed = goldenBuyerSeed)))
+        graphs.forEach { it.close() }
+        // A validly signed record (by the attested seller) of ANOTHER key: the API cannot change the chat key.
+        keyRecord = ChatProtocolV2.makeChatKeyRecord(channel, ChatRole.SELLER, chatV.getValue("otherTk").jsonPrimitive.content.unhex(), seller, participants())
+        val vm = room(graph())
+        loaded(vm)
+        await(vm, "security") { vm.state.value.chatProblem == LiveChatProblem.SECURITY }
+        assertEquals(LiveActionResult.Refused(UnavailableLiveChatCodec.REASON), send(vm, "hello"))
+        assertEquals(0, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
+    }
+
+    // ----- moderator lines -----------------------------------------------------------------------
+
+    @Test
+    fun aModeratorLine_isShownOnlyOnceADisputeIsOpen_andStaysAfterItCloses() {
+        keyRecord = keyRecordVector("fixed-buyer-reads")
+        synchronized(envelopes) {
+            store("mod", modLine)
+            store("seller", sealVector("seller-unicode"))
+        }
+        val vm = room(graph(seed = goldenBuyerSeed))
+        loaded(vm)
+        await(vm, "peer line") { vm.state.value.messages.any { it.senderRole == "seller" && it.text != null } }
+        // No dispute: the moderator's line is not shown at all (not even as unreadable).
+        assertTrue(vm.state.value.messages.none { it.senderRole == "mod" })
+        disputeOpen = true
+        vm.refresh()
+        await(vm, "mod line") { vm.state.value.messages.any { it.senderRole == "mod" && it.text == "A moderator has joined." } }
+        // In the server's order: the moderator's line first.
+        assertEquals("mod", vm.state.value.messages.first().senderRole)
+        // The dispute closes: a line the device took during it is still shown, after a restart too.
+        disputeOpen = false
+        graphs.forEach { it.close() }
+        val again = room(graph())
+        loaded(again)
+        await(again, "mod line after") { again.state.value.messages.any { it.senderRole == "mod" && it.text == "A moderator has joined." } }
+    }
+
+    private companion object {
+        const val TRADE = "WXYZ-2345-6789-ABCD"
+        val TRADE_VIEW = """{"code":"$TRADE","role":"buyer","poster":"seller","state":"secured",
+            "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"interac","amountAtomic":"1000",
+            "fiatCents":"12345","lockedRate":{"currency":"CAD","centsPerXmr":"20000"},"maxFiatCents":"12345",
+            "receivedAtomic":"1000","takenAt":"2026-12-01T00:00:00.000Z","serverNow":"2026-12-01T00:00:00.000Z"}"""
+    }
+}
