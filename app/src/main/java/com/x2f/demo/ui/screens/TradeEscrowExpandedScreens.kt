@@ -1053,7 +1053,7 @@ fun AppealNoticeScreen(
             title = "Round 2 Appeal",
             subtitle = "Trade ${trade.code} · Senior review",
             onBack = onBack,
-            badge = "48h window",
+            badge = "72h window",
             badgeColor = x2f.mod,
         )
 
@@ -1066,7 +1066,9 @@ fun AppealNoticeScreen(
             )
             Spacer(Modifier.height(10.dp))
             X2fFactRow(label = "Reviewer", value = "Senior mod (reassigned)", valueColor = x2f.mod)
-            X2fFactRow(label = "Appeal window", value = "48 hours from Round 1", mono = true)
+            X2fFactRow(label = "Dispute window", value = "72h after trade closes", mono = true)
+            X2fFactRow(label = "Appeal window", value = "72h after dispute closes (cutoff)", mono = true)
+            X2fFactRow(label = "Retention", value = "Sanitized · auto-deleted at 90d (or sooner)")
             X2fFactRow(label = "Escrow status", value = "Frozen until ruling", valueColor = x2f.caution)
             X2fFactRow(label = "Finality", value = "Round 2 ruling is binding")
         }
@@ -1080,7 +1082,7 @@ fun AppealNoticeScreen(
         X2fCard {
             ExpandedChecklistRow(
                 label = "I have new evidence and understand Round 2 is final",
-                detail = "A senior reviewer will re-evaluate Trade ${trade.code} within 48 hours and co-sign the binding 2-of-3 settlement.",
+                detail = "A senior reviewer will re-evaluate Trade ${trade.code} within the 72-hour appeal window and co-sign the binding 2-of-3 settlement.",
                 checked = acknowledged,
                 onToggle = { if (!submitted) acknowledged = !acknowledged },
             )

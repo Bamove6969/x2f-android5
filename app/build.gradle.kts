@@ -81,6 +81,10 @@ dependencies {
     // Fold posture (hinge position, tabletop) for ui/components/AdaptiveTwoPane.kt
     implementation("androidx.window:window:1.3.0")
 
+    // Passkeys: Credential Manager (+ Play services provider for API < 34) for core/auth/AndroidCredentialPasskeyAuthenticator.kt
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+
     // Coroutines & Kotlinx Serialization
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")

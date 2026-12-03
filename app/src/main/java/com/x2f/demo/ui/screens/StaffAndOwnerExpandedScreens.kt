@@ -55,6 +55,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.x2f.demo.core.crypto.ChainVerificationResult
+import com.x2f.demo.core.crypto.GENESIS_PREV_HASH_HEX
+import com.x2f.demo.core.crypto.LogEntry
+import com.x2f.demo.core.crypto.computeEntryHash
+import com.x2f.demo.core.crypto.verifyChain
 import com.x2f.demo.model.DemoRoute
 import com.x2f.demo.ui.components.X2fAvatar
 import com.x2f.demo.ui.components.X2fBadgePill
@@ -131,15 +136,112 @@ private data class StaffMemberEntry(
 )
 
 private data class ActivityLogEntry(
-    val id: String,
-    val eventType: String,
+    val entry: LogEntry,
     val category: String,
-    val actor: String,
     val summary: String,
     val timestamp: String,
-    val hashShort: String,
-    val prevHashShort: String,
 )
+
+private fun buildDemoStaffActivityChain(): List<ActivityLogEntry> {
+    data class Seed(
+        val event: String,
+        val actorKind: String,
+        val actorId: String,
+        val payloadJson: String,
+        val category: String,
+        val summary: String,
+        val timestamp: String,
+    )
+
+    val seeds = listOf(
+        Seed(
+            event = "shift.clocked-out",
+            actorKind = "staff",
+            actorId = "kai_mod",
+            payloadJson = """{"shift_hours":8,"cases_resolved":6,"handoff":"signed"}""",
+            category = "Shifts",
+            summary = "Completed 8h shift · 6 cases resolved · handoff signed cleanly.",
+            timestamp = "08:02 UTC",
+        ),
+        Seed(
+            event = "account.banned",
+            actorKind = "staff",
+            actorId = "mira_senior",
+            payloadJson = """{"target":"harbor_lin_overseas1","action":"suspend_trading","reason":"forged_interac_receipt"}""",
+            category = "Bans",
+            summary = "Suspended trading for harbor_lin_overseas1 (forged Interac receipt).",
+            timestamp = "11:37 UTC",
+        ),
+        Seed(
+            event = "staff.invited",
+            actorKind = "owner",
+            actorId = "alex_owner",
+            payloadJson = """{"candidate":"sora_mod","role":"moderator","shift":"08:00-16:00 UTC"}""",
+            category = "Shifts",
+            summary = "Issued signed Moderator invite token for sora_mod (08:00–16:00 UTC).",
+            timestamp = "13:18 UTC",
+        ),
+        Seed(
+            event = "lien.created",
+            actorKind = "staff",
+            actorId = "devon_mod",
+            payloadJson = """{"lien_id":"LN-104","amount_xmr":"0.6000","withhold_pct":20}""",
+            category = "Rulings",
+            summary = "Created recovery lien LN-104 (0.6000 XMR @ 20% auto-withhold).",
+            timestamp = "14:52 UTC",
+        ),
+        Seed(
+            event = "dispute.ruled",
+            actorKind = "staff",
+            actorId = "mira_senior",
+            payloadJson = """{"trade":"X2F-9D4W-3A","winner":"seller","amount_xmr":"3.2000"}""",
+            category = "Rulings",
+            summary = "Ruled trade X2F-9D4W-3A in favor of seller (3.2000 XMR released).",
+            timestamp = "15:44 UTC",
+        ),
+        Seed(
+            event = "shift.clocked-in",
+            actorKind = "staff",
+            actorId = "mira_senior",
+            payloadJson = """{"key":"ed25519:9F4A..C21E","shift":"16:00-00:00 UTC"}""",
+            category = "Shifts",
+            summary = "Clocked in via FIDO2 key ed25519:9F4A…C21E (16:00–00:00 UTC).",
+            timestamp = "16:01 UTC",
+        ),
+    )
+
+    var prevHash = GENESIS_PREV_HASH_HEX
+    return seeds.mapIndexed { index, seed ->
+        val seq = (index + 1).toLong()
+        val hashHex = computeEntryHash(
+            seq = seq,
+            event = seed.event,
+            actorKind = seed.actorKind,
+            actorId = seed.actorId,
+            payloadJson = seed.payloadJson,
+            prevHashHex = prevHash,
+        )
+        val entry = LogEntry(
+            seq = seq,
+            event = seed.event,
+            actorKind = seed.actorKind,
+            actorId = seed.actorId,
+            payloadJson = seed.payloadJson,
+            prevHashHex = prevHash,
+            hashHex = hashHex,
+        )
+        prevHash = hashHex
+        ActivityLogEntry(
+            entry = entry,
+            category = seed.category,
+            summary = seed.summary,
+            timestamp = seed.timestamp,
+        )
+    }
+}
+
+private fun String.shortHash(): String =
+    if (length <= 12) this else "${take(6)}…${takeLast(4)}"
 
 private data class TeamChatItem(
     val sender: String,
@@ -878,74 +980,44 @@ fun StaffLogScreen(
     val x2f = LocalX2fColors.current
     var selectedFilter by remember { mutableStateOf("All") }
     var reverifyPulse by remember { mutableIntStateOf(0) }
+    var simulateTamper by remember { mutableStateOf(false) }
 
-    val logEntries = remember {
-        listOf(
-            ActivityLogEntry(
-                id = "#1482",
-                eventType = "shift.clocked-in",
-                category = "Shifts",
-                actor = "mira_senior",
-                summary = "Clocked in via FIDO2 key ed25519:9F4A…C21E (16:00–00:00 UTC).",
-                timestamp = "16:01 UTC",
-                hashShort = "9a4f…31c0",
-                prevHashShort = "4c12…88b7",
-            ),
-            ActivityLogEntry(
-                id = "#1481",
-                eventType = "dispute.ruled",
-                category = "Rulings",
-                actor = "mira_senior",
-                summary = "Ruled trade X2F-9D4W-3A in favor of seller (3.2000 XMR released).",
-                timestamp = "15:44 UTC",
-                hashShort = "4c12…88b7",
-                prevHashShort = "e09b…1f44",
-            ),
-            ActivityLogEntry(
-                id = "#1480",
-                eventType = "lien.created",
-                category = "Rulings",
-                actor = "devon_mod",
-                summary = "Created recovery lien LN-104 (0.6000 XMR @ 20% auto-withhold).",
-                timestamp = "14:52 UTC",
-                hashShort = "e09b…1f44",
-                prevHashShort = "77d1…550a",
-            ),
-            ActivityLogEntry(
-                id = "#1479",
-                eventType = "staff.invited",
-                category = "Shifts",
-                actor = "alex_owner",
-                summary = "Issued signed Moderator invite token for sora_mod (08:00–16:00 UTC).",
-                timestamp = "13:18 UTC",
-                hashShort = "77d1…550a",
-                prevHashShort = "3b8e…c92d",
-            ),
-            ActivityLogEntry(
-                id = "#1478",
-                eventType = "account.banned",
-                category = "Bans",
-                actor = "mira_senior",
-                summary = "Suspended trading for harbor_lin_overseas1 (forged Interac receipt).",
-                timestamp = "11:37 UTC",
-                hashShort = "3b8e…c92d",
-                prevHashShort = "1a0c…6e71",
-            ),
-            ActivityLogEntry(
-                id = "#1477",
-                eventType = "shift.clocked-out",
-                category = "Shifts",
-                actor = "kai_mod",
-                summary = "Completed 8h shift · 6 cases resolved · handoff signed cleanly.",
-                timestamp = "08:02 UTC",
-                hashShort = "1a0c…6e71",
-                prevHashShort = "c4d9…204f",
-            ),
-        )
+    val baseChain = remember { buildDemoStaffActivityChain() }
+
+    val activeChain = remember(baseChain, simulateTamper) {
+        if (!simulateTamper) {
+            baseChain
+        } else {
+            baseChain.map { item ->
+                if (item.entry.seq == 5L) {
+                    item.copy(
+                        entry = item.entry.copy(
+                            payloadJson = item.entry.payloadJson.replace("3.2000", "9.2000"),
+                        ),
+                        summary = "Ruled trade X2F-9D4W-3A in favor of seller (9.2000 XMR released) · 1 payload byte flipped.",
+                    )
+                } else {
+                    item
+                }
+            }
+        }
     }
 
-    val filtered = remember(selectedFilter, logEntries) {
-        if (selectedFilter == "All") logEntries else logEntries.filter { it.category == selectedFilter }
+    val verificationResult = remember(activeChain, reverifyPulse) {
+        verifyChain(activeChain.map { it.entry })
+    }
+    val isChainIntact = verificationResult is ChainVerificationResult.Valid
+    val brokenSeq = (verificationResult as? ChainVerificationResult.Broken)?.seq
+    val statusAccent = if (isChainIntact) x2f.good else x2f.danger
+    val statusLabel = when (verificationResult) {
+        is ChainVerificationResult.Valid -> "Chain verified · SHA-256 intact"
+        is ChainVerificationResult.Broken -> "Tamper detected at seq #${verificationResult.seq}"
+    }
+    val headHash = activeChain.lastOrNull()?.entry?.hashHex ?: GENESIS_PREV_HASH_HEX
+
+    val filtered = remember(selectedFilter, activeChain) {
+        val newestFirst = activeChain.asReversed()
+        if (selectedFilter == "All") newestFirst else newestFirst.filter { it.category == selectedFilter }
     }
 
     Column(
@@ -964,41 +1036,86 @@ fun StaffLogScreen(
             badgeColor = x2f.mod,
         )
 
-        X2fCard(borderColor = x2f.good.copy(alpha = 0.45f)) {
+        X2fCard(borderColor = statusAccent.copy(alpha = if (isChainIntact) 0.45f else 0.75f)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                X2fBadgePill(text = "Chain verified · 1,482 entries", accent = x2f.good)
+                X2fBadgePill(text = statusLabel, accent = statusAccent)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (simulateTamper) x2f.danger.copy(alpha = 0.16f) else x2f.surfaceRaised,
+                    border = BorderStroke(
+                        1.dp,
+                        if (simulateTamper) x2f.danger else x2f.line.copy(alpha = 0.35f),
+                    ),
+                    modifier = Modifier.clickable { simulateTamper = !simulateTamper },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (simulateTamper) Icons.Filled.Warning else Icons.Filled.CheckCircle,
+                            contentDescription = "Simulate tamper",
+                            tint = if (simulateTamper) x2f.danger else x2f.inkMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (simulateTamper) "Simulate tamper: ON" else "Simulate tamper",
+                            color = if (simulateTamper) x2f.danger else x2f.ink,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = x2f.surfaceRaised,
+                    border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.30f)),
                     modifier = Modifier.clickable { reverifyPulse++ },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Refresh,
                             contentDescription = "Re-verify chain",
-                            tint = x2f.good,
+                            tint = statusAccent,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = if (reverifyPulse == 0) "Verify" else "Verified ×$reverifyPulse",
-                            color = x2f.good,
+                            text = if (reverifyPulse == 0) "Re-verify" else "Verified ×$reverifyPulse",
+                            color = statusAccent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            X2fFactRow(label = "Head hash", value = "sha256:9a4f…31c0", mono = true)
-            X2fFactRow(label = "Genesis anchor", value = "sha256:0000…f8a1", mono = true)
+            Spacer(Modifier.height(10.dp))
+            X2fFactRow(label = "Entries verified", value = "${activeChain.size} chained", mono = true)
+            X2fFactRow(label = "Head hash", value = "sha256:${headHash.shortHash()}", mono = true)
+            X2fFactRow(label = "Genesis anchor", value = "sha256:${GENESIS_PREV_HASH_HEX.shortHash()}", mono = true)
+            if (verificationResult is ChainVerificationResult.Broken) {
+                X2fFactRow(
+                    label = "Failure reason",
+                    value = verificationResult.reason,
+                    valueColor = x2f.danger,
+                    mono = true,
+                )
+            }
         }
 
         Row(
@@ -1015,39 +1132,48 @@ fun StaffLogScreen(
             }
         }
 
-        filtered.forEach { entry ->
-            val accent = when (entry.category) {
-                "Bans" -> x2f.danger
-                "Rulings" -> x2f.escrow
+        filtered.forEach { item ->
+            val logEntry = item.entry
+            val isBrokenEntry = brokenSeq == logEntry.seq
+            val accent = when {
+                isBrokenEntry -> x2f.danger
+                item.category == "Bans" -> x2f.danger
+                item.category == "Rulings" -> x2f.escrow
                 else -> x2f.mod
             }
-            X2fCard {
+            X2fCard(
+                borderColor = if (isBrokenEntry) x2f.danger.copy(alpha = 0.80f) else null,
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${entry.id} · ${entry.eventType}",
-                        color = x2f.ink,
+                        text = "#${logEntry.seq} · ${logEntry.event}",
+                        color = if (isBrokenEntry) x2f.danger else x2f.ink,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                     )
-                    X2fBadgePill(text = entry.timestamp, accent = accent)
+                    X2fBadgePill(
+                        text = if (isBrokenEntry) "Hash mismatch" else item.timestamp,
+                        accent = accent,
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = entry.summary,
+                    text = item.summary,
                     color = x2f.ink,
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                 )
                 Spacer(Modifier.height(8.dp))
-                X2fFactRow(label = "Actor", value = entry.actor, valueColor = x2f.mod)
+                X2fFactRow(label = "Actor", value = "${logEntry.actorId} (${logEntry.actorKind})", valueColor = x2f.mod)
                 X2fFactRow(
                     label = "Chain link",
-                    value = "${entry.prevHashShort} → ${entry.hashShort}",
+                    value = "${logEntry.prevHashHex.shortHash()} → ${logEntry.hashHex.shortHash()}",
+                    valueColor = if (isBrokenEntry) x2f.danger else x2f.ink,
                     mono = true,
                 )
             }

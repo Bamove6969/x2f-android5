@@ -68,6 +68,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.x2f.demo.core.crypto.computePayoutPinHash
+import com.x2f.demo.core.crypto.isValidMoneroAddress
 import com.x2f.demo.model.DemoRoute
 import com.x2f.demo.ui.components.X2fAvatar
 import com.x2f.demo.ui.components.X2fBadgePill
@@ -215,6 +217,14 @@ private const val DEMO_PGP_DECRYPTED_TOKEN = "X2F-PGP-VERIFY-9F4C-D83B"
 
 private const val DEMO_MONERO_SUBADDRESS =
     "888tNkZrPN6JsEgekjMnABU4TBzc2Dt29EPAvkRxbANsAnjyPbb3iQ1YBRk1UXcdRsiKc9dhwMVgN5S9cQUiyoogDavup3H"
+
+private const val DEMO_PAYOUT_PIN_TRADE_CODE = "X2F-ACCOUNT-PIN"
+
+private const val DEMO_PAYOUT_PIN_ESCROW_ADDRESS =
+    "44AFFq5kSiGBoZ4NMDwYtN18obc8AemS33DBLWs3H7otXft3XjrpDtQGv7SqSsaBYBb98uNbr2VBBEt7f2wfn3RVGQBEP3A"
+
+private val MONERO_BASE58_ALPHABET: Set<Char> =
+    "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".toSet()
 
 private const val DEMO_BACKUP_12_WORDS =
     "cedar harbor prism velvet granite ember compass lantern quartz willow beacon summit"
@@ -1861,18 +1871,51 @@ fun SetupWalletScreen(
     var address by remember { mutableStateOf("") }
     val trimmed = address.trim()
 
-    val isMainOrSub = trimmed.startsWith("4") || trimmed.startsWith("8")
-    val isValidLength = trimmed.length == 95
-    val isValidChars = trimmed.all { it.isLetterOrDigit() }
-    val isValid = isMainOrSub && isValidLength && isValidChars
+    val isValid = isValidMoneroAddress(trimmed)
+    val invalidBase58Chars = remember(trimmed) {
+        trimmed.filter { it !in MONERO_BASE58_ALPHABET }.toSet()
+    }
+    val hasInvalidBase58 = invalidBase58Chars.isNotEmpty()
+
+    val payoutPinFingerprint = remember(trimmed, isValid) {
+        if (isValid) {
+            computePayoutPinHash(
+                tradeCode = DEMO_PAYOUT_PIN_TRADE_CODE,
+                escrowAddress = DEMO_PAYOUT_PIN_ESCROW_ADDRESS,
+                payoutAddress = trimmed,
+            )
+        } else {
+            null
+        }
+    }
 
     val validationText = when {
-        trimmed.isEmpty() -> "Starts with 4 (primary) or 8 (subaddress), 95 characters"
-        !isMainOrSub -> "Monero mainnet addresses must start with 4 or 8"
-        !isValidChars -> "Address contains invalid characters (spaces or symbols)"
-        !isValidLength -> "Length is ${trimmed.length}/95 characters"
-        trimmed.startsWith("8") -> "Valid Monero subaddress (8...) · recommended for privacy"
-        else -> "Valid Monero primary address (4...)"
+        trimmed.isEmpty() -> "Starts with 4 (primary/integrated) or 8 (subaddress), 95 or 106 Base58 chars"
+        hasInvalidBase58 -> {
+            val badSample = invalidBase58Chars.take(4).joinToString(", ") { ch ->
+                if (ch.isWhitespace()) "space" else "'$ch'"
+            }
+            "Invalid Monero Base58 char(s): $badSample (0, O, I, l and symbols disallowed)"
+        }
+        !isValid && trimmed.firstOrNull() != '4' && trimmed.firstOrNull() != '8' ->
+            "Monero mainnet addresses must start with 4 or 8"
+        !isValid && trimmed.length == 106 && trimmed.firstOrNull() != '4' ->
+            "106-character integrated addresses must start with 4"
+        !isValid ->
+            "Length is ${trimmed.length} (expected 95 standard/subaddress or 106 integrated)"
+        trimmed.length == 106 ->
+            "Valid Monero integrated address (4...) · Base58 verified"
+        trimmed.startsWith("8") ->
+            "Valid Monero subaddress (8...) · Base58 verified"
+        else ->
+            "Valid Monero primary address (4...) · Base58 verified"
+    }
+
+    val validationTint = when {
+        isValid -> x2f.good
+        trimmed.isEmpty() -> x2f.inkMuted
+        hasInvalidBase58 -> x2f.danger
+        else -> x2f.caution
     }
 
     Column(
@@ -1890,7 +1933,13 @@ fun SetupWalletScreen(
             badgeColor = if (isValid) x2f.good else x2f.caution,
         )
 
-        X2fCard(borderColor = if (isValid) x2f.good.copy(alpha = 0.55f) else null) {
+        X2fCard(
+            borderColor = when {
+                isValid -> x2f.good.copy(alpha = 0.55f)
+                hasInvalidBase58 -> x2f.danger.copy(alpha = 0.55f)
+                else -> null
+            },
+        ) {
             Text(
                 text = "Monero payout subaddress",
                 color = x2f.ink,
@@ -1904,7 +1953,7 @@ fun SetupWalletScreen(
                 minLines = 3,
                 maxLines = 4,
                 textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
-                placeholder = { Text("8... or 4... (95-character Monero address)", fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                placeholder = { Text("8... or 4... (95 or 106-char Base58 Monero address)", fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
                 colors = x2fTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1914,16 +1963,20 @@ fun SetupWalletScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
-                    imageVector = if (isValid) Icons.Filled.CheckCircle else Icons.Filled.Info,
+                    imageVector = when {
+                        isValid -> Icons.Filled.CheckCircle
+                        hasInvalidBase58 -> Icons.Filled.Close
+                        else -> Icons.Filled.Info
+                    },
                     contentDescription = null,
-                    tint = if (isValid) x2f.good else if (trimmed.isEmpty()) x2f.inkMuted else x2f.caution,
+                    tint = validationTint,
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
                     text = validationText,
-                    color = if (isValid) x2f.good else if (trimmed.isEmpty()) x2f.inkMuted else x2f.caution,
+                    color = validationTint,
                     fontSize = 12.sp,
-                    fontWeight = if (isValid) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = if (isValid || hasInvalidBase58) FontWeight.SemiBold else FontWeight.Normal,
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -1932,6 +1985,54 @@ fun SetupWalletScreen(
                 onClick = { address = DEMO_MONERO_SUBADDRESS },
                 accent = x2f.escrow,
             )
+        }
+
+        if (payoutPinFingerprint != null) {
+            X2fCard(borderColor = x2f.good.copy(alpha = 0.55f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = x2f.good,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "On-device payout-pin fingerprint",
+                            color = x2f.ink,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                        )
+                    }
+                    X2fBadgePill(text = "SHA-256", accent = x2f.good)
+                }
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = x2f.surfaceRaised,
+                    border = BorderStroke(1.dp, x2f.good.copy(alpha = 0.30f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "sha256:$payoutPinFingerprint",
+                        color = x2f.ink,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                X2fFactRow(label = "Domain", value = "x2f:payout-pin:v1", mono = true)
+                X2fFactRow(label = "Pin context", value = DEMO_PAYOUT_PIN_TRADE_CODE, mono = true)
+            }
         }
 
         X2fNoticeBanner(
