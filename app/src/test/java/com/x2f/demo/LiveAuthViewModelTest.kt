@@ -15,7 +15,9 @@ import com.x2f.demo.core.state.LiveAuthErrors
 import com.x2f.demo.core.state.LiveAuthPhase
 import com.x2f.demo.core.state.LiveAuthViewModel
 import com.x2f.demo.core.state.LoginMethodRule
+import com.x2f.demo.core.state.TermsOffer
 import com.x2f.demo.model.DemoRoute
+import com.x2f.demo.model.TermsText
 import com.x2f.demo.ui.screens.liveAuthRouteFor
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -24,7 +26,10 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
@@ -40,6 +45,7 @@ import org.junit.Test
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
+import java.time.Instant
 import java.util.Collections
 
 class LiveAuthViewModelTest {
@@ -75,9 +81,16 @@ class LiveAuthViewModelTest {
 
     private class FakeAuthenticator : PasskeyAuthenticator {
         var next: PasskeyOutcome = PasskeyOutcome.Success(RESPONSE)
+        /** When set, the next assertion waits for it (an open passkey sheet). */
+        var suspendNext: CompletableDeferred<PasskeyOutcome>? = null
         val getOptions = mutableListOf<String>()
         val createOptions = mutableListOf<String>()
-        override suspend fun getAssertion(requestOptionsJson: String): PasskeyOutcome = next.also { getOptions += requestOptionsJson }
+        override suspend fun getAssertion(requestOptionsJson: String): PasskeyOutcome {
+            getOptions += requestOptionsJson
+            val gate = suspendNext ?: return next
+            suspendNext = null
+            return gate.await()
+        }
         override suspend fun createCredential(creationOptionsJson: String): PasskeyOutcome = next.also { createOptions += creationOptionsJson }
         override suspend fun authenticate(request: PasskeyChallengeRequest, origin: String): PasskeyAssertionPayload = error("unused")
         override suspend fun register(request: PasskeyChallengeRequest, userDisplayName: String, origin: String): PasskeyRegistrationPayload =
@@ -86,13 +99,28 @@ class LiveAuthViewModelTest {
 
     private val signer = DeviceSessionProofSigner(SoftwareKeys())
     private val authenticator = FakeAuthenticator()
-    private val vm = LiveAuthViewModel(
-        api = api,
+    private var clock = 0L
+    private fun newVm(
+        bundled: String = TermsText.VERSION,
+        sessionSigner: DeviceSessionProofSigner? = signer,
+        endpoints: X2fApiEndpoints = api,
+    ) = LiveAuthViewModel(
+        api = endpoints,
         authenticator = authenticator,
-        sessionSigner = signer,
+        sessionSigner = sessionSigner,
         autoPollApproval = false,
+        bundledTermsVersion = bundled,
+        nowMs = { clock },
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
     )
+    private val vm = newVm()
+
+    init {
+        // Idempotent on the server: answered for every test that reaches a full session.
+        on("POST /v1/account/onboarding/end", 200, """{"ok":true}""")
+    }
+
+    private val v = TermsText.VERSION
 
     private val phase get() = vm.state.value.phase
     private fun req(route: String): List<HttpRequestData> = requests.filter { "${it.method.value} ${it.url.encodedPath}" == route }
@@ -110,25 +138,30 @@ class LiveAuthViewModelTest {
 
     // ------------------------------------------------------------------ sign-up
 
+    private val code16 = "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid"
+
     @Test
     fun signUpRunsTermsPasskeyAuthenticatorRecoveryCodeAndOnboardingEnd() = runBlocking {
         startPasskeyRoutes()
-        on("GET /v1/terms", 200, """{"version":"2026-11-25"}""")
+        on("GET /v1/terms", 200, """{"version":"$v"}""")
         on("POST /v1/register/webauthn/finish", 201, """{"tradeTag":"Aurora"}""")
         on("GET /v1/account/me", 200, me(""""passkey""""))
         on("GET /v1/account/me", 200, me(""""passkey","totp""""))
         on("GET /v1/account/me", 200, me(""""passkey","totp","recovery-codes""""))
         on("POST /v1/account/totp/start", 200, """{"challengeId":"t-1","otpauthUri":"otpauth://totp/X2F:Aurora?secret=JBSWY3DPEHPK3PXP","secret":"JBSWY3DPEHPK3PXP"}""")
         on("POST /v1/account/totp/finish", 200, """{"ok":true}""")
-        on("POST /v1/account/recovery-codes", 200, """{"codes":["abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid"]}""")
-        on("POST /v1/account/onboarding/end", 200, """{"ok":true}""")
+        on("POST /v1/account/recovery-codes", 200, """{"codes":["$code16"]}""")
 
-        vm.signUp(" Aurora ", "aurora-login", termsTicked = true)
+        vm.loadSignupTerms()
+        val offer = vm.state.value.signupTerms!!
+        assertEquals(v, offer.version)
+        assertTrue(offer.bundled)
+        vm.signUp(" Aurora ", "aurora-login", termsTicked = true, shownVersion = offer.version)
 
         val finish = req("POST /v1/register/webauthn/finish").single()
         val fb = body(finish)
         assertEquals("c-reg", fb.str("challengeId"))
-        assertEquals("2026-11-25", fb.str("acceptedTerms"))
+        assertEquals(v, fb.str("acceptedTerms"))
         assertEquals(LiveAuthViewModel.DEFAULT_DEVICE_LABEL, fb.str("deviceLabel"))
         assertEquals(signer.sessionKeyHeader(), finish.headers[SessionProofCodec.SESSION_KEY_HEADER])
         assertEquals("https://staging.x2f.example", finish.headers[HttpHeaders.Origin])
@@ -136,12 +169,13 @@ class LiveAuthViewModelTest {
         assertEquals("Aurora", start.str("tradeTag"))
         assertEquals("aurora-login", start.str("loginName"))
         assertEquals("passkey", start.str("kind"))
-        assertEquals(LiveAuthPhase.SecondMethodRequired(signup = true), phase)
+        assertEquals(LiveAuthPhase.SecondMethodRequired, phase)
         assertEquals("Aurora", vm.state.value.tradeTag)
+        // The version was checked again right before the register call.
+        assertEquals(2, req("GET /v1/terms").size)
 
         vm.startTotp()
         val totp = phase as LiveAuthPhase.TotpEnrol
-        assertTrue(totp.signup)
         assertFalse(totp.toString().contains("JBSWY3DPEHPK3PXP"))
         assertEquals(DemoRoute.SETUP_AUTHENTICATOR, liveAuthRouteFor(totp))
         // Inside the sign-up window: no confirm token.
@@ -151,8 +185,12 @@ class LiveAuthViewModelTest {
         val tf = body(req("POST /v1/account/totp/finish").single())
         assertEquals("t-1", tf.str("challengeId"))
         assertEquals("123456", tf.str("code"))
+        assertEquals(LiveAuthPhase.RecoveryCodeMissing, phase)
+        assertTrue(req("POST /v1/account/onboarding/end").isEmpty())
+
+        vm.createRecoveryCode()
+        assertFalse(body(req("POST /v1/account/recovery-codes").single()).containsKey("confirmToken"))
         val rc = phase as LiveAuthPhase.RecoveryCode
-        assertTrue(rc.signup)
         assertEquals(16, rc.code.split(" ").size)
         assertFalse(rc.toString().contains("abandon"))
         assertEquals(DemoRoute.RECOVERY_CODE, liveAuthRouteFor(rc))
@@ -167,40 +205,112 @@ class LiveAuthViewModelTest {
 
     @Test
     fun signUpWithoutTheTermsTickSendsNothing() = runBlocking {
-        vm.signUp("Aurora", "aurora-login", termsTicked = false)
+        vm.signUp("Aurora", "aurora-login", termsTicked = false, shownVersion = v)
+        vm.signUp("Aurora", "aurora-login", termsTicked = true, shownVersion = null)
         assertTrue(requests.isEmpty())
         assertEquals(LiveAuthErrors.TERMS_NOT_TICKED, vm.state.value.error?.code)
     }
 
     @Test
+    fun serverTermsTheAppDoesNotCarryCannotBeAccepted() = runBlocking {
+        on("GET /v1/terms", 200, """{"version":"2099-01-01"}""")
+        vm.loadSignupTerms()
+        assertEquals(TermsOffer("2099-01-01", bundled = false), vm.state.value.signupTerms)
+        vm.signUp("Aurora", "aurora-login", termsTicked = true, shownVersion = "2099-01-01")
+        assertEquals(LiveAuthErrors.TERMS_APP_OUTDATED, vm.state.value.error?.code)
+        assertEquals(1, requests.size)
+        assertTrue(req("POST /v1/register/webauthn/start").isEmpty())
+    }
+
+    @Test
+    fun termsThatMoveBetweenDisplayAndSubmitAreShownAgainNotSent() = runBlocking {
+        startPasskeyRoutes()
+        val app = newVm(bundled = "v1")
+        on("GET /v1/terms", 200, """{"version":"v1"}""")
+        on("GET /v1/terms", 200, """{"version":"v2"}""")
+        app.loadSignupTerms()
+        assertEquals(TermsOffer("v1", bundled = true), app.state.value.signupTerms)
+        app.signUp("Aurora", "aurora-login", termsTicked = true, shownVersion = "v1")
+        // Never sent with a version nobody was shown: refused, and the new one is offered instead.
+        assertTrue(req("POST /v1/register/webauthn/start").isEmpty())
+        assertEquals(TermsOffer("v2", bundled = false), app.state.value.signupTerms)
+        assertEquals(LiveAuthErrors.TERMS_APP_OUTDATED, app.state.value.error?.code)
+    }
+
+    @Test
+    fun registerRefusedForTermsShowsTheNewVersion() = runBlocking {
+        startPasskeyRoutes()
+        // Checked right before register, then read again after the refusal.
+        on("GET /v1/terms", 200, """{"version":"$v"}""")
+        on("GET /v1/terms", 200, """{"version":"2099-03-03"}""")
+        on("POST /v1/register/webauthn/finish", 400, """{"error":"terms-not-accepted","version":"2099-03-03"}""")
+        vm.signUp("Aurora", "aurora-login", termsTicked = true, shownVersion = v)
+        assertEquals(TermsOffer("2099-03-03", bundled = false), vm.state.value.signupTerms)
+        assertEquals(LiveAuthErrors.TERMS_APP_OUTDATED, vm.state.value.error?.code)
+        assertTrue(req("GET /v1/account/me").isEmpty())
+    }
+
+    @Test
     fun signUpRefusalShowsTheServerCode() = runBlocking {
         startPasskeyRoutes()
-        on("GET /v1/terms", 200, """{"version":"v1"}""")
+        on("GET /v1/terms", 200, """{"version":"$v"}""")
         on("POST /v1/register/webauthn/finish", 409, """{"error":"names-unavailable"}""")
-        vm.signUp("Aurora", "aurora-login", termsTicked = true)
+        vm.signUp("Aurora", "aurora-login", termsTicked = true, shownVersion = v)
         assertEquals("names-unavailable", vm.state.value.error?.code)
         assertTrue(req("GET /v1/account/me").isEmpty())
     }
 
     @Test
-    fun onboardingEndRefusedForSecondMethodGoesBackToSecondMethod() = runBlocking {
+    fun aRestartedAppStillOffersTheRecoveryCodeAndEndsOnboarding() = runBlocking {
+        // Process death after the second method: a new holder reads the server, not memory.
+        on("GET /v1/account/me", 200, me(""""passkey","totp""""))
         on("GET /v1/account/me", 200, me(""""passkey","totp","recovery-codes""""))
+        on("POST /v1/account/recovery-codes", 403, """{"error":"confirm-required"}""")
+        on("POST /v1/account/recovery-codes", 200, """{"codes":["$code16"]}""")
+        on("POST /v1/confirm/webauthn/start", 200, """{"challengeId":"c-conf","options":{"challenge":"CCCC"}}""")
+        on("POST /v1/confirm/webauthn/finish", 200, """{"confirmToken":"tok-r"}""")
+        val restarted = newVm()
+        restarted.refresh()
+        assertEquals(LiveAuthPhase.RecoveryCodeMissing, restarted.state.value.phase)
+        assertTrue(req("POST /v1/account/onboarding/end").isEmpty())
+
+        restarted.createRecoveryCode()
+        assertEquals("new-recovery-codes", body(req("POST /v1/confirm/webauthn/start").single()).getValue("action").jsonObject.str("kind"))
+        assertEquals("tok-r", body(req("POST /v1/account/recovery-codes")[1]).str("confirmToken"))
+        assertTrue(restarted.state.value.phase is LiveAuthPhase.RecoveryCode)
+        restarted.recoveryCodeSaved()
+        assertEquals(1, req("POST /v1/account/onboarding/end").size)
+        assertTrue(restarted.state.value.phase is LiveAuthPhase.SignedIn)
+    }
+
+    @Test
+    fun onboardingEndRefusedForSecondMethodGoesBackToSecondMethod() = runBlocking {
+        answers.remove("POST /v1/account/onboarding/end")
         on("POST /v1/account/onboarding/end", 409, """{"error":"second-method-required"}""")
-        // A recovery-code phase from a sign-up, continued.
-        startPasskeyRoutes()
-        on("GET /v1/terms", 200, """{"version":"v1"}""")
-        on("POST /v1/register/webauthn/finish", 201, """{"tradeTag":"Aurora"}""")
-        vm.signUp("Aurora", "aurora-login", termsTicked = true)
-        assertEquals(LiveAuthPhase.SecondMethodRequired(signup = true), phase)
+        on("GET /v1/account/me", 200, me(""""passkey","totp","recovery-codes""""))
+        vm.refresh()
+        assertEquals(LiveAuthPhase.SecondMethodRequired, phase)
+    }
+
+    @Test
+    fun aTeamMembersSessionHasNoOnboardingToEnd() = runBlocking {
+        answers.remove("POST /v1/account/onboarding/end")
+        on("POST /v1/account/onboarding/end", 403, """{"error":"owner-only"}""")
+        on("GET /v1/account/me", 200, me(""""passkey","totp","recovery-codes""""))
+        vm.refresh()
+        assertTrue(phase is LiveAuthPhase.SignedIn)
+        assertNull(vm.state.value.error)
     }
 
     // ------------------------------------------------------------------ sign-in
+
+    private val full = """"passkey","totp","recovery-codes""""
 
     @Test
     fun passkeyLoginSendsSessionKeyAndSignsIn() = runBlocking {
         startPasskeyRoutes()
         on("POST /v1/login/webauthn/finish", 200, """{"status":"ok"}""")
-        on("GET /v1/account/me", 200, me(""""passkey","totp","recovery-codes""""))
+        on("GET /v1/account/me", 200, me(full))
 
         vm.signInWithPasskey("")
 
@@ -211,15 +321,16 @@ class LiveAuthViewModelTest {
         assertEquals("c-login", body(finish).str("challengeId"))
         assertEquals("AAAA", Json.parseToJsonElement(authenticator.getOptions.single()).jsonObject.str("challenge"))
         assertEquals("Aurora", (phase as LiveAuthPhase.SignedIn).me.tradeTag)
+        // Idempotent onboarding end on every full read.
+        assertEquals(1, req("POST /v1/account/onboarding/end").size)
     }
 
     @Test
     fun loginWithoutDeviceKeySendsNoSessionKeyHeader() = runBlocking {
-        val unbound = LiveAuthViewModel(api, authenticator, sessionSigner = null, autoPollApproval = false,
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+        val unbound = newVm(sessionSigner = null)
         startPasskeyRoutes()
         on("POST /v1/login/webauthn/finish", 200, """{"status":"ok"}""")
-        on("GET /v1/account/me", 200, me(""""passkey","totp""""))
+        on("GET /v1/account/me", 200, me(full))
         unbound.signInWithPasskey("aurora-login")
         assertEquals("aurora-login", body(req("POST /v1/login/webauthn/start").single()).str("loginName"))
         assertNull(req("POST /v1/login/webauthn/finish").single().headers[SessionProofCodec.SESSION_KEY_HEADER])
@@ -249,33 +360,51 @@ class LiveAuthViewModelTest {
     }
 
     @Test
-    fun staleTermsAreAcceptedWithTheServersVersion() = runBlocking {
+    fun staleTermsAreAcceptedWithTheShownVersion() = runBlocking {
         startPasskeyRoutes()
         on("POST /v1/login/webauthn/finish", 200, """{"status":"ok"}""")
-        on("GET /v1/account/me", 200, me(""""passkey","totp"""", termsCurrent = false))
-        on("GET /v1/account/me", 200, me(""""passkey","totp""""))
-        on("GET /v1/terms", 200, """{"version":"2026-12-01"}""")
+        on("GET /v1/account/me", 200, me(full, termsCurrent = false))
+        on("GET /v1/account/me", 200, me(full))
+        on("GET /v1/terms", 200, """{"version":"$v"}""")
         on("POST /v1/account/terms", 204, "")
 
         vm.signInWithPasskey(null)
-        assertEquals(LiveAuthPhase.TermsRequired("2026-12-01"), phase)
-        vm.acceptTerms()
-        assertEquals("2026-12-01", body(req("POST /v1/account/terms").single()).str("version"))
+        assertEquals(LiveAuthPhase.TermsRequired(v), phase)
+        assertTrue(vm.termsBundled(v))
+        vm.acceptTerms(v)
+        assertEquals(v, body(req("POST /v1/account/terms").single()).str("version"))
         assertTrue(phase is LiveAuthPhase.SignedIn)
     }
 
     @Test
-    fun terms403FromAnyCallCarriesItsVersion() = runBlocking {
-        on("GET /v1/account/me", 403, """{"error":"terms-required","version":"v9"}""")
+    fun termsAcceptIsRefusedForAnotherOrUnbundledVersion() = runBlocking {
+        on("GET /v1/account/me", 403, """{"error":"terms-required","version":"2099-04-04"}""")
         vm.refresh()
-        assertEquals(LiveAuthPhase.TermsRequired("v9"), phase)
+        assertEquals(LiveAuthPhase.TermsRequired("2099-04-04"), phase)
+        assertFalse(vm.termsBundled("2099-04-04"))
+        vm.acceptTerms("2099-04-04")
+        assertEquals(LiveAuthErrors.TERMS_APP_OUTDATED, vm.state.value.error?.code)
+        vm.acceptTerms(v)
+        assertEquals(LiveAuthErrors.TERMS_CHANGED, vm.state.value.error?.code)
+        assertTrue(req("POST /v1/account/terms").isEmpty())
+    }
+
+    @Test
+    fun termsThatMoveBeforeAcceptAreShownAgain() = runBlocking {
+        on("GET /v1/account/me", 403, """{"error":"terms-required","version":"$v"}""")
+        on("POST /v1/account/terms", 400, """{"error":"terms-not-accepted","version":"2099-05-05"}""")
+        vm.refresh()
+        vm.acceptTerms(v)
+        assertEquals(LiveAuthPhase.TermsRequired("2099-05-05"), phase)
+        assertEquals(LiveAuthErrors.TERMS_APP_OUTDATED, vm.state.value.error?.code)
+        assertEquals(1, req("POST /v1/account/terms").size)
     }
 
     @Test
     fun setupOnlySessionNeedsASecondMethodWithAConfirm() = runBlocking {
         on("GET /v1/account/me", 200, me(""""passkey"""", setupOnly = true))
         vm.refresh()
-        assertEquals(LiveAuthPhase.SecondMethodRequired(signup = false), phase)
+        assertEquals(LiveAuthPhase.SecondMethodRequired, phase)
 
         // Outside the sign-up window the server wants a confirm token for add-method:totp.
         on("POST /v1/account/totp/start", 403, """{"error":"confirm-required"}""")
@@ -292,7 +421,15 @@ class LiveAuthViewModelTest {
         assertEquals("t-2", (phase as LiveAuthPhase.TotpEnrol).challengeId)
 
         vm.cancelTotp()
-        assertEquals(LiveAuthPhase.SecondMethodRequired(signup = false), phase)
+        assertEquals(LiveAuthPhase.SecondMethodRequired, phase)
+    }
+
+    @Test
+    fun setupOnlyWinsEvenWhenTheMethodsLookEnough() = runBlocking {
+        on("GET /v1/account/me", 200, me(full, setupOnly = true))
+        vm.refresh()
+        assertEquals(LiveAuthPhase.SecondMethodRequired, phase)
+        assertTrue(req("POST /v1/account/onboarding/end").isEmpty())
     }
 
     @Test
@@ -307,13 +444,18 @@ class LiveAuthViewModelTest {
         assertTrue(phase is LiveAuthPhase.TotpEnrol)
     }
 
+    private fun approvalRoutes(id: String, expiresAt: String = "2026-12-03T10:05:00.000Z") {
+        startPasskeyRoutes()
+        on("POST /v1/login/webauthn/finish", 200, """{"status":"approve-on-device","approvalId":"$id","number":42,"expiresAt":"$expiresAt"}""")
+    }
+
     @Test
     fun newDeviceWaitsForApprovalThenSignsIn() = runBlocking {
-        startPasskeyRoutes()
-        on("POST /v1/login/webauthn/finish", 200, """{"status":"approve-on-device","approvalId":"ap-1","number":42,"expiresAt":"2026-12-03T10:05:00.000Z"}""")
+        approvalRoutes("ap-1")
         on("POST /v1/login/approval/ap-1/poll", 200, """{"status":"waiting","expiresAt":"2026-12-03T10:05:00.000Z"}""")
         on("POST /v1/login/approval/ap-1/poll", 200, """{"status":"ok","loggedOut":[]}""")
-        on("GET /v1/account/me", 200, me(""""passkey","totp""""))
+        on("GET /v1/account/me", 200, me(full))
+        clock = Instant.parse("2026-12-03T10:00:00Z").toEpochMilli()
 
         vm.signInWithPasskey(null)
         assertEquals(LiveAuthPhase.AwaitingApproval("ap-1", 42, "2026-12-03T10:05:00.000Z"), phase)
@@ -327,9 +469,44 @@ class LiveAuthViewModelTest {
     }
 
     @Test
+    fun approvalPollStopsAtExpiresAt() = runBlocking {
+        approvalRoutes("ap-4")
+        on("POST /v1/login/approval/ap-4/poll", 200, """{"status":"waiting","expiresAt":"2026-12-03T10:05:00.000Z"}""")
+        clock = Instant.parse("2026-12-03T10:04:59Z").toEpochMilli()
+        vm.signInWithPasskey(null)
+        assertFalse(vm.pollApprovalOnce())
+        clock = Instant.parse("2026-12-03T10:05:00Z").toEpochMilli()
+        assertTrue(vm.pollApprovalOnce())
+        assertEquals(LiveAuthPhase.LoggedOut, phase)
+        assertEquals(LiveAuthErrors.APPROVAL_EXPIRED, vm.state.value.error?.code)
+    }
+
+    @Test
+    fun approvalOkIsNotDroppedWhileAnotherActionRuns() = runBlocking {
+        approvalRoutes("ap-5")
+        on("POST /v1/login/approval/ap-5/poll", 200, """{"status":"ok","loggedOut":[]}""")
+        on("GET /v1/account/me", 200, me(full))
+        clock = Instant.parse("2026-12-03T10:00:00Z").toEpochMilli()
+        vm.signInWithPasskey(null)
+        assertTrue(phase is LiveAuthPhase.AwaitingApproval)
+
+        // Another tap holds the action lock, suspended in its passkey sheet.
+        val gate = CompletableDeferred<PasskeyOutcome>()
+        authenticator.suspendNext = gate
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val tap = scope.launch { vm.signInWithPasskey(null) }
+        assertTrue(vm.state.value.busy)
+        val poll = scope.async { vm.pollApprovalOnce() }
+        assertFalse(poll.isCompleted)
+        gate.complete(PasskeyOutcome.Cancelled)
+        tap.join()
+        assertTrue(poll.await())
+        assertTrue(phase is LiveAuthPhase.SignedIn)
+    }
+
+    @Test
     fun blockedApprovalLogsOut() = runBlocking {
-        startPasskeyRoutes()
-        on("POST /v1/login/webauthn/finish", 200, """{"status":"approve-on-device","approvalId":"ap-2","number":17,"expiresAt":"x"}""")
+        approvalRoutes("ap-2")
         on("POST /v1/login/approval/ap-2/poll", 200, """{"status":"blocked"}""")
         vm.signInWithPasskey(null)
         assertTrue(vm.pollApprovalOnce())
@@ -339,8 +516,7 @@ class LiveAuthViewModelTest {
 
     @Test
     fun cancelledApprovalTellsTheServer() = runBlocking {
-        startPasskeyRoutes()
-        on("POST /v1/login/webauthn/finish", 200, """{"status":"approve-on-device","approvalId":"ap-3","number":11,"expiresAt":"x"}""")
+        approvalRoutes("ap-3")
         on("POST /v1/login/approval/ap-3/cancel", 200, """{"ok":true}""")
         vm.signInWithPasskey(null)
         vm.cancelApproval()
@@ -351,8 +527,8 @@ class LiveAuthViewModelTest {
     @Test
     fun recoveryCodeLoginShowsTheReplacementCodeOnce() = runBlocking {
         on("POST /v1/login/backup", 200, """{"status":"ok"}""")
-        on("GET /v1/account/me", 200, me(""""passkey","totp","recovery-codes"""", reveal = true))
-        on("GET /v1/account/me", 200, me(""""passkey","totp","recovery-codes""""))
+        on("GET /v1/account/me", 200, me(full, reveal = true))
+        on("GET /v1/account/me", 200, me(full))
         on("POST /v1/account/recovery-code/reveal", 200, """{"code":"one two three"}""")
 
         vm.signInWithRecoveryCode(" aurora-login ", " my old code ")
@@ -364,14 +540,11 @@ class LiveAuthViewModelTest {
         assertEquals(LiveAuthViewModel.DEFAULT_DEVICE_LABEL, json.str("deviceLabel"))
         assertEquals(signer.sessionKeyHeader(), b.headers[SessionProofCodec.SESSION_KEY_HEADER])
         val rc = phase as LiveAuthPhase.RecoveryCode
-        assertFalse(rc.signup)
         assertEquals("one two three", rc.code)
 
         vm.recoveryCodeSaved()
         assertTrue(phase is LiveAuthPhase.SignedIn)
         assertEquals(1, req("POST /v1/account/recovery-code/reveal").size)
-        // Not a sign-up: no onboarding end.
-        assertTrue(req("POST /v1/account/onboarding/end").isEmpty())
     }
 
     @Test
@@ -392,27 +565,43 @@ class LiveAuthViewModelTest {
         assertNull(vm.state.value.error)
     }
 
+    private val proofChallenge = "A".repeat(75)
+    private val proofSession = "0b9f2a64-8c39-4a52-9d55-1f6f0c2b7e10"
+
+    private fun proofRoutes() {
+        on("POST /v1/account/session/proof/challenge", 200, """{"challenge":"$proofChallenge","session":"$proofSession"}""")
+        on("POST /v1/account/session/proof", 200, """{"boundUntil":"2026-12-03T10:10:00.000Z"}""")
+    }
+
     @Test
     fun boundSessionRenewsItsProofThenReads() = runBlocking {
-        val challenge = "A".repeat(75)
-        val session = "0b9f2a64-8c39-4a52-9d55-1f6f0c2b7e10"
         on("GET /v1/account/me", 401, """{"error":"session-proof-required"}""")
-        on("GET /v1/account/me", 200, me(""""passkey","totp""""))
-        on("POST /v1/account/session/proof/challenge", 200, """{"challenge":"$challenge","session":"$session"}""")
-        on("POST /v1/account/session/proof", 200, """{"boundUntil":"2026-12-03T10:10:00.000Z"}""")
+        on("GET /v1/account/me", 200, me(full))
+        proofRoutes()
 
         vm.refresh()
         assertTrue(phase is LiveAuthPhase.SignedIn)
         val proof = body(req("POST /v1/account/session/proof").single())
-        assertEquals(challenge, proof.str("challenge"))
-        val spki = signer.publicKeySpki()
-        val msg = SessionProofCodec.message("https://staging.x2f.example", session, challenge)
-        assertTrue(SessionProofCodec.verify(spki, msg, proof.str("signature")))
+        assertEquals(proofChallenge, proof.str("challenge"))
+        val msg = SessionProofCodec.message("https://staging.x2f.example", proofSession, proofChallenge)
+        assertTrue(SessionProofCodec.verify(signer.publicKeySpki(), msg, proof.str("signature")))
+    }
+
+    @Test
+    fun stillRefusedAfterARenewalDoesNotLoop() = runBlocking {
+        on("GET /v1/account/me", 401, """{"error":"session-proof-required"}""")
+        proofRoutes()
+        vm.refresh()
+        assertEquals(LiveAuthPhase.LoggedOut, phase)
+        assertEquals(LiveAuthErrors.SESSION_PROOF_FAILED, vm.state.value.error?.code)
+        assertEquals(1, req("POST /v1/account/session/proof/challenge").size)
+        assertEquals(1, req("POST /v1/account/session/proof").size)
+        assertEquals(2, req("GET /v1/account/me").size)
     }
 
     @Test
     fun deviceBoundFlagOffMeansNoRenewalPossible() = runBlocking {
-        // Flag off, the proof routes are 404; a session-proof-required answer can then only mean the session is unusable.
+        // Flag off, the proof routes are 404 (NotBound); a session-proof-required answer can then only mean the session is unusable.
         on("GET /v1/account/me", 401, """{"error":"session-proof-required"}""")
         vm.refresh()
         assertEquals(LiveAuthPhase.LoggedOut, phase)
@@ -422,8 +611,21 @@ class LiveAuthViewModelTest {
     }
 
     @Test
+    fun renewalThatMustBeRetriedLaterKeepsTheSession() = runBlocking {
+        on("GET /v1/account/me", 200, me(full))
+        vm.refresh()
+        assertTrue(phase is LiveAuthPhase.SignedIn)
+        answers.remove("GET /v1/account/me")
+        on("GET /v1/account/me", 401, """{"error":"session-proof-required"}""")
+        on("POST /v1/account/session/proof/challenge", 503, """{"error":"busy","retryAfterSeconds":5}""")
+        vm.refresh()
+        assertTrue(phase is LiveAuthPhase.SignedIn)
+        assertEquals(LiveAuthErrors.NETWORK, vm.state.value.error?.code)
+    }
+
+    @Test
     fun logoutPostsAndEndsLoggedOut() = runBlocking {
-        on("GET /v1/account/me", 200, me(""""passkey","totp""""))
+        on("GET /v1/account/me", 200, me(full))
         on("POST /v1/logout", 200, """{"ok":true}""")
         vm.refresh()
         vm.logout()
@@ -435,10 +637,10 @@ class LiveAuthViewModelTest {
     @Test
     fun networkFailureIsAnErrorNotACrash() = runBlocking {
         val broken = X2fApiEndpoints(trader = X2fSite(baseUrlProvider = { "https://staging.x2f.example" }), engine = MockEngine { error("offline") })
-        val v = LiveAuthViewModel(broken, authenticator, signer, autoPollApproval = false, scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
-        v.refresh()
-        assertEquals(LiveAuthErrors.NETWORK, v.state.value.error?.code)
-        assertFalse(v.state.value.busy)
+        val v2 = newVm(endpoints = broken)
+        v2.refresh()
+        assertEquals(LiveAuthErrors.NETWORK, v2.state.value.error?.code)
+        assertFalse(v2.state.value.busy)
     }
 
     // ------------------------------------------------------------------ pure rules
@@ -453,15 +655,27 @@ class LiveAuthViewModelTest {
     }
 
     @Test
-    fun secretPhasesHaveSecureRoutes() {
-        val totp = LiveAuthPhase.TotpEnrol("c", "otpauth://x", "S", signup = true)
-        val code = LiveAuthPhase.RecoveryCode("a b c", signup = false)
+    fun secretScreensAreSecure() {
+        val totp = LiveAuthPhase.TotpEnrol("c", "otpauth://x", "S")
+        val code = LiveAuthPhase.RecoveryCode("a b c")
         for (p in listOf(totp, code)) {
             assertTrue(p.showsSecret)
             assertTrue(liveAuthRouteFor(p)!! in SENSITIVE_ROUTES)
         }
         assertNull(liveAuthRouteFor(LiveAuthPhase.LoggedOut))
-        assertNull(liveAuthRouteFor(LiveAuthPhase.SecondMethodRequired(true)))
+        assertNull(liveAuthRouteFor(LiveAuthPhase.RecoveryCodeMissing))
+        // The recovery-code login's field lives on LOGIN_BACKUP, never on LOGIN.
+        assertTrue(DemoRoute.LOGIN_BACKUP in SENSITIVE_ROUTES)
+        assertFalse(DemoRoute.LOGIN in SENSITIVE_ROUTES)
+    }
+
+    @Test
+    fun bundledTermsAreTheWebsText() {
+        assertEquals("2026-11-26b", TermsText.VERSION)
+        assertEquals(6, TermsText.KEY_POINTS.size)
+        assertEquals(9, TermsText.SECTIONS.size)
+        assertEquals("1. What X2F is", TermsText.SECTIONS.first().heading)
+        assertEquals("Full Terms of Service (Version 2026-11-26b)", TermsText.fullHeading(TermsText.VERSION))
     }
 
     private companion object {

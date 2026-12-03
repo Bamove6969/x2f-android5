@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +41,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -53,6 +56,7 @@ import com.x2f.demo.core.state.LiveAuthPhase
 import com.x2f.demo.core.state.LiveAuthUiState
 import com.x2f.demo.core.state.LiveAuthViewModel
 import com.x2f.demo.model.DemoRoute
+import com.x2f.demo.model.TermsText
 import com.x2f.demo.ui.components.X2fBadgePill
 import com.x2f.demo.ui.components.X2fCard
 import com.x2f.demo.ui.components.X2fNoticeBanner
@@ -105,7 +109,9 @@ fun liveAuthErrorText(code: String, retryAfterSeconds: Long? = null): String {
     val wait = retryAfterSeconds?.let { " Try again in $it s." } ?: ""
     return when (code) {
         LiveAuthErrors.NETWORK -> "Could not reach the server. Check the server URL in Settings (it must be https)."
-        LiveAuthErrors.TERMS_NOT_TICKED -> "Tick the Terms box to continue."
+        LiveAuthErrors.TERMS_NOT_TICKED -> "Read the Terms and tick the box to continue."
+        LiveAuthErrors.TERMS_CHANGED -> "The Terms changed while you were reading. Read them again, then accept."
+        LiveAuthErrors.TERMS_APP_OUTDATED -> "The Terms of Service changed. Update the app to read and accept them."
         LiveAuthErrors.NAMES_MISSING -> "Fill in both fields."
         LiveAuthErrors.APPROVAL_BLOCKED -> "The login was refused on your other device."
         LiveAuthErrors.APPROVAL_EXPIRED -> "The approval request expired. Sign in again."
@@ -119,7 +125,7 @@ fun liveAuthErrorText(code: String, retryAfterSeconds: Long? = null): String {
         "trade-tag-taken", "names-unavailable" -> "That name is not available."
         "login-name-invalid" -> "That username is not allowed."
         "names-same" -> "Your username must differ from your Trade Tag."
-        "terms-not-accepted" -> "The Terms changed. Try again."
+        "terms-not-accepted" -> "The Terms changed. Read them again, then accept."
         "code-invalid" -> "That code is wrong. Check the app's current code."
         "credentials-invalid" -> "Username or recovery code is wrong."
         "slow-down", "locked", "busy" -> "Too many tries.$wait"
@@ -167,6 +173,7 @@ private fun LiveField(
     label: String,
     secret: Boolean = false,
     minLines: Int = 1,
+    hidden: Boolean = false,
 ) {
     val x2f = LocalX2fColors.current
     OutlinedTextField(
@@ -175,6 +182,7 @@ private fun LiveField(
         singleLine = minLines == 1,
         minLines = minLines,
         label = { Text(label) },
+        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = if (secret) KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password) else KeyboardOptions(autoCorrectEnabled = false),
         textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 15.sp, color = x2f.ink),
         colors = OutlinedTextFieldDefaults.colors(
@@ -191,35 +199,85 @@ private fun LiveField(
     )
 }
 
-/** Sign-up: public Trade Tag, private username (login name), Terms tick, then a passkey. */
+/**
+ * The Terms as the web shows them (apps/web/src/screens/setup/Terms.tsx): the key points, then
+ * "Full Terms of Service (Version <v>)". Only the bundled text ([TermsText]) is ever shown; for any
+ * other server version an "update the app" notice stands in its place and nothing can be accepted.
+ */
+@Composable
+fun LiveTermsText(version: String, bundled: Boolean) {
+    val x2f = LocalX2fColors.current
+    if (!bundled) {
+        X2fNoticeBanner(
+            title = "Update the app",
+            body = "The Terms of Service changed (version $version). This version of the app cannot show them, so it cannot accept them. Update the app to continue.",
+            accent = x2f.caution,
+        )
+        return
+    }
+    X2fCard {
+        Text(TermsText.KEY_POINTS_HEADING, color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        Spacer(Modifier.height(8.dp))
+        TermsText.KEY_POINTS.forEach { point -> Text("• $point", color = x2f.ink, fontSize = 13.sp, lineHeight = 19.sp) }
+    }
+    X2fCard {
+        Text(TermsText.fullHeading(version), color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        TermsText.SECTIONS.forEach { section ->
+            Spacer(Modifier.height(12.dp))
+            Text(section.heading, color = x2f.ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            section.paragraphs.forEach { p ->
+                Spacer(Modifier.height(6.dp))
+                Text(p.text, color = x2f.inkMuted, fontSize = 13.sp, lineHeight = 19.sp)
+                p.bullets.forEach { b -> Text("• $b", color = x2f.inkMuted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(start = 8.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TermsTick(checked: Boolean, onChange: (Boolean) -> Unit) {
+    val x2f = LocalX2fColors.current
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { onChange(!checked) }) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = CheckboxDefaults.colors(checkedColor = x2f.monero, checkmarkColor = x2f.onMonero, uncheckedColor = x2f.line),
+        )
+        Text("I have read and accept the Terms of Service above", color = x2f.ink, fontSize = 14.sp)
+    }
+}
+
+/** Sign-up: the Terms for the server's version, the tick, public Trade Tag, private username, then a passkey. */
 @Composable
 fun LiveSignupScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () -> Unit) {
     val x2f = LocalX2fColors.current
     var tradeTag by remember { mutableStateOf("") }
     var loginName by remember { mutableStateOf("") }
-    var terms by remember { mutableStateOf(false) }
+    val offer = state.signupTerms
+    // A new version shown means a new tick (never carried over to text the person has not read).
+    var terms by remember(offer?.version) { mutableStateOf(false) }
+    LaunchedEffect(Unit) { if (state.signupTerms == null) vm.launch { loadSignupTerms() } }
     LiveColumn {
         X2fScreenHeader(title = "Create account", subtitle = "Live server · passkey", onBack = onBack, badge = "LIVE", badgeColor = x2f.good)
         ErrorBanner(state, vm::dismissError)
         if (state.phase is LiveAuthPhase.LoggedOut || state.phase is LiveAuthPhase.Unknown) {
+            if (offer == null) {
+                Text(if (state.busy) "Loading the Terms…" else "Could not load the Terms.", color = x2f.inkMuted)
+                if (!state.busy) X2fSecondaryButton(text = "Try again", onClick = { vm.launch { loadSignupTerms() } })
+                return@LiveColumn
+            }
+            LiveTermsText(offer.version, offer.bundled)
+            if (!offer.bundled) return@LiveColumn
+            TermsTick(terms) { terms = it }
             X2fCard {
                 LiveField(tradeTag, { if (it.length <= 32) tradeTag = it }, "Trade Tag (public)")
                 Spacer(Modifier.height(10.dp))
                 LiveField(loginName, { if (it.length <= 64) loginName = it }, "Username (private, to log in)")
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { terms = !terms }) {
-                    Checkbox(
-                        checked = terms,
-                        onCheckedChange = { terms = it },
-                        colors = CheckboxDefaults.colors(checkedColor = x2f.monero, checkmarkColor = x2f.onMonero, uncheckedColor = x2f.line),
-                    )
-                    Text("I accept the current Terms of Service", color = x2f.ink, fontSize = 14.sp)
-                }
             }
             X2fPrimaryButton(
                 text = if (state.busy) "Working…" else "Create account with a passkey",
                 enabled = !state.busy && terms && tradeTag.isNotBlank() && loginName.isNotBlank(),
-                onClick = { vm.launch { signUp(tradeTag, loginName, terms) } },
+                onClick = { vm.launch { signUp(tradeTag, loginName, terms, offer.version) } },
             )
         } else {
             LiveAuthStatus(vm, state)
@@ -227,13 +285,11 @@ fun LiveSignupScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () -
     }
 }
 
-/** Sign-in: a discoverable passkey (username optional), or username plus recovery code. */
+/** Sign-in with a passkey (username optional). The recovery-code login is on its own secure route. */
 @Composable
-fun LiveLoginScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () -> Unit) {
+fun LiveLoginScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () -> Unit, onUseRecoveryCode: () -> Unit) {
     val x2f = LocalX2fColors.current
     var loginName by remember { mutableStateOf("") }
-    var recovery by remember { mutableStateOf("") }
-    var showRecovery by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (state.phase is LiveAuthPhase.Unknown) vm.launch { refresh() } }
     LiveColumn {
         X2fScreenHeader(title = "Sign in", subtitle = "Live server", onBack = onBack, badge = "LIVE", badgeColor = x2f.good)
@@ -248,19 +304,40 @@ fun LiveLoginScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () ->
                     onClick = { vm.launch { signInWithPasskey(loginName) } },
                 )
             }
-            X2fCard(onClick = { showRecovery = !showRecovery }) {
-                Text("Use recovery code instead", color = x2f.ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                if (showRecovery) {
-                    Spacer(Modifier.height(10.dp))
-                    LiveField(recovery, { recovery = it }, "Recovery code (16 words)", secret = true, minLines = 3)
-                    Spacer(Modifier.height(10.dp))
-                    X2fSecondaryButton(
-                        text = "Sign in with recovery code",
-                        accent = x2f.escrow,
-                        onClick = { if (!state.busy) vm.launch { signInWithRecoveryCode(loginName, recovery) } },
-                    )
-                    Text("It logs out every other device and gives you a new code.", color = x2f.inkMuted, fontSize = 12.sp)
-                }
+            X2fSecondaryButton(text = "Use recovery code instead", accent = x2f.escrow, onClick = onUseRecoveryCode)
+        } else {
+            LiveAuthStatus(vm, state)
+        }
+    }
+}
+
+/**
+ * [DemoRoute.LOGIN_BACKUP] (FLAG_SECURE): username plus recovery code, the code hidden unless the
+ * person shows it.
+ */
+@Composable
+fun LiveBackupLoginScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () -> Unit) {
+    val x2f = LocalX2fColors.current
+    var loginName by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    LiveColumn {
+        X2fScreenHeader(title = "Recovery code", subtitle = "Sign in with your backup", onBack = onBack, badge = "SECURE", badgeColor = x2f.caution)
+        ErrorBanner(state, vm::dismissError)
+        if (state.phase is LiveAuthPhase.LoggedOut || state.phase is LiveAuthPhase.Unknown) {
+            X2fCard {
+                LiveField(loginName, { if (it.length <= 64) loginName = it }, "Username")
+                Spacer(Modifier.height(10.dp))
+                LiveField(code, { code = it }, "Recovery code (16 words)", secret = true, minLines = 1, hidden = !visible)
+                TextButton(onClick = { visible = !visible }) { Text(if (visible) "Hide code" else "Show code", color = x2f.escrow) }
+                Spacer(Modifier.height(6.dp))
+                X2fPrimaryButton(
+                    text = if (state.busy) "Working…" else "Sign in with recovery code",
+                    enabled = !state.busy && loginName.isNotBlank() && code.isNotBlank(),
+                    onClick = { vm.launch { signInWithRecoveryCode(loginName, code) } },
+                )
+                Spacer(Modifier.height(6.dp))
+                Text("It logs out every other device and gives you a new code.", color = x2f.inkMuted, fontSize = 12.sp)
             }
         } else {
             LiveAuthStatus(vm, state)
@@ -268,7 +345,7 @@ fun LiveLoginScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () ->
     }
 }
 
-/** The non-secret phases: approval wait, Terms, second method, signed in. */
+/** The non-secret phases: approval wait, Terms, second method, recovery code missing, signed in. */
 @Composable
 fun LiveAuthStatus(vm: LiveAuthViewModel, state: LiveAuthUiState) {
     val x2f = LocalX2fColors.current
@@ -281,14 +358,24 @@ fun LiveAuthStatus(vm: LiveAuthViewModel, state: LiveAuthUiState) {
             Spacer(Modifier.height(8.dp))
             X2fSecondaryButton(text = "Cancel", onClick = { vm.launch { cancelApproval() } })
         }
-        is LiveAuthPhase.TermsRequired -> X2fCard {
+        is LiveAuthPhase.TermsRequired -> {
+            val bundled = vm.termsBundled(p.version)
+            var ticked by remember(p.version) { mutableStateOf(false) }
             Text("The Terms of Service changed", color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            Text("Version ${p.version}. Accept it to keep using your account.", color = x2f.inkMuted, fontSize = 13.sp)
-            Spacer(Modifier.height(10.dp))
-            X2fPrimaryButton(text = "Accept the Terms", enabled = !state.busy, onClick = { vm.launch { acceptTerms() } })
+            if (bundled && TermsText.CHANGES.isNotEmpty()) {
+                X2fCard {
+                    Text("What changed", color = x2f.ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    TermsText.CHANGES.forEach { Text("• $it", color = x2f.inkMuted, fontSize = 13.sp) }
+                }
+            }
+            LiveTermsText(p.version, bundled)
+            if (bundled) {
+                TermsTick(ticked) { ticked = it }
+                X2fPrimaryButton(text = "I accept", enabled = ticked && !state.busy, onClick = { vm.launch { acceptTerms(p.version) } })
+            }
             X2fSecondaryButton(text = "Log out", onClick = { vm.launch { logout() } })
         }
-        is LiveAuthPhase.SecondMethodRequired -> X2fCard {
+        LiveAuthPhase.SecondMethodRequired -> X2fCard {
             Text("Add a second way to log in", color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text(
                 "X2F accounts need two different kinds of login method. Add an authenticator app (a second passkey does not count).",
@@ -299,13 +386,24 @@ fun LiveAuthStatus(vm: LiveAuthViewModel, state: LiveAuthUiState) {
             X2fPrimaryButton(text = "Add an authenticator app", enabled = !state.busy, onClick = { vm.launch { startTotp() } })
             X2fSecondaryButton(text = "Log out", onClick = { vm.launch { logout() } })
         }
+        LiveAuthPhase.RecoveryCodeMissing -> X2fCard {
+            Text("Make your recovery code", color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text(
+                "Your backup login if you lose your keys. It is shown once, on a screen that cannot be captured.",
+                color = x2f.inkMuted,
+                fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            X2fPrimaryButton(text = "Show my recovery code", enabled = !state.busy, onClick = { vm.launch { createRecoveryCode() } })
+            X2fSecondaryButton(text = "Log out", onClick = { vm.launch { logout() } })
+        }
         is LiveAuthPhase.SignedIn -> X2fCard {
             Text("Signed in as ${p.me.tradeTag}", color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Spacer(Modifier.height(10.dp))
             X2fSecondaryButton(text = "Log out", onClick = { vm.launch { logout() } })
         }
         is LiveAuthPhase.TotpEnrol, is LiveAuthPhase.RecoveryCode ->
-            // Never drawn here: the secret belongs on its FLAG_SECURE route (liveAuthRouteFor).
+            // Never drawn here: MainActivity moves to the phase's FLAG_SECURE route (liveAuthRouteFor) on every route change.
             Text("Opening a secure screen…", color = x2f.inkMuted)
         LiveAuthPhase.LoggedOut, LiveAuthPhase.Unknown -> Text(if (state.busy) "Working…" else "Not signed in.", color = x2f.inkMuted)
     }
@@ -314,11 +412,18 @@ fun LiveAuthStatus(vm: LiveAuthViewModel, state: LiveAuthUiState) {
 /** [DemoRoute.SETUP_AUTHENTICATOR] (FLAG_SECURE): the TOTP secret, then the app's 6-digit code. */
 @Composable
 fun LiveTotpScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () -> Unit) {
+    // While the secret is on screen, Back cancels the enrolment (the secret leaves memory) and stays here.
     val x2f = LocalX2fColors.current
     val uri = LocalUriHandler.current
     var code by remember { mutableStateOf("") }
     LiveColumn {
-        X2fScreenHeader(title = "Authenticator app", subtitle = "Your second login method", onBack = onBack, badge = "SECURE", badgeColor = x2f.caution)
+        X2fScreenHeader(
+            title = "Authenticator app",
+            subtitle = "Your second login method",
+            onBack = { if (state.phase is LiveAuthPhase.TotpEnrol) vm.cancelTotp() else onBack() },
+            badge = "SECURE",
+            badgeColor = x2f.caution,
+        )
         ErrorBanner(state, vm::dismissError)
         val p = state.phase as? LiveAuthPhase.TotpEnrol
         if (p == null) {

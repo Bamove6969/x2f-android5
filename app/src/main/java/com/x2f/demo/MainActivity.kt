@@ -97,6 +97,7 @@ import com.x2f.demo.ui.screens.LoginApproveScreen
 import com.x2f.demo.ui.screens.LoginBackupScreen
 import com.x2f.demo.ui.screens.LoginScreen
 import com.x2f.demo.ui.screens.LiveLoginScreen
+import com.x2f.demo.ui.screens.LiveBackupLoginScreen
 import com.x2f.demo.ui.screens.LiveRecoveryCodeScreen
 import com.x2f.demo.ui.screens.LiveSignupScreen
 import com.x2f.demo.ui.screens.LiveTotpScreen
@@ -248,12 +249,21 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     // only on its FLAG_SECURE route; a finished sign-in leaves the onboarding screens.
     val liveAuth = rememberLiveAuth(appViewModel.endpoints)
     val liveAuthState by liveAuth.state.collectAsState()
-    LaunchedEffect(liveAuthState.phase, appState.liveMode) {
+    // Re-checked on every route change too, so no route ever strands a secret phase off its secure screen.
+    LaunchedEffect(liveAuthState.phase, appState.liveMode, currentRoute) {
         if (!appState.liveMode) return@LaunchedEffect
-        val phase = liveAuthState.phase
-        val secure = liveAuthRouteFor(phase)
+        val secure = liveAuthRouteFor(liveAuthState.phase)
         if (secure != null && currentRoute != secure) navigate(secure)
-        if (phase is LiveAuthPhase.SignedIn && currentRoute.section == DemoSection.ONBOARDING) navigateRoot(DemoRoute.BROWSE)
+    }
+    LaunchedEffect(liveAuthState.phase, appState.liveMode) {
+        if (appState.liveMode && liveAuthState.phase is LiveAuthPhase.SignedIn && currentRoute.section == DemoSection.ONBOARDING) {
+            navigateRoot(DemoRoute.BROWSE)
+        }
+    }
+    // Back on a secure screen while its secret is shown: the TOTP enrolment is cancelled in place; the
+    // recovery code stays until "I wrote it down".
+    BackHandler(enabled = appState.liveMode && liveAuthState.phase.showsSecret && currentRoute == liveAuthRouteFor(liveAuthState.phase)) {
+        liveAuth.cancelTotp()
     }
 
     X2fTheme(night = nightTheme) {
@@ -448,7 +458,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     }
                     DemoRoute.SETUP_AUTHENTICATOR -> LiveTotpScreen(liveAuth, liveAuthState, onBack = { popBack() })
                     DemoRoute.LOGIN -> if (appState.liveMode) {
-                        LiveLoginScreen(liveAuth, liveAuthState, onBack = { popBack() })
+                        LiveLoginScreen(liveAuth, liveAuthState, onBack = { popBack() }, onUseRecoveryCode = { navigate(DemoRoute.LOGIN_BACKUP) })
                     } else {
                         LoginScreen(
                             onSignedIn = { navigateRoot(DemoRoute.BROWSE) },
@@ -622,7 +632,11 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
 
                     // 4. Security, Auth & Status (16)
                     DemoRoute.LOGIN_APPROVE -> LoginApproveScreen(::navigate, ::popBack)
-                    DemoRoute.LOGIN_BACKUP -> LoginBackupScreen(::navigate, ::popBack)
+                    DemoRoute.LOGIN_BACKUP -> if (appState.liveMode) {
+                        LiveBackupLoginScreen(liveAuth, liveAuthState, onBack = { popBack() })
+                    } else {
+                        LoginBackupScreen(::navigate, ::popBack)
+                    }
                     DemoRoute.DEVICES -> DevicesScreen(::navigate, ::popBack)
                     DemoRoute.SESSION_LENGTH -> SessionLengthScreen(::navigate, ::popBack)
                     DemoRoute.SESSION_EXTEND -> SessionExtendScreen(::navigate, ::popBack)
