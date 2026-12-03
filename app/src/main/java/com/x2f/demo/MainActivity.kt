@@ -63,6 +63,7 @@ import com.x2f.demo.model.DemoFixtures
 import com.x2f.demo.model.DemoRoute
 import com.x2f.demo.model.DemoSection
 import com.x2f.demo.model.EscrowStage
+import com.x2f.demo.ui.screens.LiveEscrowRouteBlocked
 import com.x2f.demo.ui.screens.AccountFrozenScreen
 import com.x2f.demo.ui.screens.AlertsScreen
 import com.x2f.demo.ui.screens.AppealNoticeScreen
@@ -167,6 +168,10 @@ import androidx.compose.runtime.LaunchedEffect
 import com.x2f.demo.core.state.TradeRoomPane
 import com.x2f.demo.core.state.hasTraderSession
 import com.x2f.demo.core.state.liveSecureRoute
+import com.x2f.demo.core.state.EscrowRouteGate
+import com.x2f.demo.core.state.StartTradeAction
+import com.x2f.demo.core.state.escrowRouteGateOf
+import com.x2f.demo.core.state.startTradeOf
 import com.x2f.demo.core.state.tradeRoomPaneOf
 import com.x2f.demo.ui.screens.LiveTradeRoomPlaceholder
 import kotlinx.coroutines.delay
@@ -457,7 +462,10 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     .padding(innerPadding)
                     .background(x2f.ground),
             ) {
-                when (currentRoute) {
+                // Live API mode never renders a demo escrow screen (fixture deposit address, escrow state).
+                if (escrowRouteGateOf(currentRoute, appState.liveMode) == EscrowRouteGate.BlockedInLiveMode) {
+                    LiveEscrowRouteBlocked(onOpenMyTrades = { navigateRoot(DemoRoute.MY_TRADES) })
+                } else when (currentRoute) {
                     // 1. Onboarding & Auth (12)
                     DemoRoute.LANDING -> LandingScreen(
                         onStartSignup = { navigate(DemoRoute.SETUP_WELCOME) },
@@ -520,7 +528,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                         detail = {
                             OfferQuoteScreen(
                                 offer = selectedOffer,
-                                onStartTrade = { fiatCad, xmr ->
+                                // Live mode: no live trade start on Android yet, never a demo trade from a real offer.
+                                onStartTrade = if (startTradeOf(appState.liveMode) != StartTradeAction.DemoEscrow) null else { fiatCad, xmr ->
                                     val created = DemoFixtures.initialTrade.copy(
                                         code = "X2F-${(1000..9999).random()}-Q",
                                         counterparty = selectedOffer.traderName,

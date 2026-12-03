@@ -21,6 +21,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.x2f.demo.core.network.TradeListItemDto
+import com.x2f.demo.core.state.LIVE_ESCROW_ROUTE_BLOCKED_BODY
+import com.x2f.demo.core.state.LIVE_ESCROW_ROUTE_BLOCKED_TITLE
 import com.x2f.demo.core.state.TradeRoomPane
 import com.x2f.demo.core.state.liveTradeRows
 import com.x2f.demo.ui.components.X2fCard
@@ -106,5 +108,21 @@ fun LiveTradeRoomPlaceholder(pane: TradeRoomPane, modifier: Modifier = Modifier)
         Text(title, color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Spacer(Modifier.height(8.dp))
         Text(body, color = x2f.inkMuted, fontSize = 14.sp)
+    }
+}
+
+/**
+ * Live API mode on a demo escrow route (escrowRouteGateOf): a non-actionable placeholder in place of the
+ * demo screen. No address, amount, counterparty or escrow action from the fixtures is shown.
+ */
+@Composable
+fun LiveEscrowRouteBlocked(onOpenMyTrades: () -> Unit, modifier: Modifier = Modifier) {
+    val x2f = LocalX2fColors.current
+    Column(modifier = modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+        Text(LIVE_ESCROW_ROUTE_BLOCKED_TITLE, color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Spacer(Modifier.height(8.dp))
+        Text(LIVE_ESCROW_ROUTE_BLOCKED_BODY, color = x2f.inkMuted, fontSize = 14.sp)
+        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = onOpenMyTrades) { Text("Open My Trades", color = x2f.moneroInk) }
     }
 }
