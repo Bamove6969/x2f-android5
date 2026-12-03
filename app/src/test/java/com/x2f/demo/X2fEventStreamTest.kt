@@ -310,7 +310,13 @@ class X2fEventStreamTest {
 
     @Test
     fun terminal403CodesStopAsBlocked() = runTest {
-        for (code in listOf("terms-required", "account-disabled", "banned", "second-method-required")) {
+        val codes = listOf(
+            "terms-required", "account-disabled", "banned", "second-method-required",
+            "recovery-session", "wrong-account-kind", "owner-only", "forbidden",
+        )
+        assertEquals(codes.toSet(), X2fStreamState.TERMINAL_403_CODES)
+        assertFalse("recovery-hold clears with time", "recovery-hold" in X2fStreamState.TERMINAL_403_CODES)
+        for (code in codes) {
             val body = if (code == "banned") """{"kind":"site","reasonCode":"fraud","until":null,"error":"banned"}""" else """{"error":"$code"}"""
             val connector = FakeConnector(this, listOf(Step.Status(403, body = body)))
             val s = stream(connector)

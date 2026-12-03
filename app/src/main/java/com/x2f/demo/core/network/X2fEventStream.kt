@@ -40,8 +40,9 @@ import kotlin.random.Random
  *    ends every stream after 10 minutes (or at the session's end).
  *  - At most 5 streams per account: beyond that the open is refused with 429 `busy`.
  *  - 401 (`not-authenticated`, `session-proof-required`, ...) means the session cannot stream: stop,
- *    never retry. 403 `terms-required` / `account-disabled` / `banned` / `second-method-required`
- *    (apps/api/src/auth/sessions.ts `requireSession`) are terminal too. Refusals carry a JSON body
+ *    never retry. 403 `terms-required` / `account-disabled` / `banned` / `second-method-required` /
+ *    `recovery-session` / `wrong-account-kind` / `owner-only` / `forbidden` (apps/api/src/auth/sessions.ts
+ *    `requireSession`) are terminal too; `recovery-hold` clears with time and is retried. Refusals carry a JSON body
  *    `{ "error": "<code>", ...extra }` (apps/api/src/app.ts error handler).
  *  - Events are hints only. There is no history, no replay and no `id:` field today, so anything
  *    published while disconnected is lost: after every (re)connect, repositories must reload state
@@ -298,8 +299,8 @@ sealed interface X2fStreamState {
 
     /**
      * 403 with a code that retrying cannot change ([TERMINAL_403_CODES]): the account must act
-     * first (accept the Terms, add a second method) or cannot use the stream at all (disabled,
-     * banned). Terminal until the caller starts the stream again once that is resolved.
+     * first (accept the Terms, add a second method, leave the recovery session) or cannot use the
+     * stream at all (disabled, banned, wrong account kind, a team member without the ability). Terminal until the caller starts the stream again once that is resolved.
      */
     data class Blocked(val httpStatus: Int, val errorCode: String) : Terminal
 
@@ -314,6 +315,13 @@ sealed interface X2fStreamState {
             "account-disabled",
             "banned",
             "second-method-required",
+            // A recovery session, a non-trader account, or a team member without the stream's
+            // ability: the same session is refused the same way on every retry.
+            "recovery-session",
+            "wrong-account-kind",
+            "owner-only",
+            "forbidden",
+            // Not here: `recovery-hold` `{ holdUntil }`, which clears with time, so it keeps retrying.
         )
     }
 }
