@@ -14,6 +14,7 @@ import com.x2f.demo.core.escrow.EscrowWalletEngine
 import com.x2f.demo.core.escrow.KexResult
 import com.x2f.demo.core.escrow.MultisigSession
 import com.x2f.demo.core.escrow.NativeMoneroWalletEngine
+import com.x2f.demo.core.escrow.NativeWalletPasswords
 import com.x2f.demo.core.escrow.PartyError
 import com.x2f.demo.core.escrow.PartyListener
 import com.x2f.demo.core.escrow.PartyState
@@ -57,8 +58,11 @@ class EscrowPartyTest {
         var failSaves = false
     }
 
-    private inner class Node(val role: ChatRole, engine: EscrowWalletEngine = StagingEscrowWalletEngine(multisigSeed = { sha("wallet/${role.wire}") })) {
-        val log = Log()
+    private inner class Node(
+        val role: ChatRole,
+        engine: EscrowWalletEngine = StagingEscrowWalletEngine(multisigSeed = { sha("wallet/${role.wire}") }),
+        val log: Log = Log(),
+    ) {
         val outbox = ArrayDeque<JsonObject>()
         var ready: DerivedEscrowAddress? = null
         var refused: String? = null
@@ -109,6 +113,89 @@ class EscrowPartyTest {
             assertTrue(it.ignored.isEmpty())
         }
         assertTrue(addrs[0].startsWith("4") && addrs[0].length == 95)
+    }
+
+    @Test
+    fun threePartiesOnTheJniV2EngineReachTheSameAddressOverAWallet2ModelBridge() = runBlocking {
+        // NativeMultisigSession end to end through the party (make returns a kex message, two exchange rounds).
+        val bridge = FakeWallet2Bridge()
+        val passwords = NativeWalletPasswords(MemoryPasswordVault())
+        val nodes = ChatRole.entries.map { Node(it, NativeMoneroWalletEngine(bridge = bridge, walletPasswords = passwords)) }
+        nodes.forEach { it.party.start() }
+        pump(nodes)
+        val addrs = nodes.map { assertNotNull(it.refused ?: "", it.ready); it.ready!!.address }
+        assertEquals(1, addrs.toSet().size)
+        assertTrue(addrs[0].startsWith("4") && addrs[0].length == 95)
+        nodes.forEach { assertEquals(1, stateOf(it).session.v) }
+        assertEquals(3, bridge.calls.count { it == "create" })
+    }
+
+    @Test
+    fun aPartyThatFailsAfterItsNativeWalletOpenedClosesIt() = runBlocking {
+        val bridge = FakeWallet2Bridge()
+        val n = Node(ChatRole.BUYER, NativeMoneroWalletEngine(bridge = bridge, walletPasswords = NativeWalletPasswords(MemoryPasswordVault())))
+        n.log.failSaves = true // the wallet is made, then the first save fails: the party fails
+        n.party.start()
+        assertEquals(1, bridge.calls.count { it == "create" })
+        assertTrue(n.party.failure != null)
+        assertTrue("left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
+    }
+
+    @Test
+    fun restartingAPartyNeverLeaksANativeWallet() = runBlocking {
+        val bridge = FakeWallet2Bridge()
+        val passwords = NativeWalletPasswords(MemoryPasswordVault())
+        val log = Log()
+        repeat(3) { i ->
+            val n = Node(ChatRole.BUYER, NativeMoneroWalletEngine(bridge = bridge, walletPasswords = passwords), log)
+            n.party.start()
+            assertNull(n.party.failure)
+            assertEquals("restart $i", 1, bridge.openWallets.size)
+            n.party.stop()
+            assertTrue("restart $i left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
+        }
+        assertEquals(1, bridge.calls.count { it == "create" })
+        assertEquals(2, bridge.calls.count { it == "open" })
+        assertEquals(3, bridge.calls.count { it == "close" })
+    }
+
+    @Test
+    fun stoppingTheChannelClosesTheNativeWalletsAtReadyAndMidSetup() = runBlocking {
+        for (midSetup in listOf(false, true)) {
+            val bridge = FakeWallet2Bridge()
+            val passwords = NativeWalletPasswords(MemoryPasswordVault())
+            val relay = mutableMapOf<ChatRole, MemTransport>()
+            val roles = if (midSetup) listOf(ChatRole.BUYER) else ChatRole.entries.toList()
+            roles.forEach { relay[it] = MemTransport(it, relay) }
+            val readies = mutableMapOf<ChatRole, String>()
+            val channels = roles.map { role ->
+                EscrowPartyChannel.forParty(relay.getValue(role), 50) { send, close ->
+                    EscrowParty(
+                        role, channel, ids.getValue(role.wire), participants,
+                        NativeMoneroWalletEngine(bridge = bridge, walletPasswords = passwords),
+                        object : PartyStore {
+                            var s: String? = null
+                            override suspend fun load() = s
+                            override suspend fun save(wire: String) { s = wire }
+                        },
+                        send, close,
+                        object : PartyListener {
+                            override fun onReady(address: DerivedEscrowAddress) { synchronized(readies) { readies[role] = address.address } }
+                        },
+                        resendMs = 50, resendMaxMs = 200,
+                    )
+                }
+            }
+            channels.forEach { it.start(this) }
+            if (midSetup) {
+                withTimeout(5_000) { while (bridge.openWallets.isEmpty()) delay(10) }
+            } else {
+                withTimeout(10_000) { while (synchronized(readies) { readies.size } < 3) delay(10) }
+            }
+            assertEquals(roles.size, bridge.openWallets.size)
+            channels.forEach { it.stop() }
+            assertTrue("midSetup=$midSetup left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
+        }
     }
 
     @Test

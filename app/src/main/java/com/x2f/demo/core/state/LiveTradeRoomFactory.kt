@@ -9,8 +9,10 @@ import com.x2f.demo.core.crypto.JcaEd25519RulingVerifier
 import com.x2f.demo.core.escrow.EscrowWalletEngine
 import com.x2f.demo.core.escrow.LocalEscrowStore
 import com.x2f.demo.core.escrow.LocalEscrowVault
+import com.x2f.demo.core.escrow.NativeWalletPasswords
 import com.x2f.demo.core.escrow.WalletEngineMode
 import com.x2f.demo.core.escrow.asLocalEscrowVault
+import com.x2f.demo.core.escrow.asNativeWalletPasswordVault
 import com.x2f.demo.core.escrow.selectEscrowWalletEngine
 import com.x2f.demo.core.network.KtorSseConnector
 import com.x2f.demo.core.network.SseConnector
@@ -233,6 +235,12 @@ class LiveTradeGraph(
             baseUrlProvider,
             scope,
             config,
+            walletFactory = {
+                selectEscrowWalletEngine(
+                    WalletEngineMode.NATIVE_MONERO_JNI,
+                    nativeWalletPasswords = NativeWalletPasswords(vault.asNativeWalletPasswordVault()),
+                )
+            },
             chatVault = vault.asLiveChatVault(),
         )
 
