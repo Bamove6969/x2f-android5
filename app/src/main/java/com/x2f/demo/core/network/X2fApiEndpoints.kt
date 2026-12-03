@@ -233,6 +233,8 @@ class X2fTransport(private val client: HttpClient, private val site: X2fSite, va
         segments: List<String>,
         query: List<Pair<String, String?>> = emptyList(),
         body: JsonElement? = null,
+        /** Extra request headers for this call only (e.g. `X2F-Session-Key` on a login). */
+        headers: Map<String, String> = emptyMap(),
     ): X2fRawAnswer {
         val url = URLBuilder(site.baseUrl()).apply {
             appendPathSegments(segments, encodeSlash = true)
@@ -243,6 +245,7 @@ class X2fTransport(private val client: HttpClient, private val site: X2fSite, va
         val response = client.request(url) {
             this.method = method
             header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+            headers.forEach { (name, value) -> header(name, value) }
             if (isWrite) {
                 header(HttpHeaders.Origin, site.webOrigin())
                 // DELETE carries no body unless one is given; POST/PUT/PATCH always send JSON.
@@ -289,8 +292,13 @@ class X2fTransport(private val client: HttpClient, private val site: X2fSite, va
     suspend fun <T> get(segments: List<String>, out: DeserializationStrategy<T>, query: List<Pair<String, String?>> = emptyList()): T =
         decode(out, exchange(HttpMethod.Get, segments, query))
 
-    suspend fun <T> send(method: HttpMethod, segments: List<String>, body: JsonElement?, out: DeserializationStrategy<T>): T =
-        decode(out, exchange(method, segments, body = body))
+    suspend fun <T> send(
+        method: HttpMethod,
+        segments: List<String>,
+        body: JsonElement?,
+        out: DeserializationStrategy<T>,
+        headers: Map<String, String> = emptyMap(),
+    ): T = decode(out, exchange(method, segments, body = body, headers = headers))
 
     /** A write whose answer has no body we need (204, or an `{ ok: true }`). */
     suspend fun sendUnit(method: HttpMethod, segments: List<String>, body: JsonElement? = null) {
@@ -1706,6 +1714,7 @@ class X2fApiEndpoints(
     val offers = OffersApi(traderTransport)
     val sessionProof = SessionProofApi(traderTransport)
     val webauthn = WebAuthnApi(traderTransport)
+    val account = AccountAuthApi(traderTransport)
     val staff = StaffApi(staffTransport)
 
     fun close() = client.close()

@@ -32,6 +32,7 @@ enum class DemoRoute(val title: String, val section: DemoSection) {
     SETUP_BACKUP("Backup & Export", DemoSection.ONBOARDING),
     SETUP_TERMS("Trade Terms & Rules", DemoSection.ONBOARDING),
     RECOVERY_CODE("Recovery Code", DemoSection.ONBOARDING),
+    SETUP_AUTHENTICATOR("Authenticator App", DemoSection.ONBOARDING),
     LOGIN("Sign In", DemoSection.ONBOARDING),
 
     // 2. Marketplace & Offers (16)
