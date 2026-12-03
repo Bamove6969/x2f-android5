@@ -8,11 +8,13 @@ import com.x2f.demo.core.crypto.VerifiedAttestation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -68,12 +70,18 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
      * already running finishes, and only then does the party fail with `stopped` (under the same mutex,
      * so it never races that step over the failure or ready()'s settling). Never call it from inside a
      * step (a [PartyListener] callback): it waits for that step.
+     *
+     * The wait and the fail run NonCancellable: a caller cancelled while a step is still running (a room
+     * closed mid-setup) still gets the party failed with `stopped`, so a pending ready() is refused
+     * ([PartyListener.onReadyRefused]) rather than left hanging, as the web's stop() never abandons it.
      */
     suspend fun stop() {
         stopped = true
         transport.close()
-        mutex.withLock { party.stop() }
-        jobs.forEach { it.cancel() }
+        withContext(NonCancellable) {
+            mutex.withLock { party.stop() }
+            jobs.forEach { it.cancel() }
+        }
     }
 
     companion object {

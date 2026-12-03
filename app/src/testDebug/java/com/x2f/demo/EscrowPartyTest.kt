@@ -362,4 +362,38 @@ class EscrowPartyTest {
     fun stopWaitsForAStepThatSucceedsThenFailsTheParty() {
         assertEquals(listOf(PartyError.STOPPED), stopDuringAStep(null))
     }
+
+    @Test
+    fun aStopWhoseCallerIsCancelledMidStepStillFailsThePartyWithStopped() = runBlocking(Dispatchers.Default) {
+        val relay = mutableMapOf<ChatRole, MemTransport>()
+        val t = MemTransport(ChatRole.BUYER, relay).also { relay[ChatRole.BUYER] = it }
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        val refusals = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val ch = EscrowPartyChannel.forParty(t, 50) { send, close ->
+            EscrowParty(
+                ChatRole.BUYER, channel, ids.getValue("buyer"), participants, GatedEngine(gate, null, entered),
+                object : PartyStore {
+                    override suspend fun load(): String? = null
+                    override suspend fun save(wire: String) {}
+                },
+                send, close,
+                object : PartyListener { override fun onReadyRefused(code: String) { refusals += code } },
+                resendMs = 50, resendMaxMs = 200,
+            )
+        }
+        ch.start(this)
+        withTimeout(5_000) { entered.await() }
+        val stopping = launch { ch.stop() }
+        delay(200)
+        assertTrue("stop() returned during a step", stopping.isActive)
+        // The caller goes away (a room closed mid-setup) while stop() waits for the running step.
+        stopping.cancel()
+        gate.complete(Unit)
+        withTimeout(5_000) { while (ch.party.failure == null) delay(10) }
+        withTimeout(5_000) { stopping.join() }
+        delay(100)
+        assertEquals(PartyError.STOPPED, (ch.party.failure as? PartyError)?.code)
+        assertEquals(listOf(PartyError.STOPPED), refusals.toList())
+    }
 }
