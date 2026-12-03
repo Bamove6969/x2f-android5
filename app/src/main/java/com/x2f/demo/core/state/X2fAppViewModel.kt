@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.x2f.demo.core.network.X2fApiClient
+import com.x2f.demo.core.network.X2fApiEndpoints
+import com.x2f.demo.core.network.X2fSite
 import com.x2f.demo.core.security.KeystoreVault
 import com.x2f.demo.model.DemoFixtures
 import com.x2f.demo.model.DemoOffer
@@ -48,6 +50,17 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
     private val apiClient = X2fApiClient(
         baseUrlProvider = { _uiState.value.serverUrl },
         sessionCookieProvider = { vault.getSecret(KeystoreVault.KEY_SESSION_COOKIE) },
+    )
+
+    /**
+     * Typed `/v1/...` endpoint groups on the same server URL setting and session cookie. The `Origin`
+     * sent on writes is derived from [X2fAppUiState.serverUrl], so changing the server URL changes it too.
+     */
+    val endpoints = X2fApiEndpoints(
+        trader = X2fSite(
+            baseUrlProvider = { _uiState.value.serverUrl },
+            sessionCookieProvider = { vault.getSecret(KeystoreVault.KEY_SESSION_COOKIE) },
+        ),
     )
 
     fun updateServerUrl(url: String) {
@@ -126,6 +139,7 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         apiClient.close()
+        endpoints.close()
         super.onCleared()
     }
 }

@@ -1,0 +1,1533 @@
+package com.x2f.demo.core.network
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.header
+import io.ktor.client.request.request
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.URLBuilder
+import io.ktor.http.Url
+import io.ktor.http.appendPathSegments
+import io.ktor.http.content.TextContent
+import io.ktor.http.isSuccess
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
+
+/*
+ * Typed Ktor clients for the X2F trader API (`/v1/...`) and staff API (`/staff/v1/...`), endpoint groups
+ * trades, chat, disputes, wallets, liens, alerts, offers and staff. Shapes follow
+ * Bamove6969/X2F docs/android-api-contract.md and the handler return values in apps/api/src (the
+ * server has no schemas). Amounts are decimal strings (atomic units or fiat minor units) and dates
+ * ISO-8601 strings, exactly as the server sends them. Enumerations stay `String` because the server's
+ * lists grow; the KDoc lists the values known today.
+ *
+ * Transport rules (contract "Hosts and transport", "Notes for native clients"):
+ * - The session is the `__Host-` cookie only. It is supplied by [X2fSite.sessionCookieProvider], the
+ *   same `Cookie` header mechanism [X2fApiClient] uses; nothing here stores or rotates cookies.
+ * - Every request other than GET/HEAD carries `Origin: <web origin>` ([X2fSite.webOrigin]); the server
+ *   answers 403 `origin-refused` otherwise.
+ * - Request bodies are JSON only. A write with no fields sends `{}` (several routes refuse a missing body).
+ * - Every non-2xx answer throws [X2fApiException] with the decoded `{ error, ...extra }` body.
+ */
+
+// ---------------------------------------------------------------------------------------------
+// Site configuration
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * One X2F site: the trader site (API under `/v1/`) or the staff site (API under `/staff/v1/`). Each
+ * has its own origin and session cookie.
+ *
+ * @param baseUrlProvider the server URL setting (e.g. `https://x2f.example`); read on every request.
+ * @param sessionCookieProvider the `Cookie` header value to send (e.g. `__Host-x2f_session=…`), or null.
+ * @param webOriginOverride the web origin to send as `Origin` when it differs from the server URL's own
+ *   origin (e.g. a dev API on another port than the web app); null derives it from [baseUrlProvider].
+ */
+class X2fSite(
+    val baseUrlProvider: () -> String,
+    val sessionCookieProvider: () -> String? = { null },
+    val webOriginOverride: () -> String? = { null },
+) {
+    /** The server URL without trailing slashes. */
+    fun baseUrl(): String = baseUrlProvider().trim().trimEnd('/')
+
+    /** The exact `Origin` header value for writes. */
+    fun webOrigin(): String = webOriginOverride()?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        ?: webOriginOf(baseUrl())
+}
+
+/**
+ * The web origin (`scheme://host[:port]`, no path, no trailing slash) of a server URL, as a browser
+ * would send it in `Origin`. The server compares it byte for byte with its configured origins.
+ */
+fun webOriginOf(serverUrl: String): String {
+    val url = Url(serverUrl.trim())
+    val scheme = url.protocol.name.lowercase()
+    val host = url.host.lowercase()
+    val port = if (url.port == url.protocol.defaultPort) "" else ":${url.port}"
+    return "$scheme://$host$port"
+}
+
+// ---------------------------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The error body every X2F error carries: `{ "error": "<code>", ...extra }` (apps/api/src/app.ts
+ * `installErrorAnswers`). The common extras are typed; [raw] keeps the whole object for the
+ * route-specific ones (`sessions` on 409 `too-many-devices`, `field` on some 400s, …).
+ */
+@Serializable
+data class ApiErrorBody(
+    val error: String,
+    /** 429 `slow-down` / `locked`, 503 `busy` / `lien-busy` (also sent as `Retry-After`). */
+    val retryAfterSeconds: Long? = null,
+    /** 403 `terms-required`: the Terms version to accept. */
+    val version: JsonElement? = null,
+    /** 403 `banned`. */
+    val kind: String? = null,
+    /** 403 `banned`. */
+    val reasonCode: String? = null,
+    /** 403 `banned`. */
+    val until: String? = null,
+    /** 409 `below-min-trade`. */
+    val minAtomic: String? = null,
+    /** Some key and PGP refusals. */
+    val detail: JsonElement? = null,
+    /** Some key and PGP refusals. */
+    val reason: JsonElement? = null,
+    /** 409 `methods-minimum`. */
+    val min: Int? = null,
+    /** Some staff 400s name the refused field. */
+    val field: String? = null,
+    @kotlinx.serialization.Transient val raw: JsonObject = JsonObject(emptyMap()),
+)
+
+/**
+ * The contract's error codes as a sealed class; any code not listed (the list grows) is [Other].
+ */
+sealed class X2fApiError {
+    abstract val code: String
+
+    data object NotAuthenticated : X2fApiError() { override val code = "not-authenticated" }
+    data object OutsideLoginHours : X2fApiError() { override val code = "outside-login-hours" }
+    data object SessionProofRequired : X2fApiError() { override val code = "session-proof-required" }
+    data object OriginRefused : X2fApiError() { override val code = "origin-refused" }
+    data class TermsRequired(val version: JsonElement?) : X2fApiError() { override val code = "terms-required" }
+    data class Banned(val kind: String?, val reasonCode: String?, val until: String?) : X2fApiError() { override val code = "banned" }
+    data object AccountDisabled : X2fApiError() { override val code = "account-disabled" }
+    data object OwnerOnly : X2fApiError() { override val code = "owner-only" }
+    data object SecondMethodRequired : X2fApiError() { override val code = "second-method-required" }
+    data object Forbidden : X2fApiError() { override val code = "forbidden" }
+    data object ConfirmRequired : X2fApiError() { override val code = "confirm-required" }
+    data object ConfirmInvalid : X2fApiError() { override val code = "confirm-invalid" }
+    data object TapInvalid : X2fApiError() { override val code = "tap-invalid" }
+    data object NotFound : X2fApiError() { override val code = "not-found" }
+    data object BadRequest : X2fApiError() { override val code = "bad-request" }
+    data object UnsupportedMediaType : X2fApiError() { override val code = "unsupported-media-type" }
+    data object WrongState : X2fApiError() { override val code = "wrong-state" }
+    data class BelowMinTrade(val minAtomic: String?) : X2fApiError() { override val code = "below-min-trade" }
+    data class SlowDown(val retryAfterSeconds: Long?) : X2fApiError() { override val code = "slow-down" }
+    data class Locked(val retryAfterSeconds: Long?) : X2fApiError() { override val code = "locked" }
+    data class Busy(val retryAfterSeconds: Long?) : X2fApiError() { override val code = "busy" }
+    data class LienBusy(val retryAfterSeconds: Long?) : X2fApiError() { override val code = "lien-busy" }
+    data object Maintenance : X2fApiError() { override val code = "maintenance" }
+    data object Internal : X2fApiError() { override val code = "internal" }
+
+    /** Any other code; [body] carries its extras. */
+    data class Other(override val code: String) : X2fApiError()
+
+    /** The answer was not the contract's JSON error body (a proxy page, an empty body). */
+    data class Unparsed(val status: Int) : X2fApiError() { override val code = "http-$status" }
+
+    companion object {
+        fun from(body: ApiErrorBody, retryAfterHeader: Long?): X2fApiError {
+            val retry = body.retryAfterSeconds ?: retryAfterHeader
+            return when (body.error) {
+                "not-authenticated" -> NotAuthenticated
+                "outside-login-hours" -> OutsideLoginHours
+                "session-proof-required" -> SessionProofRequired
+                "origin-refused" -> OriginRefused
+                "terms-required" -> TermsRequired(body.version)
+                "banned" -> Banned(body.kind, body.reasonCode, body.until)
+                "account-disabled" -> AccountDisabled
+                "owner-only" -> OwnerOnly
+                "second-method-required" -> SecondMethodRequired
+                "forbidden" -> Forbidden
+                "confirm-required" -> ConfirmRequired
+                "confirm-invalid" -> ConfirmInvalid
+                "tap-invalid" -> TapInvalid
+                "not-found" -> NotFound
+                "bad-request" -> BadRequest
+                "unsupported-media-type" -> UnsupportedMediaType
+                "wrong-state" -> WrongState
+                "below-min-trade" -> BelowMinTrade(body.minAtomic)
+                "slow-down" -> SlowDown(retry)
+                "locked" -> Locked(retry)
+                "busy" -> Busy(retry)
+                "lien-busy" -> LienBusy(retry)
+                "maintenance" -> Maintenance
+                "internal" -> Internal
+                else -> Other(body.error)
+            }
+        }
+    }
+}
+
+/** A non-2xx answer from the X2F API. */
+class X2fApiException(
+    val status: Int,
+    val error: X2fApiError,
+    /** The decoded body, or null when it was not the contract's error JSON. */
+    val body: ApiErrorBody?,
+    val method: String,
+    val path: String,
+) : Exception("HTTP $status ${error.code} on $method $path")
+
+// ---------------------------------------------------------------------------------------------
+// Transport
+// ---------------------------------------------------------------------------------------------
+
+/** One decoded answer: its status (some routes answer 200, 201 and 202 differently) and its body. */
+class X2fRawAnswer(val status: Int, val text: String)
+
+/** The JSON settings shared by every endpoint group. */
+val X2fJson: Json = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+    // Absent optional request fields are left out: most routes refuse unknown or extra keys.
+    encodeDefaults = false
+}
+
+/** Sends requests to one [X2fSite]: path building, cookie, Origin on writes, JSON bodies, error decoding. */
+class X2fTransport(private val client: HttpClient, private val site: X2fSite, val json: Json = X2fJson) {
+
+    suspend fun exchange(
+        method: HttpMethod,
+        segments: List<String>,
+        query: List<Pair<String, String?>> = emptyList(),
+        body: JsonElement? = null,
+    ): X2fRawAnswer {
+        val url = URLBuilder(site.baseUrl()).apply {
+            appendPathSegments(segments, encodeSlash = true)
+            query.forEach { (k, v) -> if (v != null) parameters.append(k, v) }
+        }.build()
+        val path = "/" + segments.joinToString("/")
+        val isWrite = method != HttpMethod.Get && method != HttpMethod.Head
+        val response = client.request(url) {
+            this.method = method
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+            site.sessionCookieProvider()?.let { header(HttpHeaders.Cookie, it) }
+            if (isWrite) {
+                header(HttpHeaders.Origin, site.webOrigin())
+                // DELETE carries no body unless one is given; POST/PUT/PATCH always send JSON.
+                val payload = body ?: if (method == HttpMethod.Delete) null else JsonObject(emptyMap())
+                if (payload != null) {
+                    setBody(TextContent(json.encodeToString(JsonElement.serializer(), payload), ContentType.Application.Json))
+                }
+            }
+        }
+        val text = response.bodyAsText()
+        val status = response.status.value
+        if (!response.status.isSuccess()) {
+            val retryHeader = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
+            val parsed = decodeErrorBody(text)
+            val error = if (parsed == null) X2fApiError.Unparsed(status) else X2fApiError.from(parsed, retryHeader)
+            throw X2fApiException(status, error, parsed, method.value, path)
+        }
+        return X2fRawAnswer(status, text)
+    }
+
+    /** The contract's `{ error, ...extra }` body, or null for anything else. */
+    fun decodeErrorBody(text: String): ApiErrorBody? {
+        val obj = try {
+            json.parseToJsonElement(text) as? JsonObject
+        } catch (_: SerializationException) {
+            null
+        } ?: return null
+        val code = (obj["error"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull ?: return null
+        return try {
+            json.decodeFromJsonElement(ApiErrorBody.serializer(), obj).copy(raw = obj)
+        } catch (_: SerializationException) {
+            ApiErrorBody(error = code, raw = obj)
+        }
+    }
+
+    fun <B> encode(serializer: KSerializer<B>, value: B): JsonElement = json.encodeToJsonElement(serializer, value)
+
+    fun <T> decode(deserializer: DeserializationStrategy<T>, answer: X2fRawAnswer): T =
+        json.decodeFromString(deserializer, answer.text)
+
+    suspend fun <T> get(segments: List<String>, out: DeserializationStrategy<T>, query: List<Pair<String, String?>> = emptyList()): T =
+        decode(out, exchange(HttpMethod.Get, segments, query))
+
+    suspend fun <T> send(method: HttpMethod, segments: List<String>, body: JsonElement?, out: DeserializationStrategy<T>): T =
+        decode(out, exchange(method, segments, body = body))
+
+    /** A write whose answer has no body we need (204, or an `{ ok: true }`). */
+    suspend fun sendUnit(method: HttpMethod, segments: List<String>, body: JsonElement? = null) {
+        exchange(method, segments, body = body)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shared DTOs
+// ---------------------------------------------------------------------------------------------
+
+/** One imported-volume line of a trader summary (traders/tradedTotal.ts `ImportedLine`). */
+@Serializable
+data class ImportedLineDto(val site: String, val overUsd: Long)
+
+/** "Disputes: N won, M lost". */
+@Serializable
+data class DisputeTallyDto(val won: Int = 0, val lost: Int = 0)
+
+/** A trader as others see them (traders/summary.ts `TraderSummary`). */
+@Serializable
+data class TraderSummaryDto(
+    val displayName: String,
+    val completedTrades: Int = 0,
+    val online: Boolean = false,
+    val lastSeenAt: String? = null,
+    val typicalMinutes: Double? = null,
+    val positivePct: Double? = null,
+    val badges: List<String> = emptyList(),
+    val featuredBadges: Int = 0,
+    /** `starter` | `building` | `graduated`. */
+    val stage: String = "starter",
+    val tradedOverXmr: Long? = null,
+    val imported: List<ImportedLineDto> = emptyList(),
+    val disputes: DisputeTallyDto = DisputeTallyDto(),
+)
+
+/** An `{ id }` answer (201 on creates). */
+@Serializable
+data class IdDto(val id: String)
+
+/** `202 { status: 'staged', changeId }`: a change held by a recovery-code hold (auth/hold.ts `stagedReply`). */
+@Serializable
+data class StagedChangeDto(val status: String, val changeId: String)
+
+/** An alert (`GET /v1/account/alerts`, `GET /staff/v1/account/alerts`); `detail` is kind-specific. */
+@Serializable
+data class AlertDto(
+    val id: String,
+    val kind: String,
+    val detail: JsonElement? = null,
+    val createdAt: String,
+    val seenAt: String? = null,
+)
+
+// ---------------------------------------------------------------------------------------------
+// Trades DTOs
+// ---------------------------------------------------------------------------------------------
+
+@Serializable
+data class TradeCounterpartyNameDto(val displayName: String)
+
+@Serializable
+data class LastActedByDto(val memberName: String, val at: String)
+
+/** One row of `GET /v1/trades` (trades/list.ts `TradeListItem`). */
+@Serializable
+data class TradeListItemDto(
+    val code: String,
+    /** `buyer` | `seller`. */
+    val role: String,
+    val state: String,
+    val amountAtomic: String,
+    val fiatCents: String,
+    val currency: String,
+    val counterparty: TradeCounterpartyNameDto,
+    val takenAt: String,
+    val closedAt: String? = null,
+    /** Only on the account owner's open rows. */
+    val lastActedBy: LastActedByDto? = null,
+)
+
+/** `GET /v1/trades` page; pass [next] back as `cursor` until it is null. */
+@Serializable
+data class TradeListPageDto(val trades: List<TradeListItemDto>, val next: String? = null)
+
+@Serializable
+data class LockedRateDto(val currency: String, val centsPerXmr: String)
+
+@Serializable
+data class GrownDto(val at: String, val fromAtomic: String, val fromFiatCents: String)
+
+@Serializable
+data class FundingDto(
+    val sellerFundsAtomic: String,
+    val escrowAddress: String? = null,
+    val uri: String? = null,
+    val walletApp: String? = null,
+)
+
+@Serializable
+data class FeeDto(val atomic: String)
+
+@Serializable
+data class TradeDisputeMarkDto(
+    /** `buyer` | `seller` | `system`. */
+    val by: String,
+    val at: String,
+)
+
+/**
+ * `GET /v1/trades/:code` and the answer of `POST /v1/trades/:code/events` (trades/view.ts `TradeView`).
+ * States: setup, funding, securing, secured, paid, settling, released, refunded, lapsed, cancelled, disputed.
+ */
+@Serializable
+data class TradeViewDto(
+    val code: String,
+    val role: String,
+    val poster: String,
+    val state: String,
+    val counterparty: TraderSummaryDto,
+    val methodId: String,
+    val paymentInstructions: String? = null,
+    val profile: JsonElement? = null,
+    val amountAtomic: String,
+    val fiatCents: String,
+    val lockedRate: LockedRateDto,
+    val maxFiatCents: String,
+    val grown: GrownDto? = null,
+    val receivedAtomic: String,
+    val confirmations: Int = 0,
+    val releasable: Boolean = false,
+    val releasableEtaMin: Int? = null,
+    /** The seller's only, while unfunded. */
+    val funding: FundingDto? = null,
+    /** The poster's view only. */
+    val fee: FeeDto? = null,
+    val extensions: Int = 0,
+    val cancelProposedBy: String? = null,
+    /** `release` | `mutual-cancel` | `buyer-cancel` | `auto-refund` | `lapse-refund`, or null. */
+    val settling: String? = null,
+    val dispute: TradeDisputeMarkDto? = null,
+    val appealUntil: String? = null,
+    /** The buyer's view only, when this trade pays a lien. */
+    val lienRecoveryAtomic: String? = null,
+    /** The seller's view only, when this trade funds the seller's lien. */
+    val sellerLienRecoveryAtomic: String? = null,
+    val txHash: String? = null,
+    val takenAt: String,
+    val setupBy: String? = null,
+    val fundBy: String? = null,
+    val fundingSeenAt: String? = null,
+    val fundStartedAt: String? = null,
+    val securedAt: String? = null,
+    val payBy: String? = null,
+    val payWindowMin: Int = 0,
+    val paidAt: String? = null,
+    val confirmBy: String? = null,
+    val confirmWindowMin: Int = 0,
+    val settleBy: String? = null,
+    val releaseClaimedAt: String? = null,
+    val pausedAt: String? = null,
+    val closedAt: String? = null,
+    val deleteAt: String? = null,
+    val cancelConfirmedAt: String? = null,
+    val cancelConfirmableAt: String? = null,
+    val sellerNudgedAt: String? = null,
+    val nextDeadline: String? = null,
+    val serverNow: String,
+    val counterpartyProblem: Boolean = false,
+    val cancelWaiting: Boolean = false,
+)
+
+/**
+ * `POST /v1/trades/:code/events` body. [type] is one of the client events except `open-dispute`:
+ * mark-paid, extend, request-refund, buyer-cancel, propose-cancel, accept-cancel, withdraw-cancel,
+ * fund-started, walk-away, confirm-cancel, release-started. `fiatCents` only with `mark-paid`.
+ * The route reads nothing else from the body (trades/routes.ts `clientEvent`), so there is no
+ * `confirmToken` here even though the generated reference flags the route `confirm token`.
+ */
+@Serializable
+data class TradeEventRequest(
+    val type: String,
+    val fiatCents: String? = null,
+)
+
+/** `GET /v1/trades/:code/confirmations`. */
+@Serializable
+data class TradeConfirmationsDto(
+    /** Null when X2F's node does not know the tx or cannot be asked. */
+    val confirmations: Int? = null,
+    val target: Int,
+    /** The buyer's own payout address ending, on a release. */
+    val payoutEnd: String? = null,
+)
+
+/** `POST /v1/trades/:code/wallet` body (the poster, in `setup`, once). */
+@Serializable
+data class TradeWalletRequest(
+    val walletId: String,
+    val sellerLienRecoveryAtomic: String? = null,
+)
+
+/** `POST /v1/trades/:code/payment-proof` body. */
+@Serializable
+data class PaymentProofRequest(val txHash: String, val txKey: String)
+
+/** `POST /v1/trades/:code/payment-proof` answer: 200 `accepted`, 202 `pending-confirmations`. */
+@Serializable
+data class PaymentProofDto(val status: String, val confirmations: Int = 0)
+
+// ---------------------------------------------------------------------------------------------
+// Chat DTOs
+// ---------------------------------------------------------------------------------------------
+
+/** One row of `GET /v1/chats` (chat/routes.ts `ChatSummary`). */
+@Serializable
+data class ChatSummaryDto(
+    val chat: String,
+    val role: String,
+    val offerId: String,
+    val counterparty: String? = null,
+    val lastMessageAt: String? = null,
+)
+
+@Serializable
+data class ChatListDto(val chats: List<ChatSummaryDto>)
+
+/** `POST /v1/chats` (201 new, 200 existing) and `POST /v1/trades/:code/chat`. */
+@Serializable
+data class ChatOpenedDto(val chat: String, val role: String)
+
+@Serializable
+data class OpenChatRequest(val offerId: String)
+
+/** One grant of the chat key to the moderator, with the moderator's signed acceptance (null until opened). */
+@Serializable
+data class ChatGrantDto(val grant: JsonElement, val accepted: JsonElement? = null)
+
+/** `GET /v1/chats/:chat` (chat/routes.ts `ChatView`). Signed records stay raw JSON for on-device verification. */
+@Serializable
+data class ChatViewDto(
+    val chat: String,
+    val role: String,
+    val offerId: String,
+    val counterparty: TraderSummaryDto? = null,
+    val tradeCode: String? = null,
+    val disputeOpen: Boolean = false,
+    val tradeSecuredAt: String? = null,
+    val attested: Boolean = false,
+    val grants: List<ChatGrantDto> = emptyList(),
+    val notice: JsonElement? = null,
+    val mySignPublic: String? = null,
+    val createdAt: String,
+    val lastMessageAt: String? = null,
+)
+
+/** One stored envelope; [to] is null for the shared chat, else the caller's own private lane role. */
+@Serializable
+data class ChatEnvelopeDto(
+    val id: String,
+    val senderRole: String,
+    val to: String? = null,
+    val envelope: JsonElement,
+    val at: String,
+)
+
+/** `GET /v1/chats/:chat/envelopes?after=<id>`; [more] means another page follows. */
+@Serializable
+data class ChatEnvelopePageDto(val envelopes: List<ChatEnvelopeDto>, val more: Boolean = false)
+
+/** `POST /v1/chats/:chat/identity` body. */
+@Serializable
+data class ChatIdentityRequest(val signPublic: String, val boxPublic: String, val proof: String)
+
+/** `GET /v1/chats/:chat/key` and `GET /v1/chats/:chat/lane`: a signed record, verified on the device. */
+@Serializable
+data class ChatRecordDto(val record: JsonElement)
+
+/** `GET /v1/chats/:chat/attestation`: 200 `{ attestation, sig }`, or 202 `{ status: 'pending' }`. */
+@Serializable
+data class ChatAttestationDto(
+    val attestation: JsonElement? = null,
+    val sig: String? = null,
+    val status: String? = null,
+) {
+    val pending: Boolean get() = attestation == null
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dispute DTOs
+// ---------------------------------------------------------------------------------------------
+
+@Serializable
+data class ModeratorJoinDto(val name: String, val joinedAt: String)
+
+@Serializable
+data class RulingDestinationDto(val walletApp: String? = null, val addressEnd: String)
+
+/** The latest ruling of a dispute as a trader sees it. */
+@Serializable
+data class TraderRulingDto(
+    val round: Int,
+    /** release-to-buyer, refund-to-seller, seller-sends-xmr, seller-returns-fiat, no-action. */
+    val outcome: String,
+    val reason: String,
+    val evidence: List<String> = emptyList(),
+    val moderatorName: String,
+    val ruledAt: String,
+    val appealUntil: String? = null,
+    val destination: RulingDestinationDto? = null,
+    val executedAt: String? = null,
+)
+
+@Serializable
+data class AppealMarkDto(val by: String, val at: String)
+
+@Serializable
+data class ProofRequestDto(val username: String, val at: String, val sentAt: String? = null)
+
+/** `GET /v1/trades/:code/dispute` and the answers of opening and appealing (disputes/routes.ts `DisputeView`). */
+@Serializable
+data class DisputeViewDto(
+    val incidentId: String,
+    /** `buyer` | `seller` | `system`. */
+    val openedBy: String,
+    /** paid, silent, terms, other, escalated. */
+    val reason: String,
+    val openedAt: String,
+    val afterRefund: Boolean = false,
+    val dueAt: String? = null,
+    val goalAt: String,
+    val replyDueAt: String,
+    val firstReplyAt: String? = null,
+    val queuePosition: Int? = null,
+    val round: Int,
+    /** open, ruled, appealed, final, closed. */
+    val status: String,
+    val complyBy: String? = null,
+    val moderator: ModeratorJoinDto? = null,
+    val ruling: TraderRulingDto? = null,
+    val appeal: AppealMarkDto? = null,
+    val appealWaiting: Boolean = false,
+    val proofRequest: ProofRequestDto? = null,
+    val appealWindowH: Int = 0,
+    /** Poster only: `poster-pays` | `none` | `waits`, or null before a ruling. */
+    val fee: String? = null,
+    val serverNow: String,
+)
+
+/**
+ * `POST /v1/trades/:code/dispute` body. [reason] is paid, silent, terms or other; [note] at most 1000
+ * characters (required, may be empty); [grant] the disputer's signed chat-key grant, required once the
+ * trade's chat has a key record and refused when it has none.
+ */
+@Serializable
+data class OpenDisputeRequest(
+    val reason: String,
+    val note: String,
+    val grant: JsonElement? = null,
+)
+
+/** `POST /v1/trades/:code/appeal` body: [why] 10 to 1000 characters. */
+@Serializable
+data class AppealRequest(val why: String)
+
+@Serializable
+data class FreezeDisputeDto(
+    val code: String,
+    val incidentId: String? = null,
+    val side: String,
+    val amountAtomic: String,
+    val counterparty: String,
+)
+
+@Serializable
+data class FreezeDto(val since: String, val dispute: FreezeDisputeDto? = null)
+
+/** `GET /v1/account/freeze`: active trading freezes, oldest first. */
+@Serializable
+data class FreezeViewDto(val freezes: List<FreezeDto>)
+
+// ---------------------------------------------------------------------------------------------
+// Wallet DTOs
+// ---------------------------------------------------------------------------------------------
+
+/** A payout wallet (wallets/routes.ts `Wallet`); a team member's view has no whole [address]. */
+@Serializable
+data class WalletDto(
+    val id: String,
+    /** cake, edge, feather, monerujo, stack, monero-gui-cli, ledger-trezor, other. */
+    val app: String,
+    val label: String,
+    val address: String? = null,
+    val addressEnd: String,
+    val usableFrom: String,
+    val usable: Boolean,
+    val oneTime: Boolean = false,
+    val isDefault: Boolean = false,
+    val inUseByTrade: String? = null,
+)
+
+/** `GET /v1/wallets/rule`. */
+@Serializable
+data class WalletRuleDto(
+    val firstWallet: Boolean,
+    /** pgp, passkey, security-key. */
+    val strongMethods: List<String> = emptyList(),
+    /** none, immediate, waits. */
+    val password: String,
+    val waitHours: Int,
+)
+
+/** One wallet to add. [label] 1-40 characters; [oneTime] absent means saved for future trades. */
+@Serializable
+data class WalletItemRequest(
+    val app: String,
+    val label: String,
+    val address: String,
+    val oneTime: Boolean? = null,
+)
+
+/** `POST /v1/wallets` body for one wallet. */
+@Serializable
+data class AddWalletRequest(
+    val app: String,
+    val label: String,
+    val address: String,
+    val oneTime: Boolean? = null,
+    val confirmToken: String? = null,
+)
+
+/** `POST /v1/wallets` body for a batch under one confirm. */
+@Serializable
+data class AddWalletsRequest(
+    val wallets: List<WalletItemRequest>,
+    val confirmToken: String? = null,
+)
+
+/** `PUT /v1/wallets/:id/label` body. */
+@Serializable
+data class RenameWalletRequest(val label: String)
+
+/** What adding wallets did: added at once (201), or staged behind a recovery-code hold (202). */
+sealed class WalletAddResult {
+    data class Added(val wallets: List<WalletDto>) : WalletAddResult()
+    data class Staged(val change: StagedChangeDto) : WalletAddResult()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lien DTOs
+// ---------------------------------------------------------------------------------------------
+
+/** The 7-day grace of a lien (present only on a lien given one). */
+@Serializable
+data class LienGraceDto(
+    /** `collect` | `grace`. */
+    val mode: String,
+    val method: String? = null,
+    val graceUntil: String? = null,
+    val lapsed: Boolean = false,
+    val paidOffPlatform: Boolean = false,
+)
+
+/** A lien the caller owes. */
+@Serializable
+data class LienOwedDto(
+    val id: String,
+    /** `active` | `suspended` (repaid liens are left out of [AccountLiensDto.owes]). */
+    val status: String,
+    val amountAtomic: String,
+    val recoveredAtomic: String,
+    val remainingAtomic: String,
+    val rateBps: Int,
+    val defaultRateBps: Int,
+    val fromCode: String,
+    val paidOffPlatform: Boolean = false,
+    val grace: LienGraceDto? = null,
+)
+
+/** A lien owed to the caller (totals only). */
+@Serializable
+data class LienOwedToDto(
+    val id: String,
+    /** `active` | `suspended` | `repaid`. */
+    val status: String,
+    val amountAtomic: String,
+    val recoveredAtomic: String,
+    val remainingAtomic: String,
+    val fromCode: String,
+    val recoveryAddressSet: Boolean = false,
+    val paidOffPlatform: Boolean = false,
+    val grace: LienGraceDto? = null,
+)
+
+/** `GET /v1/account/liens`. */
+@Serializable
+data class AccountLiensDto(val owes: List<LienOwedDto> = emptyList(), val owedTo: List<LienOwedToDto> = emptyList())
+
+/** `GET /v1/account/liens/preview`. */
+@Serializable
+data class LienPreviewDto(val lienRecoveryAtomic: String = "0", val sellerLienRecoveryAtomic: String? = null)
+
+/** `POST /v1/account/liens/:id/recovery-address` body: the signed RecoveryAddressStatement and its signature. */
+@Serializable
+data class RecoveryAddressRequest(val statement: JsonElement, val sig: String)
+
+/** The answer of ending a lien as paid off the platform (trader `…/paid`, staff `…/paid-off-platform`). */
+@Serializable
+data class LienOffPlatformDto(val status: String, val repaidOffPlatformAt: String)
+
+// ---------------------------------------------------------------------------------------------
+// Offer DTOs
+// ---------------------------------------------------------------------------------------------
+
+@Serializable
+data class OfferPricingDto(val mode: String = "market", val marginBps: Int = 0)
+
+/** A band as covered ranges in the unit's minor units; [methodIds] null means every method. */
+@Serializable
+data class OfferTierDto(
+    val min: String,
+    val max: String,
+    val marginBps: Int,
+    val minTrades: Int? = null,
+    val methodIds: List<String>? = null,
+)
+
+@Serializable
+data class CardMethodDto(val methodId: String, val adjustBps: Int = 0, val instructions: String? = null)
+
+/** One card of `GET /v1/offers` (offers/routes.ts `OfferCard`). */
+@Serializable
+data class OfferCardDto(
+    val id: String,
+    val poster: TraderSummaryDto,
+    val currency: String,
+    val currencies: List<String> = emptyList(),
+    val rate: String? = null,
+    val pricing: OfferPricingDto = OfferPricingDto(),
+    /** `xmr` | `fiat`. */
+    val amountUnit: String,
+    val minAtomic: String? = null,
+    val maxAtomic: String? = null,
+    val minFiatCents: String? = null,
+    val maxFiatCents: String? = null,
+    val minTrades: Int? = null,
+    val tiers: List<OfferTierDto> = emptyList(),
+    val methods: List<CardMethodDto> = emptyList(),
+    val country: String? = null,
+    /** `building` | `graduated`. */
+    val opensAt: String? = null,
+    val viewerTrades: Int? = null,
+)
+
+/** `GET /v1/offers/:id` (`OfferDetail`: an [OfferCardDto] plus side, methodId, terms, status). */
+@Serializable
+data class OfferDetailDto(
+    val id: String,
+    val poster: TraderSummaryDto,
+    val currency: String,
+    val currencies: List<String> = emptyList(),
+    val rate: String? = null,
+    val pricing: OfferPricingDto = OfferPricingDto(),
+    val amountUnit: String,
+    val minAtomic: String? = null,
+    val maxAtomic: String? = null,
+    val minFiatCents: String? = null,
+    val maxFiatCents: String? = null,
+    val minTrades: Int? = null,
+    val tiers: List<OfferTierDto> = emptyList(),
+    val methods: List<CardMethodDto> = emptyList(),
+    val country: String? = null,
+    val opensAt: String? = null,
+    val viewerTrades: Int? = null,
+    /** `sell` | `buy`. */
+    val side: String,
+    val methodId: String,
+    val terms: String,
+    /** live, paused, removed. */
+    val status: String,
+)
+
+@Serializable
+data class MyOfferCurrencyDto(val currency: String, val rate: String? = null, val tiers: List<OfferTierDto> = emptyList())
+
+@Serializable
+data class MyOfferMethodDto(
+    val methodId: String,
+    val methodName: String,
+    val adjustBps: Int = 0,
+    val instructions: String = "",
+    val currencies: List<String> = emptyList(),
+    val instructionsByCurrency: Map<String, String> = emptyMap(),
+    val payWindowMin: Int = 0,
+)
+
+/** One of `GET /v1/account/offers` (`MyOffer`). */
+@Serializable
+data class MyOfferDto(
+    val id: String,
+    val side: String,
+    val methodId: String,
+    val methodName: String,
+    val currency: String,
+    val rate: String? = null,
+    val pricing: OfferPricingDto = OfferPricingDto(),
+    val amountUnit: String,
+    val minAtomic: String? = null,
+    val maxAtomic: String? = null,
+    val minFiatCents: String? = null,
+    val maxFiatCents: String? = null,
+    val minTrades: Int? = null,
+    val tiers: List<OfferTierDto> = emptyList(),
+    val currencies: List<MyOfferCurrencyDto> = emptyList(),
+    val methods: List<MyOfferMethodDto> = emptyList(),
+    val country: String? = null,
+    /** `live` | `paused`. */
+    val status: String,
+    val payWindowMin: Int = 0,
+    /** Why a live offer is not listed now, absent otherwise. */
+    val hidden: String? = null,
+    val createdAt: String,
+)
+
+/**
+ * A band of a new offer, in whole units of the offer's unit for fiat (atomic units for XMR).
+ * [minTrades] is 5, 10, 25, 50 or null (no minimum) and is always sent.
+ */
+@Serializable
+data class OfferBandRequest(
+    val min: String,
+    val max: String,
+    val marginBps: Int,
+    val minTrades: Int?,
+    val methodIds: List<String>? = null,
+)
+
+@Serializable
+data class OfferCurrencyRequest(val currency: String, val bands: List<OfferBandRequest>)
+
+@Serializable
+data class OfferMethodRequest(
+    val methodId: String,
+    val adjustBps: Int,
+    val instructions: String,
+    val currencies: List<String>? = null,
+    val instructionsByCurrency: Map<String, String>? = null,
+)
+
+/** `POST /v1/offers` body. */
+@Serializable
+data class NewOfferRequest(
+    /** `sell` | `buy`. */
+    val side: String,
+    val currencies: List<OfferCurrencyRequest>,
+    val methods: List<OfferMethodRequest>,
+    val terms: String,
+    /** `fiat` (default) | `xmr`. */
+    val amountUnit: String? = null,
+    val country: String? = null,
+    val giftCardTerms: String? = null,
+)
+
+/** `PATCH /v1/offers/:id` body and answer: live, paused or removed. */
+@Serializable
+data class OfferStatusRequest(val status: String)
+
+@Serializable
+data class OfferStatusDto(val id: String, val status: String)
+
+/** `POST /v1/account/offers/status` body: [ids] is a JSON array of ids or the string `"all"`. */
+@Serializable
+data class OffersSwitchRequest(val ids: JsonElement, val status: String) {
+    companion object {
+        fun of(ids: List<String>, status: String) = OffersSwitchRequest(JsonArray(ids.map { JsonPrimitive(it) }), status)
+        fun all(status: String) = OffersSwitchRequest(JsonPrimitive("all"), status)
+    }
+}
+
+@Serializable
+data class OfferSwitchResultDto(val id: String, val status: String? = null, val refused: String? = null)
+
+@Serializable
+data class OffersSwitchDto(val status: String, val results: List<OfferSwitchResultDto> = emptyList())
+
+/** `POST /v1/offers/:id/take` body: amounts, rates and totals are decimal strings. */
+@Serializable
+data class TakeOfferRequest(
+    val amountAtomic: String,
+    val walletId: String,
+    val centsPerXmr: String,
+    val fiatCents: String,
+    val methodId: String,
+    val currency: String,
+    val giftCardTerms: String? = null,
+    val lienRecoveryAtomic: String? = null,
+    val sellerLienRecoveryAtomic: String? = null,
+)
+
+/** `POST /v1/offers/:id/take` answer. */
+@Serializable
+data class TakeOfferDto(
+    val code: String,
+    val centsPerXmr: String,
+    val fiatCents: String,
+    val maxFiatCents: String,
+    val lienRecoveryAtomic: String? = null,
+    val sellerLienRecoveryAtomic: String? = null,
+)
+
+// ---------------------------------------------------------------------------------------------
+// Staff DTOs
+// ---------------------------------------------------------------------------------------------
+
+/** `GET /staff/v1/me` (staff/login.ts). */
+@Serializable
+data class StaffMeDto(
+    val displayName: String,
+    /** owner, senior, mod, helper. */
+    val role: String,
+    val nav: List<String> = emptyList(),
+    val grants: List<String> = emptyList(),
+    val sessionEndsAt: String,
+)
+
+@Serializable
+data class StaffAutoAssignDto(val on: Boolean = false, val minutes: Double = 0.0)
+
+@Serializable
+data class StaffQueueSettingsDto(
+    val firstResponseH: Double,
+    /**
+     * Whole US dollars (disputes/settings.ts, a JS `number` checked finite and >= 0 by
+     * `limitUsdCentsOf`). A JS number is an IEEE-754 double, so `Double` holds every value the
+     * server can send exactly; no precision is lost.
+     */
+    val largeTradeLimitUsd: Double,
+    val autoAssign: StaffAutoAssignDto = StaffAutoAssignDto(),
+)
+
+/** One row of the moderator queue. */
+@Serializable
+data class StaffDisputeRowDto(
+    val code: String,
+    val incidentId: String,
+    val status: String,
+    val round: Int,
+    val xmr: String,
+    /** Dollars with two decimals, e.g. `"125.00"`. */
+    val usd: String,
+    val method: String,
+    val methodName: String,
+    val openedBy: String,
+    val waitingMs: Long,
+    val replyDueAt: String,
+    val rulingDueAt: String,
+    /** replied, overdue, due. */
+    val deadlineTone: String,
+    /** `"needs-second"`, `"not-needed"`, or `{ waitingFor: 'second-approval', proposedBy }`. */
+    val approval: JsonElement,
+    val assignee: String? = null,
+    val mine: Boolean = false,
+    val noReviewer: Boolean = false,
+    val complyLapsed: Boolean = false,
+    val graceLapsed: Boolean = false,
+    val autoAssignAt: String? = null,
+    val autoAssigned: Boolean = false,
+)
+
+@Serializable
+data class StaffQueueCountsDto(val open: Int, val overdue: Int, val unassigned: Int, val needApproval: Int)
+
+/** `GET /staff/v1/disputes?filter=all|mine|free|approval`. */
+@Serializable
+data class StaffDisputeQueueDto(
+    val settings: StaffQueueSettingsDto,
+    val rows: List<StaffDisputeRowDto> = emptyList(),
+    val counts: StaffQueueCountsDto,
+)
+
+/** `POST /staff/v1/disputes/next` (code null when nothing to take) and `POST …/:code/take`. */
+@Serializable
+data class StaffCaseCodeDto(val code: String? = null)
+
+@Serializable
+data class StaffTakenDto(val by: String? = null, val at: String, val openedAt: String? = null, val auto: Boolean = false)
+
+@Serializable
+data class StaffCaseTradersDto(val buyer: TraderSummaryDto? = null, val seller: TraderSummaryDto? = null)
+
+@Serializable
+data class StaffCaseCancelsDto(val buyer: Int = 0, val seller: Int = 0)
+
+@Serializable
+data class StaffCaseEscrowDto(
+    val state: String,
+    val amountAtomic: String,
+    val methodId: String,
+    val methodName: String,
+    val currency: String,
+    val centsPerXmr: String,
+    val fiatCents: String,
+    val confirmations: Int = 0,
+    val takenAt: String,
+)
+
+/**
+ * `GET /staff/v1/disputes/:code`. The ruling block (drafts, round 1, compliance, gate refusals), the
+ * freezes and the liens are kept as raw JSON: their shapes are internal to the moderation screens and
+ * change with them.
+ */
+@Serializable
+data class StaffDisputeCaseDto(
+    val code: String,
+    val incidentId: String,
+    val seq: Int,
+    val status: String,
+    val round: Int,
+    val openedBy: String,
+    val reason: String,
+    val note: String = "",
+    val afterRefund: Boolean = false,
+    val openedAt: String,
+    val replyDueAt: String,
+    val rulingDueAt: String,
+    val firstReplyAt: String? = null,
+    val usd: String,
+    val overLimit: Boolean = false,
+    /** `non-usd` | `over-limit` | null. */
+    val secondReason: String? = null,
+    val limitUsd: Long,
+    val assignee: String? = null,
+    val assignedToYou: Boolean = false,
+    val autoAssigned: Boolean = false,
+    val proposedByYou: Boolean = false,
+    val taken: StaffTakenDto? = null,
+    val mayWork: Boolean = false,
+    val moderator: ModeratorJoinDto? = null,
+    val traders: StaffCaseTradersDto = StaffCaseTradersDto(),
+    val cancels: StaffCaseCancelsDto = StaffCaseCancelsDto(),
+    val escrow: StaffCaseEscrowDto,
+    val ruling: JsonObject = JsonObject(emptyMap()),
+    val freezes: JsonElement? = null,
+    val liens: JsonElement? = null,
+)
+
+/** `POST /staff/v1/taps/start` answer: WebAuthn request options for the key tap. */
+@Serializable
+data class StaffTapStartDto(val tapId: String, val options: JsonElement)
+
+@Serializable
+data class StaffTapFinishRequest(val response: JsonElement)
+
+@Serializable
+data class StaffTapIdDto(val tapId: String)
+
+@Serializable
+data class StaffLienFiguresDto(
+    val id: String,
+    val debtorId: String,
+    val creditorId: String,
+    val status: String,
+    val amountAtomic: String,
+    val feeAtomic: String,
+    val recoveredAtomic: String,
+    val remainingAtomic: String,
+    val rateBps: Int,
+    val defaultRateBps: Int,
+    val fromCode: String,
+    val createdAt: String,
+)
+
+/** The staff view of a lien's grace (disputes/lienCase.ts `GraceView`). */
+@Serializable
+data class StaffLienGraceDto(
+    val mode: String,
+    val method: String? = null,
+    val graceUntil: String? = null,
+    val lapsedAt: String? = null,
+    val escalatedAt: String? = null,
+    val collectStartedAt: String? = null,
+    val repaidOffPlatformAt: String? = null,
+)
+
+@Serializable
+data class StaffLienChatDto(val code: String, val disputeOpen: Boolean)
+
+@Serializable
+data class StaffLienRecoveryDto(val tradeCode: String, val amountAtomic: String, val at: String)
+
+@Serializable
+data class StaffLienRateRequestDto(
+    val id: String,
+    val rateBps: Int,
+    val reason: String,
+    val proposedBy: String,
+    val proposedAt: String,
+    /** pending, approved, rejected, expired. */
+    val status: String,
+    val decidedBy: String? = null,
+    val decidedAt: String? = null,
+)
+
+/** `GET /staff/v1/liens/:id`. */
+@Serializable
+data class StaffLienDto(
+    val lien: StaffLienFiguresDto,
+    val grace: StaffLienGraceDto? = null,
+    val chat: StaffLienChatDto,
+    val recoveries: List<StaffLienRecoveryDto> = emptyList(),
+    val rateRequests: List<StaffLienRateRequestDto> = emptyList(),
+)
+
+/** `POST /staff/v1/liens/:id/rate` body. */
+@Serializable
+data class StaffLienRateRequest(val rateBps: Int, val reason: String)
+
+/** Rate request created (201 `pending`), approved (with [rateBps]) or rejected. */
+@Serializable
+data class StaffLienRateDecisionDto(val id: String, val status: String, val rateBps: Int? = null)
+
+@Serializable
+data class StaffTapRequest(val tapId: String)
+
+/** `POST /staff/v1/liens/:id/collect` body. */
+@Serializable
+data class StaffLienCollectRequest(val tapId: String, val rateBps: Int? = null, val rateReason: String? = null)
+
+@Serializable
+data class StaffLienCollectDto(val mode: String, val collectStartedAt: String, val rateRequest: String? = null)
+
+@Serializable
+data class StaffLienStatusDto(val status: String)
+
+@Serializable
+data class StaffLienEscalatedDto(val escalatedAt: String)
+
+// ---------------------------------------------------------------------------------------------
+// Endpoint groups
+// ---------------------------------------------------------------------------------------------
+
+private fun seg(vararg parts: String): List<String> = parts.toList()
+
+/** Trades: `/v1/trades/...`. */
+class TradesApi internal constructor(private val t: X2fTransport) {
+    /** `GET /v1/trades?status=open|completed&cursor&limit` (paged). */
+    suspend fun list(status: String? = null, cursor: String? = null, limit: Int? = null): TradeListPageDto =
+        t.get(seg("v1", "trades"), TradeListPageDto.serializer(), listOf("status" to status, "cursor" to cursor, "limit" to limit?.toString()))
+
+    /** `GET /v1/trades/:code`. */
+    suspend fun get(code: String): TradeViewDto = t.get(seg("v1", "trades", code), TradeViewDto.serializer())
+
+    /** `POST /v1/trades/:code/events` → the trade after the event. */
+    suspend fun postEvent(code: String, event: TradeEventRequest): TradeViewDto =
+        t.send(HttpMethod.Post, seg("v1", "trades", code, "events"), t.encode(TradeEventRequest.serializer(), event), TradeViewDto.serializer())
+
+    /** `GET /v1/trades/:code/confirmations`. */
+    suspend fun confirmations(code: String): TradeConfirmationsDto =
+        t.get(seg("v1", "trades", code, "confirmations"), TradeConfirmationsDto.serializer())
+
+    /** `POST /v1/trades/:code/wallet` → 204. */
+    suspend fun setWallet(code: String, body: TradeWalletRequest) =
+        t.sendUnit(HttpMethod.Post, seg("v1", "trades", code, "wallet"), t.encode(TradeWalletRequest.serializer(), body))
+
+    /** `POST /v1/trades/:code/payment-proof` (the seller of a `seller-sends-xmr` ruling). */
+    suspend fun paymentProof(code: String, body: PaymentProofRequest): PaymentProofDto =
+        t.send(HttpMethod.Post, seg("v1", "trades", code, "payment-proof"), t.encode(PaymentProofRequest.serializer(), body), PaymentProofDto.serializer())
+}
+
+/** Chat: `/v1/chats/...` and `POST /v1/trades/:code/chat`. Envelopes and key records stay raw JSON (client-side crypto). */
+class ChatApi internal constructor(private val t: X2fTransport) {
+    /** `GET /v1/chats`. */
+    suspend fun list(): ChatListDto = t.get(seg("v1", "chats"), ChatListDto.serializer())
+
+    /** `POST /v1/chats { offerId }` → 201 new or 200 existing. */
+    suspend fun open(offerId: String): ChatOpenedDto =
+        t.send(HttpMethod.Post, seg("v1", "chats"), t.encode(OpenChatRequest.serializer(), OpenChatRequest(offerId)), ChatOpenedDto.serializer())
+
+    /** `POST /v1/trades/:code/chat`: the trade's chat for its buyer or seller. */
+    suspend fun forTrade(code: String): ChatOpenedDto =
+        t.send(HttpMethod.Post, seg("v1", "trades", code, "chat"), null, ChatOpenedDto.serializer())
+
+    /** `GET /v1/chats/:chat`. */
+    suspend fun get(chat: String): ChatViewDto = t.get(seg("v1", "chats", chat), ChatViewDto.serializer())
+
+    /** `GET /v1/chats/:chat/envelopes?after=<id>`. */
+    suspend fun envelopes(chat: String, after: String? = null): ChatEnvelopePageDto =
+        t.get(seg("v1", "chats", chat, "envelopes"), ChatEnvelopePageDto.serializer(), listOf("after" to after))
+
+    /** `POST /v1/chats/:chat/envelopes` (an `Envelope`, at most 16 KiB) → 201 `{ id }`. */
+    suspend fun postEnvelope(chat: String, envelope: JsonObject): IdDto =
+        t.send(HttpMethod.Post, seg("v1", "chats", chat, "envelopes"), envelope, IdDto.serializer())
+
+    /** `POST /v1/chats/:chat/identity` → 201. */
+    suspend fun postIdentity(chat: String, body: ChatIdentityRequest) =
+        t.sendUnit(HttpMethod.Post, seg("v1", "chats", chat, "identity"), t.encode(ChatIdentityRequest.serializer(), body))
+
+    /** `GET /v1/chats/:chat/attestation`: 200 ready, 202 pending (409 `attestation-refused` throws). */
+    suspend fun attestation(chat: String): ChatAttestationDto =
+        t.get(seg("v1", "chats", chat, "attestation"), ChatAttestationDto.serializer())
+
+    /** `GET /v1/chats/:chat/key` (404 `no-key` throws). */
+    suspend fun key(chat: String): ChatRecordDto = t.get(seg("v1", "chats", chat, "key"), ChatRecordDto.serializer())
+
+    /** `POST /v1/chats/:chat/key`: the creator's signed key record → 201. */
+    suspend fun postKey(chat: String, record: JsonObject) = t.sendUnit(HttpMethod.Post, seg("v1", "chats", chat, "key"), record)
+
+    /** `POST /v1/chats/:chat/grant`: the counterparty's fallback grant to the moderator → 201. */
+    suspend fun postGrant(chat: String, grant: JsonObject) = t.sendUnit(HttpMethod.Post, seg("v1", "chats", chat, "grant"), grant)
+
+    /** `GET /v1/chats/:chat/lane`: the caller's private moderator lane record (404 `no-lane` throws). */
+    suspend fun lane(chat: String): ChatRecordDto = t.get(seg("v1", "chats", chat, "lane"), ChatRecordDto.serializer())
+}
+
+/** Trader disputes: `/v1/trades/:code/dispute`, `/v1/trades/:code/appeal`, `/v1/account/freeze`. */
+class DisputesApi internal constructor(private val t: X2fTransport) {
+    /** `GET /v1/trades/:code/dispute`. */
+    suspend fun get(code: String): DisputeViewDto = t.get(seg("v1", "trades", code, "dispute"), DisputeViewDto.serializer())
+
+    /** `POST /v1/trades/:code/dispute { reason, note, grant? }`. */
+    suspend fun open(code: String, body: OpenDisputeRequest): DisputeViewDto =
+        t.send(HttpMethod.Post, seg("v1", "trades", code, "dispute"), t.encode(OpenDisputeRequest.serializer(), body), DisputeViewDto.serializer())
+
+    /** `POST /v1/trades/:code/appeal { why }`; null on 204 (a member without the Answer the moderator box). */
+    suspend fun appeal(code: String, why: String): DisputeViewDto? {
+        val answer = t.exchange(HttpMethod.Post, seg("v1", "trades", code, "appeal"), body = t.encode(AppealRequest.serializer(), AppealRequest(why)))
+        return if (answer.status == 204 || answer.text.isBlank()) null else t.decode(DisputeViewDto.serializer(), answer)
+    }
+
+    /** `GET /v1/account/freeze`. */
+    suspend fun freezes(): FreezeViewDto = t.get(seg("v1", "account", "freeze"), FreezeViewDto.serializer())
+}
+
+/** Wallets: `/v1/wallets/...`. */
+class WalletsApi internal constructor(private val t: X2fTransport) {
+    /** `GET /v1/wallets` (a bare array). */
+    suspend fun list(): List<WalletDto> = t.get(seg("v1", "wallets"), ListSerializer(WalletDto.serializer()))
+
+    /** `GET /v1/wallets/rule`. */
+    suspend fun rule(): WalletRuleDto = t.get(seg("v1", "wallets", "rule"), WalletRuleDto.serializer())
+
+    /** `POST /v1/wallets` (one wallet): 201 the wallet, or 202 staged. */
+    suspend fun add(body: AddWalletRequest): WalletAddResult =
+        addResult(t.exchange(HttpMethod.Post, seg("v1", "wallets"), body = t.encode(AddWalletRequest.serializer(), body)), batch = false)
+
+    /** `POST /v1/wallets { wallets: [...] }`: 201 the wallets, or 202 staged. */
+    suspend fun addBatch(body: AddWalletsRequest): WalletAddResult =
+        addResult(t.exchange(HttpMethod.Post, seg("v1", "wallets"), body = t.encode(AddWalletsRequest.serializer(), body)), batch = true)
+
+    private fun addResult(answer: X2fRawAnswer, batch: Boolean): WalletAddResult = when {
+        answer.status == 202 -> WalletAddResult.Staged(t.decode(StagedChangeDto.serializer(), answer))
+        batch -> WalletAddResult.Added(t.decode(ListSerializer(WalletDto.serializer()), answer))
+        else -> WalletAddResult.Added(listOf(t.decode(WalletDto.serializer(), answer)))
+    }
+
+    /** `DELETE /v1/wallets/:id`: null when removed (204), the staged change on 202. */
+    suspend fun remove(id: String): StagedChangeDto? {
+        val answer = t.exchange(HttpMethod.Delete, seg("v1", "wallets", id))
+        return if (answer.status == 202) t.decode(StagedChangeDto.serializer(), answer) else null
+    }
+
+    /** `PUT /v1/wallets/:id/default` → 204. */
+    suspend fun setDefault(id: String) = t.sendUnit(HttpMethod.Put, seg("v1", "wallets", id, "default"))
+
+    /** `PUT /v1/wallets/:id/label { label }` → 204. */
+    suspend fun rename(id: String, label: String) =
+        t.sendUnit(HttpMethod.Put, seg("v1", "wallets", id, "label"), t.encode(RenameWalletRequest.serializer(), RenameWalletRequest(label)))
+}
+
+/** Trader liens: `/v1/account/liens/...`. */
+class LiensApi internal constructor(private val t: X2fTransport) {
+    /** `GET /v1/account/liens`. */
+    suspend fun list(): AccountLiensDto = t.get(seg("v1", "account", "liens"), AccountLiensDto.serializer())
+
+    /** `GET /v1/account/liens/preview?offerId&amountAtomic&walletId`. */
+    suspend fun preview(offerId: String, amountAtomic: String, walletId: String): LienPreviewDto =
+        t.get(
+            seg("v1", "account", "liens", "preview"),
+            LienPreviewDto.serializer(),
+            listOf("offerId" to offerId, "amountAtomic" to amountAtomic, "walletId" to walletId),
+        )
+
+    /** `POST /v1/account/liens/:id/paid {}`: the person owed confirms "I've been paid". */
+    suspend fun markPaid(id: String): LienOffPlatformDto =
+        t.send(HttpMethod.Post, seg("v1", "account", "liens", id, "paid"), null, LienOffPlatformDto.serializer())
+
+    /** `POST /v1/account/liens/:id/recovery-address { statement, sig }` → 204. */
+    suspend fun setRecoveryAddress(id: String, body: RecoveryAddressRequest) =
+        t.sendUnit(HttpMethod.Post, seg("v1", "account", "liens", id, "recovery-address"), t.encode(RecoveryAddressRequest.serializer(), body))
+}
+
+/** Alerts: `/v1/account/alerts` (trader) or `/staff/v1/account/alerts` (staff). */
+class AlertsApi internal constructor(private val t: X2fTransport, private val prefix: List<String>) {
+    /** The newest 50 alerts (a bare array). */
+    suspend fun list(): List<AlertDto> = t.get(prefix + listOf("account", "alerts"), ListSerializer(AlertDto.serializer()))
+
+    /** Marks one alert seen → 204. */
+    suspend fun markSeen(id: String) = t.sendUnit(HttpMethod.Post, prefix + listOf("account", "alerts", id, "seen"))
+}
+
+/** Offers: `/v1/offers/...` and `/v1/account/offers*`. */
+class OffersApi internal constructor(private val t: X2fTransport) {
+    /** `GET /v1/offers?side&method&currency[&amount][&sort=best|online|trades]` (a bare array). */
+    suspend fun list(side: String, method: String, currency: String, amount: String? = null, sort: String? = null): List<OfferCardDto> =
+        t.get(
+            seg("v1", "offers"),
+            ListSerializer(OfferCardDto.serializer()),
+            listOf("side" to side, "method" to method, "currency" to currency, "amount" to amount, "sort" to sort),
+        )
+
+    /** `GET /v1/offers/:id[?currency][&method][&amount]`. */
+    suspend fun get(id: String, currency: String? = null, method: String? = null, amount: String? = null): OfferDetailDto =
+        t.get(seg("v1", "offers", id), OfferDetailDto.serializer(), listOf("currency" to currency, "method" to method, "amount" to amount))
+
+    /** `POST /v1/offers` → 201 `{ id }`. */
+    suspend fun create(body: NewOfferRequest): IdDto =
+        t.send(HttpMethod.Post, seg("v1", "offers"), t.encode(NewOfferRequest.serializer(), body), IdDto.serializer())
+
+    /** `PATCH /v1/offers/:id { status }`. */
+    suspend fun setStatus(id: String, status: String): OfferStatusDto =
+        t.send(HttpMethod.Patch, seg("v1", "offers", id), t.encode(OfferStatusRequest.serializer(), OfferStatusRequest(status)), OfferStatusDto.serializer())
+
+    /** `POST /v1/offers/:id/take`. */
+    suspend fun take(id: String, body: TakeOfferRequest): TakeOfferDto =
+        t.send(HttpMethod.Post, seg("v1", "offers", id, "take"), t.encode(TakeOfferRequest.serializer(), body), TakeOfferDto.serializer())
+
+    /** `GET /v1/account/offers` (a bare array). */
+    suspend fun mine(): List<MyOfferDto> = t.get(seg("v1", "account", "offers"), ListSerializer(MyOfferDto.serializer()))
+
+    /** `POST /v1/account/offers/status { ids, status }`. */
+    suspend fun switchStatus(body: OffersSwitchRequest): OffersSwitchDto =
+        t.send(HttpMethod.Post, seg("v1", "account", "offers", "status"), t.encode(OffersSwitchRequest.serializer(), body), OffersSwitchDto.serializer())
+}
+
+/** Staff API (`/staff/v1/...`) on the staff origin with the staff cookie: session, alerts, disputes, liens, key taps. */
+class StaffApi internal constructor(private val t: X2fTransport) {
+    /** `GET /staff/v1/account/alerts`, `POST /staff/v1/account/alerts/:id/seen`. */
+    val alerts = AlertsApi(t, seg("staff", "v1"))
+
+    /** `GET /staff/v1/me`. */
+    suspend fun me(): StaffMeDto = t.get(seg("staff", "v1", "me"), StaffMeDto.serializer())
+
+    /** `POST /staff/v1/logout` (never 401). */
+    suspend fun logout() = t.sendUnit(HttpMethod.Post, seg("staff", "v1", "logout"))
+
+    /** `GET /staff/v1/disputes?filter=all|mine|free|approval`. */
+    suspend fun disputes(filter: String? = null): StaffDisputeQueueDto =
+        t.get(seg("staff", "v1", "disputes"), StaffDisputeQueueDto.serializer(), listOf("filter" to filter))
+
+    /** `GET /staff/v1/disputes/:code` (a trade code or incident ID). */
+    suspend fun dispute(code: String): StaffDisputeCaseDto = t.get(seg("staff", "v1", "disputes", code), StaffDisputeCaseDto.serializer())
+
+    /** `POST /staff/v1/disputes/next {}`. */
+    suspend fun nextDispute(): StaffCaseCodeDto = t.send(HttpMethod.Post, seg("staff", "v1", "disputes", "next"), null, StaffCaseCodeDto.serializer())
+
+    /** `POST /staff/v1/disputes/:code/take {}`. */
+    suspend fun takeDispute(code: String): StaffCaseCodeDto =
+        t.send(HttpMethod.Post, seg("staff", "v1", "disputes", code, "take"), null, StaffCaseCodeDto.serializer())
+
+    /** `POST /staff/v1/taps/start <intent>`: the body is the key tap intent itself. */
+    suspend fun startTap(intent: JsonObject): StaffTapStartDto =
+        t.send(HttpMethod.Post, seg("staff", "v1", "taps", "start"), intent, StaffTapStartDto.serializer())
+
+    /** `POST /staff/v1/taps/:id/finish { response }` (the WebAuthn AuthenticationResponseJSON). */
+    suspend fun finishTap(tapId: String, response: JsonObject): StaffTapIdDto =
+        t.send(HttpMethod.Post, seg("staff", "v1", "taps", tapId, "finish"), t.encode(StaffTapFinishRequest.serializer(), StaffTapFinishRequest(response)), StaffTapIdDto.serializer())
+
+    /** `GET /staff/v1/liens/:id`. */
+    suspend fun lien(id: String): StaffLienDto = t.get(seg("staff", "v1", "liens", id), StaffLienDto.serializer())
+
+    /** `POST /staff/v1/liens/:id/rate { rateBps, reason }` → 201 pending. */
+    suspend fun proposeLienRate(id: String, rateBps: Int, reason: String): StaffLienRateDecisionDto =
+        t.send(HttpMethod.Post, seg("staff", "v1", "liens", id, "rate"), t.encode(StaffLienRateRequest.serializer(), StaffLienRateRequest(rateBps, reason)), StaffLienRateDecisionDto.serializer())
+
+    /** `POST /staff/v1/liens/:id/rate/:req/approve {}`. */
+    suspend fun approveLienRate(id: String, requestId: String): StaffLienRateDecisionDto =
+        t.send(HttpMethod.Post, seg("staff", "v1", "liens", id, "rate", requestId, "approve"), null, StaffLienRateDecisionDto.serializer())
+
+    /** `POST /staff/v1/liens/:id/rate/:req/reject {}`. */
+    suspend fun rejectLienRate(id: String, requestId: String): StaffLienRateDecisionDto =
+        t.send(HttpMethod.Post, seg("staff", "v1", "liens", id, "rate", requestId, "reject"), null, StaffLienRateDecisionDto.serializer())
+
+    /** `POST /staff/v1/liens/:id/collect { tapId, rateBps?, rateReason? }` (key tap). */
+    suspend fun collectLien(id: String, body: StaffLienCollectRequest): StaffLienCollectDto =
+        t.send(HttpMethod.Post, seg("staff", "v1", "liens", id, "collect"), t.encode(StaffLienCollectRequest.serializer(), body), StaffLienCollectDto.serializer())
+
+    /** `POST /staff/v1/liens/:id/escalate {}`. */
+    suspend fun escalateLien(id: String): StaffLienEscalatedDto =
+        t.send(HttpMethod.Post, seg("staff", "v1", "liens", id, "escalate"), null, StaffLienEscalatedDto.serializer())
+
+    /** `POST /staff/v1/liens/:id/paid-off-platform { tapId }` (key tap). */
+    suspend fun lienPaidOffPlatform(id: String, tapId: String): LienOffPlatformDto =
+        t.send(HttpMethod.Post, seg("staff", "v1", "liens", id, "paid-off-platform"), t.encode(StaffTapRequest.serializer(), StaffTapRequest(tapId)), LienOffPlatformDto.serializer())
+
+    /** `POST /staff/v1/liens/:id/uncollectible { tapId }` (owner, key tap). */
+    suspend fun lienUncollectible(id: String, tapId: String): StaffLienStatusDto =
+        t.send(HttpMethod.Post, seg("staff", "v1", "liens", id, "uncollectible"), t.encode(StaffTapRequest.serializer(), StaffTapRequest(tapId)), StaffLienStatusDto.serializer())
+}
+
+/**
+ * The typed X2F endpoint groups over one Ktor client.
+ *
+ * @param trader the trader site: its server URL setting and the `__Host-x2f_session` cookie.
+ * @param staff the staff site (its own origin and `__Host-x2f_staff` cookie); defaults to [trader]'s
+ *   URL with no cookie, so [staff] calls answer 401 until a staff site is configured.
+ * @param engine a caller-owned Ktor engine (MockEngine in tests), which [close] leaves open for the
+ *   caller to close; null (the default) builds an OkHttp engine owned and closed by this client.
+ */
+class X2fApiEndpoints(
+    trader: X2fSite,
+    staff: X2fSite = X2fSite(trader.baseUrlProvider),
+    engine: HttpClientEngine? = null,
+) {
+    private val client: HttpClient = run {
+        val config: io.ktor.client.HttpClientConfig<*>.() -> Unit = {
+            install(HttpTimeout) {
+                requestTimeoutMillis = 15_000
+                connectTimeoutMillis = 5_000
+                socketTimeoutMillis = 15_000
+            }
+        }
+        // HttpClient(factory) owns its engine and closes it on close(); HttpClient(engine) does not.
+        if (engine == null) HttpClient(OkHttp, config) else HttpClient(engine, config)
+    }
+
+    /** The engine in use (for tests: whether [close] closed it). */
+    internal val engine: HttpClientEngine get() = client.engine
+    private val traderTransport = X2fTransport(client, trader)
+    private val staffTransport = X2fTransport(client, staff)
+
+    val trades = TradesApi(traderTransport)
+    val chat = ChatApi(traderTransport)
+    val disputes = DisputesApi(traderTransport)
+    val wallets = WalletsApi(traderTransport)
+    val liens = LiensApi(traderTransport)
+    val alerts = AlertsApi(traderTransport, seg("v1"))
+    val offers = OffersApi(traderTransport)
+    val staff = StaffApi(staffTransport)
+
+    fun close() = client.close()
+}
+
+/** `Retry-After` / `retryAfterSeconds` of an [X2fApiException], when the server sent one. */
+val X2fApiException.retryAfterSeconds: Long?
+    get() = when (val e = error) {
+        is X2fApiError.SlowDown -> e.retryAfterSeconds
+        is X2fApiError.Locked -> e.retryAfterSeconds
+        is X2fApiError.Busy -> e.retryAfterSeconds
+        is X2fApiError.LienBusy -> e.retryAfterSeconds
+        else -> body?.raw?.get("retryAfterSeconds")?.let { (it as? JsonPrimitive)?.longOrNull }
+    }
