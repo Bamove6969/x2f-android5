@@ -90,8 +90,12 @@ class ProtocolLiveChatCodecTest {
         assertTrue(codec.open(code, dto("e2", e2, "buyer"))!!.startsWith("tab\tline"))
         // The untrusted API serves e1's envelope again under a new id (and a new time): never a new line.
         assertNull(codec.open(code, dto("e3", e1, "buyer").copy(at = "2026-12-02T09:00:00.000Z")))
-        // Other content under a known id is refused too.
+        // Other content under a known id is refused too: another line, and the same sender and seq signed
+        // over another envelope (here Android's own seal of seq 0, so another nonce and signature).
         assertNull(codec.open(code, dto("e1", e2, "buyer")))
+        val (sameSeqOtherSig, _) = ChatProtocolV2.sealChatMessage(ChatRole.BUYER, ids.getValue("buyer"), com.x2f.demo.core.crypto.ChatState.new(channel), "hello", tk)
+        assertEquals(0L, sameSeqOtherSig.getValue("seq").jsonPrimitive.content.toLong())
+        assertNull(codec.open(code, dto("e1", Json.encodeToString(JsonObject.serializer(), sameSeqOtherSig), "buyer")))
         // A reload re-reads the chat: each line under its own id is shown again, the replay still is not.
         val reloaded = ProtocolLiveChatCodec({ session(ChatRole.SELLER) }, LiveChatStateStore(vault))
         assertEquals("hello", reloaded.open(code, dto("e1", e1, "buyer")))
@@ -101,25 +105,52 @@ class ProtocolLiveChatCodecTest {
         assertNull(reloaded.open(code, dto("e1", e1, "seller")))
     }
 
+    private fun seqOf(e: JsonObject): Long = e.getValue("seq").jsonPrimitive.content.toLong()
+
+    private suspend fun assertRefusesResync(codec: ProtocolLiveChatCodec) {
+        try {
+            codec.seal(code, "must not be sealed")
+            fail("sealed before a resync")
+        } catch (e: LiveChatUnavailableException) {
+            assertEquals(ProtocolLiveChatCodec.RESYNC_REQUIRED, e.reason)
+        }
+    }
+
     @Test
-    fun aCorruptSavedState_isResetAndFailsClosedForThatLineOnly() = runTest {
+    fun aCorruptSavedState_isResetAndNeverSealsAgainUntilAColdReRead_soNoSeqIsReused() = runTest {
         val vault = MemVault()
         val key = "x2f.chat.state.v2.$channel"
+        // This device had sent seqs 0, 1 and 2 (the web vectors' buyer lines), then its record went bad.
         vault.map[key] = "{not json"
         val codec = ProtocolLiveChatCodec({ session(ChatRole.BUYER) }, LiveChatStateStore(vault))
-        val e1 = sealVector("buyer-hello").getValue("envelopeJson").jsonPrimitive.content
-        assertNull(codec.open(code, dto("e1", e1, "buyer")))
-        assertFalse(vault.map.containsKey(key))
-        assertEquals("hello", codec.open(code, dto("e1", e1, "buyer")))
-        // A reset state never seals: it no longer knows this device's last seq until the chat is read again.
-        vault.map[key] = "{\"channel\":\"$channel\",\"nextSeq\":-4}"
-        try {
-            codec.seal(code, "after reset")
-            fail("sealed on a reset state")
-        } catch (e: LiveChatUnavailableException) {
-            assertEquals("bad-state", e.reason)
-        }
-        assertEquals(0L, codec.seal(code, "after reset").getValue("seq").jsonPrimitive.content.toLong())
+        val own = listOf("buyer-hello", "buyer-allowed-hidden", "buyer-bucket-edge-255").map { sealVector(it).getValue("envelopeJson").jsonPrimitive.content }
+        // The line at hand fails closed; the reset is persisted (not just erased).
+        assertNull(codec.open(code, dto("e0", own[0], "buyer")))
+        assertTrue(vault.map.getValue(key).contains("\"resync\":true"))
+        // However often the user presses Send, nothing is sealed: not on this codec, not after a restart.
+        repeat(3) { assertRefusesResync(codec) }
+        val restarted = ProtocolLiveChatCodec({ session(ChatRole.BUYER) }, LiveChatStateStore(vault))
+        repeat(2) { assertRefusesResync(restarted) }
+        // Opening lines (a partial read) is not enough either.
+        assertEquals("hello", restarted.open(code, dto("e0", own[0], "buyer")))
+        assertRefusesResync(restarted)
+        // A cold re-read from the start, then resynced: the next seals go past every seq it sent before.
+        own.forEachIndexed { i, e -> assertTrue(restarted.open(code, dto("e$i", e, "buyer")) != null) }
+        restarted.resynced(code, 2)
+        val sent = (1..3).map { seqOf(restarted.seal(code, "after resync $it")) }
+        assertEquals(listOf(3L, 4L, 5L), sent)
+    }
+
+    @Test
+    fun aChatWithNoRecord_sealsOnlyAfterResync_andTheGivenHighestOwnSeqIsAFloor() = runTest {
+        val vault = MemVault()
+        val codec = ProtocolLiveChatCodec({ session(ChatRole.BUYER) }, LiveChatStateStore(vault))
+        assertRefusesResync(codec)
+        assertTrue(vault.map.isEmpty())
+        // The re-read saw own seq 7 (its envelope may have been one this device cannot open).
+        codec.resynced(code, 7)
+        assertEquals(8L, seqOf(codec.seal(code, "after the floor")))
+        assertEquals(9L, seqOf(codec.seal(code, "next")))
     }
 
     @Test
@@ -141,6 +172,7 @@ class ProtocolLiveChatCodecTest {
         val buyerVault = MemVault()
         val buyer = ProtocolLiveChatCodec({ session(ChatRole.BUYER) }, LiveChatStateStore(buyerVault))
         val seller = ProtocolLiveChatCodec({ session(ChatRole.SELLER) }, LiveChatStateStore(MemVault()))
+        buyer.resynced(code, null)
         val e1 = buyer.seal(code, "first")
         assertTrue(buyerVault.map.values.single().contains("\"nextSeq\":1"))
         val e2 = buyer.seal(code, "second")
@@ -167,6 +199,8 @@ class ProtocolLiveChatCodecTest {
         assertNull(none.open(code, dto("e1", sealVector("buyer-hello").getValue("envelopeJson").jsonPrimitive.content, "buyer")))
         val vault = MemVault()
         val codec = ProtocolLiveChatCodec({ session(ChatRole.BUYER) }, LiveChatStateStore(vault))
+        codec.resynced(code, null)
+        val before = vault.map.toMap()
         for ((text, reason) in listOf("​" to "bad-text", "x".repeat(2001) to "too-large")) {
             try {
                 codec.seal(code, text)
@@ -175,7 +209,7 @@ class ProtocolLiveChatCodecTest {
                 assertEquals(reason, e.reason)
             }
         }
-        assertTrue(vault.map.isEmpty())
+        assertEquals(before, vault.map)
     }
 
     @Test

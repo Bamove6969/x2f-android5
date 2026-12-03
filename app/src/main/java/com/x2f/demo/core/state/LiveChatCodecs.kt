@@ -10,6 +10,7 @@ import com.x2f.demo.core.crypto.ChatState
 import com.x2f.demo.core.network.ChatEnvelopeDto
 import com.x2f.demo.core.security.KeystoreVault
 import com.x2f.demo.core.security.normalizeTradeCode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -131,9 +132,10 @@ class LiveChatIdentityStore(private val vault: LiveChatVault) {
  * reload re-reads the chat, and a line the guard already took is shown again only under its own id,
  * for the same sender, seq and signed envelope.
  *
- * A saved state that cannot be read (corrupt, or another format) is erased and a fresh one returned
- * with [Stored.reset] set, so one bad record never blocks the chat for good; the caller fails closed
- * for the line at hand.
+ * Resync: a state that does not yet know this device's highest own seq is [Stored.resyncRequired]: a
+ * chat with no record (never read here, or its record lost) and a record that could not be read
+ * (corrupt: erased and replaced by a fresh one, [Stored.resetNow] set for the line at hand). The flag is
+ * persisted and only [resynced] clears it, so no seal can ever reuse a seq this device already sent.
  */
 class LiveChatStateStore(private val vault: LiveChatVault) {
     @Serializable
@@ -145,9 +147,17 @@ class LiveChatStateStore(private val vault: LiveChatVault) {
         val nextSeq: Long,
         val seen: Map<String, Long> = emptyMap(),
         val receipts: Map<String, Receipt> = emptyMap(),
+        val resync: Boolean = false,
     )
 
-    data class Stored(val state: ChatState, val receipts: Map<String, Receipt>, val reset: Boolean = false)
+    data class Stored(
+        val state: ChatState,
+        val receipts: Map<String, Receipt>,
+        /** Seals are refused until a cold re-read of the whole chat ([LiveChatStateStore.resynced]). */
+        val resyncRequired: Boolean = false,
+        /** The saved record was unreadable and was reset just now: the line at hand fails closed. */
+        val resetNow: Boolean = false,
+    )
 
     private val json = Json { ignoreUnknownKeys = false }
 
@@ -155,24 +165,41 @@ class LiveChatStateStore(private val vault: LiveChatVault) {
 
     /** Throws only when the vault itself failed (possibly transient); never for a bad record. */
     fun load(channel: String): Stored {
-        val raw = vault.read(key(channel)) ?: return Stored(ChatState.new(channel), emptyMap())
+        val raw = vault.read(key(channel)) ?: return Stored(ChatState.new(channel), emptyMap(), resyncRequired = true)
         return try {
             val r = json.decodeFromString(Record.serializer(), raw)
             check(r.channel == channel && r.nextSeq in 0..ChatProtocolV2.MAX_SAFE_INTEGER) { "bad saved chat state" }
             val seen = r.seen.mapKeys { (k, _) -> ChatRole.of(k) ?: error("bad saved chat state") }
             check(seen.values.all { it in 0..ChatProtocolV2.MAX_SAFE_INTEGER }) { "bad saved chat state" }
             check(r.receipts.values.all { ChatRole.of(it.from) != null && it.seq >= 0 }) { "bad saved chat state" }
-            Stored(ChatState(channel, r.nextSeq, seen), r.receipts)
+            Stored(ChatState(channel, r.nextSeq, seen), r.receipts, resyncRequired = r.resync)
         } catch (_: Exception) {
-            vault.remove(key(channel))
-            Stored(ChatState.new(channel), emptyMap(), reset = true)
+            // Replaced (not just erased), so the resync requirement survives this load.
+            val fresh = Stored(ChatState.new(channel), emptyMap(), resyncRequired = true)
+            save(fresh)
+            fresh.copy(resetNow = true)
         }
     }
 
     fun save(stored: Stored) {
         val s = stored.state
-        val r = Record(s.channel, s.nextSeq, s.seen.mapKeys { it.key.wire }, stored.receipts)
+        val r = Record(s.channel, s.nextSeq, s.seen.mapKeys { it.key.wire }, stored.receipts, stored.resyncRequired)
         vault.write(key(s.channel), json.encodeToString(Record.serializer(), r))
+    }
+
+    /**
+     * The caller has just read the whole chat from its start through this codec (every envelope opened,
+     * so the guard holds this device's own lines), and [highestOwnSeq] is the highest seq it saw from
+     * this device's role, or null for none. Seals may go on from past both. False (still required) when
+     * the record turned out unreadable now: what that re-read put in the guard is gone, so it must be done again.
+     */
+    fun resynced(channel: String, highestOwnSeq: Long?): Boolean {
+        require(highestOwnSeq == null || highestOwnSeq in 0 until ChatProtocolV2.MAX_SAFE_INTEGER) { "bad seq" }
+        val stored = load(channel)
+        if (stored.resetNow) return false
+        val floor = highestOwnSeq?.plus(1) ?: 0
+        save(stored.copy(state = stored.state.copy(nextSeq = maxOf(stored.state.nextSeq, floor)), resyncRequired = false, resetNow = false))
+        return true
     }
 
     fun erase(channel: String) = vault.remove(key(channel))
@@ -192,8 +219,9 @@ class LiveChatStateStore(private val vault: LiveChatVault) {
  *   and fixed notices are shown; payment-details packages and proofs are not yet (null), private lanes
  *   (v3) neither. Anything unexpected fails closed (null).
  * - seal: plain text only; the state is saved after sealing and BEFORE the envelope is returned for
- *   posting, so a seq is never reused. The caller must have opened every pending envelope first (so the
- *   guard knows this identity's latest seq) and post one at a time, as the web's engine does.
+ *   posting, so a seq is never reused. Refused ([RESYNC_REQUIRED]) until the caller has read the whole
+ *   chat from its start through [open] and called [resynced] (once per new, lost or reset state), so
+ *   the guard knows this identity's latest seq; then posts go one at a time, as the web's engine does.
  */
 class ProtocolLiveChatCodec(
     private val sessions: LiveChatSessionSource,
@@ -205,9 +233,9 @@ class ProtocolLiveChatCodec(
         val s = sessions.session(chat) ?: throw LiveChatUnavailableException(UnavailableLiveChatCodec.REASON)
         return lock.withLock {
             val stored = states.load(s.channel)
-            // A state that had to be reset no longer knows this device's last seq: nothing is sealed on it
-            // until the chat is read again.
-            if (stored.reset) throw LiveChatUnavailableException("bad-state")
+            // A state that does not know this device's highest own seq (new, lost or reset) never seals:
+            // only a cold re-read of the whole chat ([resynced]) lets it go on.
+            if (stored.resyncRequired) throw LiveChatUnavailableException(RESYNC_REQUIRED)
             val (envelope, next) = try {
                 ChatProtocolV2.sealChatMessage(s.role, s.identity, stored.state, text, s.tk)
             } catch (e: ChatProtocolException) {
@@ -224,16 +252,34 @@ class ProtocolLiveChatCodec(
         return lock.withLock {
             try {
                 openLocked(s, envelope)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 null
             }
         }
     }
 
+    /**
+     * Call after reading the whole chat from its first envelope through [open] (a cold re-read), with the
+     * highest seq seen from this device's role (null for none). Until then [seal] refuses with
+     * [RESYNC_REQUIRED], so a seq this device already sent is never sealed again.
+     */
+    suspend fun resynced(chat: String, highestOwnSeq: Long?) {
+        val s = sessions.session(chat) ?: throw LiveChatUnavailableException(UnavailableLiveChatCodec.REASON)
+        lock.withLock {
+            if (!states.resynced(s.channel, highestOwnSeq)) throw LiveChatUnavailableException(RESYNC_REQUIRED)
+        }
+    }
+
+    companion object {
+        const val RESYNC_REQUIRED = "resync-required"
+    }
+
     private fun openLocked(s: LiveChatSession, envelope: ChatEnvelopeDto): String? {
         val body = envelope.envelope
         val stored = states.load(s.channel)
-        if (stored.reset) return null
+        if (stored.resetNow) return null
         val header = try {
             ChatProtocolV2.checkChatEnvelopeV2(body, s.channel)
         } catch (_: ChatProtocolException) {
@@ -256,7 +302,7 @@ class ProtocolLiveChatCodec(
         return try {
             val (line, guard) = ChatProtocolV2.openChatMessage(body, stored.state, s.participants, s.tk, s.modMayPost)
             val receipt = LiveChatStateStore.Receipt(header.from.wire, header.seq, header.sig)
-            states.save(LiveChatStateStore.Stored(stored.state.copy(seen = guard.seen), stored.receipts + (envelope.id to receipt)))
+            states.save(stored.copy(state = stored.state.copy(seen = guard.seen), receipts = stored.receipts + (envelope.id to receipt)))
             line.text
         } catch (_: ChatProtocolException) {
             null
