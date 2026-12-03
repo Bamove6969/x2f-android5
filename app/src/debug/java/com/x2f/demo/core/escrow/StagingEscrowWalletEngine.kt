@@ -37,14 +37,16 @@ class StagingEscrowWalletEngine(
     private val rulingVerifier: Ed25519RulingVerifier = JcaEd25519RulingVerifier(),
     /** The fake multisig wallet's seed per new session (test seam: the golden vectors' fixed seeds). */
     private val multisigSeed: () -> ByteArray = { ByteArray(StagingMultisigSession.SEED_BYTES).also { SecureRandom().nextBytes(it) } },
+    /** The fake chain the multisig sessions settle on (shared by every wallet of one staged trade). */
+    private val ledger: StagingLedger = StagingLedger(),
 ) : EscrowWalletEngine {
 
     override val mode: WalletEngineMode = WalletEngineMode.STAGING_TEST
 
     /** The fake, deterministic multisig session ([StagingMultisigSession]): staging only, never Monero. */
-    override suspend fun createMultisigSession(): MultisigSession = StagingMultisigSession(multisigSeed())
+    override suspend fun createMultisigSession(): MultisigSession = StagingMultisigSession(multisigSeed(), ledger)
 
-    override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = StagingMultisigSession.resume(saved)
+    override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = StagingMultisigSession.resume(saved, ledger)
 
     override suspend fun prepareMultisig(tradeCode: String): MultisigPrepareResult {
         require(tradeCode.isNotBlank()) { "tradeCode must not be blank" }

@@ -2,6 +2,7 @@ package com.x2f.demo
 
 import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.escrow.LocalEscrowException
+import com.x2f.demo.core.escrow.PartySchema
 import com.x2f.demo.core.escrow.PartyState
 import com.x2f.demo.core.escrow.PartyStateStore
 import com.x2f.demo.core.escrow.SignalsVault
@@ -18,7 +19,8 @@ import org.junit.Test
 /**
  * [PartyStateStore]: the party's state (wallet keys, guard, seq, setup messages) in the vault only, with
  * [SignalsStateStore]'s fail-closed rules: missing is a fresh party; present but undecryptable, unparseable,
- * deep, not canonical, with a release, or for another channel is `bad-record`, never a fresh party.
+ * deep, not canonical, with a malformed release (an attempt out of 1..MAX_ATTEMPT + 1 too), or for another channel is
+ * `bad-record`, never a fresh party.
  */
 class PartyStateStoreTest {
     private class FakeVault : SignalsVault {
@@ -40,7 +42,7 @@ class PartyStateStoreTest {
     private val webStates: List<String> = vectors.getValue("traces").jsonArray.flatMap { t ->
         t.jsonObject.getValue("roles").jsonObject.values.flatMap { r ->
             r.jsonObject.getValue("steps").jsonArray.flatMap { s ->
-                s.jsonObject.getValue("events").jsonArray.map { it.jsonObject }.filter { it.getValue("kind").jsonPrimitive.content == "save" }.map { it.getValue("state").jsonPrimitive.content }
+                s.jsonObject.getValue("events").jsonArray.map { it.jsonObject }.filter { it.getValue("kind").jsonPrimitive.content == "save" && it.containsKey("state") }.map { it.getValue("state").jsonPrimitive.content }
             }
         }
     }
@@ -89,7 +91,17 @@ class PartyStateStoreTest {
     fun nonCanonicalTextIsBadRecord() = badRecord { stored(" " + webStates.first()).load() }
 
     @Test
-    fun aStateWithAReleaseIsBadRecord() = badRecord { stored(webStates.first().replace("\"release\":null", "\"release\":{}")).load() }
+    fun aStateWithAnEmptyReleaseIsBadRecord() = badRecord { stored(webStates.first().replace("\"release\":null", "\"release\":{}")).load() }
+
+    private val withRelease: String get() = webStates.first { it.contains("\"attempt\":1,") && it.contains("\"phase\":\"export\"") }
+
+    @Test
+    fun aReleaseAttemptOutOfRangeIsBadRecord() {
+        for (n in listOf(0, PartySchema.MAX_ATTEMPT + 2)) badRecord { stored(withRelease.replaceFirst("\"attempt\":1,", "\"attempt\":$n,")).load() }
+        // The last attempt the web can save (one past the cap: exhausted) still loads.
+        val last = withRelease.replaceFirst("\"attempt\":1,", "\"attempt\":${PartySchema.MAX_ATTEMPT + 1},")
+        assertEquals(last, runBlocking { stored(last).load() })
+    }
 
     @Test
     fun aStateForAnotherChannelIsBadRecord() = badRecord {

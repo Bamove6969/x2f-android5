@@ -7,6 +7,7 @@ import com.x2f.demo.core.crypto.ChatRole
 import com.x2f.demo.core.crypto.VerifiedAttestation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -83,6 +84,22 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
             jobs.forEach { it.cancel() }
         }
     }
+
+    /**
+     * party.ts settle(), queued behind the step in progress. Pass only an outcome [EscrowSettlePolicy] allowed.
+     * The result completes as the web's promise settles (a step later, possibly); after [stop] it fails with
+     * `stopped`.
+     */
+    suspend fun settle(o: Outcome): Deferred<String?> = mutex.withLock { party.settle(o) }
+
+    /** party.ts funds(): answers after the relay ended too; refuses after a party error or [stop]. */
+    suspend fun funds(): Funds = mutex.withLock { party.funds() }
+
+    /** party.ts landed(). */
+    suspend fun landed(o: Outcome): String? = mutex.withLock { party.landed(o) }
+
+    /** party.ts spendInfo(). */
+    suspend fun spendInfo(): String = mutex.withLock { party.spendInfo() }
 
     companion object {
         /** A channel around a party built by [build] (given the transport's send and close). */
