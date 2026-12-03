@@ -13,6 +13,8 @@ import com.x2f.demo.core.crypto.hex
 import com.x2f.demo.core.security.canonicalJson
 import com.x2f.demo.core.security.requireJsonTextDepth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -361,6 +363,22 @@ class EscrowParty internal constructor(
         } finally {
             // ready() settles asynchronously in the web (a promise): after the step's own events.
             readyEvent?.let { readyEvent = null; it() }
+            // A failed party never steps again: release its wallet now (the native one holds keys in memory).
+            if (failure != null) closeSessionAfterFailure()
+        }
+    }
+
+    /**
+     * A failed party never steps again, so its wallet session is closed at once (the native one holds its keys in
+     * memory), even if the step was cancelled meanwhile. A close that fails is ignored, as in [stop].
+     */
+    private suspend fun closeSessionAfterFailure() {
+        if (!this::session.isInitialized) return
+        withContext(NonCancellable) {
+            try {
+                session.close()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -436,8 +454,12 @@ class EscrowParty internal constructor(
     /** The transport ended for good: the party stops (the web's loop fails with the transport's error). */
     suspend fun transportEnded(cause: Exception) = run { throw cause }
 
-    /** stop(): no more steps; ready() rejects with `stopped` if it had not settled. */
-    fun stop() {
+    /**
+     * stop(): no more steps; ready() rejects with `stopped` if it had not settled. Then, as party.ts stop()'s
+     * `session?.close().catch(() => undefined)`, the wallet session is closed (idempotent: a party that failed
+     * closed it already).
+     */
+    suspend fun stop() {
         if (stopped) return
         stopped = true
         if (failure == null) {
@@ -446,6 +468,14 @@ class EscrowParty internal constructor(
             readyEvent?.let { readyEvent = null; it() }
         }
         closeTransport()
+        if (this::session.isInitialized) {
+            try {
+                session.close()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /** One frame from the relay (untrusted parsed JSON). */
