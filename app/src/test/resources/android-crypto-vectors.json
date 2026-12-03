@@ -1,0 +1,2941 @@
+{
+  "about": {
+    "title": "X2F cross-platform crypto test vectors",
+    "warning": "TEST KEYS ONLY. Every key below is SHA-256 of a public label; none is or may become a real key. Addresses are placeholders, not Monero addresses.",
+    "generatedBy": "tools/android-crypto-vectors.ts (npm run crypto-vectors; --check to verify). Re-verified by tools/test/android-crypto-vectors.test.ts with the apps' own verify functions.",
+    "conventions": [
+      "Byte strings are lower-case hex unless a field says base64url (RFC 4648 section 5, no padding).",
+      "Text that is signed or hashed is UTF-8; \"\\u0000\" in a JSON string is the NUL byte (0x00) that separates a domain from its payload.",
+      "Ed25519 is libsodium crypto_sign_detached / crypto_sign_verify_detached (RFC 8032 pure Ed25519); a libsodium secret key is seed || public key (64 bytes). X25519 keys are libsodium crypto_sign_ed25519_pk_to_curve25519 / sk_to_curve25519 of the Ed25519 keys.",
+      "A verdict is {\"ok\": true} or {\"ok\": false, \"reason\": <the app's refusal code>}; a native verifier must give the same reason, checked in the same order."
+    ]
+  },
+  "keys": {
+    "moderationSigning": {
+      "seedLabel": "x2f-android-crypto-vectors/v1/moderation-signing-key",
+      "seed": "8b4eb37317caf5f0dbe4941d14f4ad48534d7dcd90de8372a9825caaa2c238dc",
+      "ed25519Public": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+      "libsodiumSecretKey": "8b4eb37317caf5f0dbe4941d14f4ad48534d7dcd90de8372a9825caaa2c238dc755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+      "x25519Public": "c80565628d94e68b550fb6e1ca1506337ee6b1ac339011ed1f828f1fcbb43e2a",
+      "x25519Secret": "60ff3c455d62e74f3e75c6bcf5e1b9e5a70732a3411017405097fc9df1768b41"
+    },
+    "notTheModerationKey": {
+      "seedLabel": "x2f-android-crypto-vectors/v1/not-the-moderation-key",
+      "seed": "eb1a59bd12422a87d82992591ddd1d46d5f21b1a7aa805a5ebaa22a4e547570f",
+      "ed25519Public": "e69571fdfb9dd2438a94c105d1cc033ed8691ea3b39f77b98a08f7ad63231f6e",
+      "libsodiumSecretKey": "eb1a59bd12422a87d82992591ddd1d46d5f21b1a7aa805a5ebaa22a4e547570fe69571fdfb9dd2438a94c105d1cc033ed8691ea3b39f77b98a08f7ad63231f6e",
+      "x25519Public": "f6d350670fd8422970516ce8820a23f1b7d2f97efbd6fccd24b86a3cec68f476",
+      "x25519Secret": "483f2605ed23980e5f600a408a5d332ce3d12e32b3c6737da6bfaa635c15117e"
+    },
+    "buyerTradeIdentity": {
+      "seedLabel": "x2f-android-crypto-vectors/v1/buyer-trade-identity",
+      "seed": "ad0ac27406debde56f6d8b58d963402a759811f48305260ddef62ca04132661e",
+      "ed25519Public": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+      "libsodiumSecretKey": "ad0ac27406debde56f6d8b58d963402a759811f48305260ddef62ca04132661e79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+      "x25519Public": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+      "x25519Secret": "38613136e37377e86e8a2759094802ff9518cf4eeb3199d01fac3404a7afa453"
+    },
+    "sellerTradeIdentity": {
+      "seedLabel": "x2f-android-crypto-vectors/v1/seller-trade-identity",
+      "seed": "a7a5ca9545da7d4c8b3b37d8d238ca36e4cdff545518232493166fce5e4ddfe3",
+      "ed25519Public": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+      "libsodiumSecretKey": "a7a5ca9545da7d4c8b3b37d8d238ca36e4cdff545518232493166fce5e4ddfe3c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+      "x25519Public": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f",
+      "x25519Secret": "983345faa360d48e7b679afae3690f3de1bcdebceafce9fdb13d57a5db392c5e"
+    },
+    "moderatorTradeIdentity": {
+      "seedLabel": "x2f-android-crypto-vectors/v1/moderator-trade-identity",
+      "seed": "ce6f670970c4d6b45b002d7bf5564582dcbbca92df5c19fd147191ddc46ab0dc",
+      "ed25519Public": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+      "libsodiumSecretKey": "ce6f670970c4d6b45b002d7bf5564582dcbbca92df5c19fd147191ddc46ab0dc76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+      "x25519Public": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419",
+      "x25519Secret": "50e1846bbf345141b6319a57a6154136679d381652c1043e830b694f8d91406f"
+    }
+  },
+  "canonicalJson": {
+    "description": "Canonical JSON as every signed statement and the activity log use it: object keys sorted in UTF-16 code unit order, no whitespace, strings and numbers exactly as JS JSON.stringify writes them. `input` is the value (JSON); `canonical` is the exact text; `canonicalUtf8Hex` its UTF-8 bytes (a lone surrogate is written as the escape \\ud800, so the bytes stay valid UTF-8). Both implementations are checked equal here. Signed statements only ever hold strings, small integers, booleans, null, arrays and objects.",
+    "source": [
+      "packages/protocol/src/payload.ts:canonicalJson",
+      "packages/staff/src/canonical.ts:canonicalJson"
+    ],
+    "vectors": [
+      {
+        "name": "key-order",
+        "input": {
+          "9": "nine",
+          "10": "ten",
+          "b": 1,
+          "a": {
+            "d": [
+              3,
+              2,
+              1
+            ],
+            "c": null
+          },
+          "A": true,
+          "_": false
+        },
+        "canonical": "{\"10\":\"ten\",\"9\":\"nine\",\"A\":true,\"_\":false,\"a\":{\"c\":null,\"d\":[3,2,1]},\"b\":1}",
+        "canonicalUtf8Hex": "7b223130223a2274656e222c2239223a226e696e65222c2241223a747275652c225f223a66616c73652c2261223a7b2263223a6e756c6c2c2264223a5b332c322c315d7d2c2262223a317d"
+      },
+      {
+        "name": "utf16-key-order",
+        "input": {
+          "z": 1,
+          "é": 2,
+          "ｚ": 3,
+          "😀": 4,
+          "Z": 5
+        },
+        "canonical": "{\"Z\":5,\"z\":1,\"é\":2,\"😀\":4,\"ｚ\":3}",
+        "canonicalUtf8Hex": "7b225a223a352c227a223a312c22c3a9223a322c22f09f9880223a342c22efbd9a223a337d"
+      },
+      {
+        "name": "string-escapes",
+        "input": {
+          "s": "quote \" backslash \\ nul \u0000 tab \t newline \n del  ls   e-acute é emoji 😀"
+        },
+        "canonical": "{\"s\":\"quote \\\" backslash \\\\ nul \\u0000 tab \\t newline \\n del  ls   e-acute é emoji 😀\"}",
+        "canonicalUtf8Hex": "7b2273223a2271756f7465205c22206261636b736c617368205c5c206e756c205c753030303020746162205c74206e65776c696e65205c6e2064656c207f206c7320e280a820652d616375746520c3a920656d6f6a6920f09f9880227d"
+      },
+      {
+        "name": "lone-surrogate",
+        "input": {
+          "s": "a\ud800b"
+        },
+        "canonical": "{\"s\":\"a\\ud800b\"}",
+        "canonicalUtf8Hex": "7b2273223a22615c756438303062227d"
+      },
+      {
+        "name": "numbers",
+        "input": [
+          0,
+          0,
+          1,
+          -1,
+          0.1,
+          1.5e-7,
+          1e+21,
+          123456789012345680000,
+          9007199254740992,
+          60,
+          1440
+        ],
+        "canonical": "[0,0,1,-1,0.1,1.5e-7,1e+21,123456789012345680000,9007199254740992,60,1440]",
+        "canonicalUtf8Hex": "5b302c302c312c2d312c302e312c312e35652d372c31652b32312c3132333435363738393031323334353638303030302c393030373139393235343734303939322c36302c313434305d"
+      },
+      {
+        "name": "empty",
+        "input": {
+          "a": {},
+          "b": [],
+          "c": ""
+        },
+        "canonical": "{\"a\":{},\"b\":[],\"c\":\"\"}",
+        "canonicalUtf8Hex": "7b2261223a7b7d2c2262223a5b5d2c2263223a22227d"
+      }
+    ]
+  },
+  "tradeCode": {
+    "description": "Trade code normalisation, which every verifier applies to both sides before comparing trade codes (`wrong-trade`): upper-case, strip whitespace and dashes, O→0, I/L→1, Crockford base32 only, exactly 16 symbols, any non-ASCII refused; `normalized` null = invalid.",
+    "source": [
+      "packages/core/src/tradeCode.ts:normalizeTradeCode"
+    ],
+    "vectors": [
+      {
+        "input": "ABCD-EFGH-JKMN-PQRS",
+        "normalized": "ABCD-EFGH-JKMN-PQRS"
+      },
+      {
+        "input": "abcdefghjkmnpqrs",
+        "normalized": "ABCD-EFGH-JKMN-PQRS"
+      },
+      {
+        "input": " abcd efgh jkmn pqrs ",
+        "normalized": "ABCD-EFGH-JKMN-PQRS"
+      },
+      {
+        "input": "ABCD-EFGH-JKMN-PQRO",
+        "normalized": "ABCD-EFGH-JKMN-PQR0"
+      },
+      {
+        "input": "ABCD-EFGH-JKMN-PQRI",
+        "normalized": "ABCD-EFGH-JKMN-PQR1"
+      },
+      {
+        "input": "ABCD-EFGH-JKMN-PQRL",
+        "normalized": "ABCD-EFGH-JKMN-PQR1"
+      },
+      {
+        "input": "ABCD-EFGH-JKMN-PQRU",
+        "normalized": null
+      },
+      {
+        "input": "ABCD-EFGH-JKMN-PQR",
+        "normalized": null
+      },
+      {
+        "input": "ABCD-EFGH-JKMN-PQRSA",
+        "normalized": null
+      },
+      {
+        "input": "ABCD-EFGH-JKMN-PQRß",
+        "normalized": null
+      },
+      {
+        "input": "",
+        "normalized": null
+      }
+    ]
+  },
+  "channels": {
+    "description": "Relay channel ids: the first 10 bytes of HKDF-SHA256(ikm = UTF-8 of the normalised code, salt = empty, info = \"x2f/relay-channel/v1/<kind>\"), as 16 Crockford base32 characters (big-endian, 5 bits each) grouped XXXX-XXXX-XXXX-XXXX. A trade attestation must carry exactly escrow and signals with these values.",
+    "source": [
+      "packages/trade/src/channels.ts:channelFor"
+    ],
+    "vectors": [
+      {
+        "code": "ABCD-EFGH-JKMN-PQRS",
+        "kind": "escrow",
+        "channel": "BCG8-ZK4H-FJ3N-JEN7"
+      },
+      {
+        "code": "ABCD-EFGH-JKMN-PQRS",
+        "kind": "signals",
+        "channel": "XGHB-YNXH-VSS1-JW7Y"
+      },
+      {
+        "code": "ABCD-EFGH-JKMN-PQRS",
+        "kind": "chat",
+        "channel": "RY0K-S6ZH-WXH5-SPYS"
+      },
+      {
+        "code": "abcdefghjkmnpqrs",
+        "kind": "escrow",
+        "channel": "BCG8-ZK4H-FJ3N-JEN7"
+      },
+      {
+        "code": "abcdefghjkmnpqrs",
+        "kind": "signals",
+        "channel": "XGHB-YNXH-VSS1-JW7Y"
+      },
+      {
+        "code": "abcdefghjkmnpqrs",
+        "kind": "chat",
+        "channel": "RY0K-S6ZH-WXH5-SPYS"
+      },
+      {
+        "code": "WXYZ-2345-6789-ABCD",
+        "kind": "escrow",
+        "channel": "3C1E-R08F-KCPB-PRFT"
+      },
+      {
+        "code": "WXYZ-2345-6789-ABCD",
+        "kind": "signals",
+        "channel": "4FX0-2GGS-1RMG-MGCN"
+      },
+      {
+        "code": "WXYZ-2345-6789-ABCD",
+        "kind": "chat",
+        "channel": "6CWD-59JH-JKAX-77T4"
+      }
+    ]
+  },
+  "identityProof": {
+    "trade": {
+      "description": "A trader's proof of possession of its per-trade identity: Ed25519 (libsodium crypto_sign_detached) over UTF-8 \"x2f/trade-identity/v1\\0\" + code + \"\\0\" + role + \"\\0\" + signPublic hex + boxPublic hex, with the code exactly as given. `valid` is identityProofValid's answer (which also requires boxPublic = crypto_sign_ed25519_pk_to_curve25519(signPublic)). The API and the moderation service check it.",
+      "source": [
+        "packages/trade/src/attestation.ts:identityProofBytes",
+        "packages/trade/src/attestation.ts:identityProofValid",
+        "apps/web/src/escrow/runtime.ts (registration: sodium.crypto_sign_detached(identityProofBytes(...)))"
+      ],
+      "vectors": [
+        {
+          "name": "valid-buyer",
+          "description": "The buyer registers its per-trade identity.",
+          "code": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "keys": {
+            "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+            "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+            "proof": "452ddfc95d1e79f0326e1e5b64d159bc4c5a618875500ceef695080335945432746beffbfbc33e2986ab1941db068ba757dcea3d2b4eb430c473dc7ea0982b04"
+          },
+          "valid": true,
+          "messageHex": "7832662f74726164652d6964656e746974792f763100414243442d454647482d4a4b4d4e2d50515253006275796572003739656630306465366263366564646330626165336464343963383434623262396538393961373338663666663332373466623164316235333238623136363530623131373736383937343563316138666463646663393963313461333939613964633531656235306466343166643938366135653232376333323239613537"
+        },
+        {
+          "name": "valid-seller",
+          "description": "The seller registers its per-trade identity.",
+          "code": "ABCD-EFGH-JKMN-PQRS",
+          "role": "seller",
+          "keys": {
+            "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+            "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f",
+            "proof": "dd796ae665cefeab91184aa70cd86b4d26c64d98b52ce309f71e9b002cbadf0d84f7408b93b1656ab968ee9c13132a0cdfb4f556d83d0098fc53d35b50520006"
+          },
+          "valid": true,
+          "messageHex": "7832662f74726164652d6964656e746974792f763100414243442d454647482d4a4b4d4e2d505152530073656c6c6572006333373838323638623066306362626635326531306462383532643234363533346336336264653365353465336664333134663136343062336466613463663638316164666538313636313532323838313933353139346332366434353366323632383764373661333230323130653238323365636436306362396537663766"
+        },
+        {
+          "name": "wrong-role",
+          "description": "The buyer's proof presented for the seller slot.",
+          "code": "ABCD-EFGH-JKMN-PQRS",
+          "role": "seller",
+          "keys": {
+            "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+            "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+            "proof": "452ddfc95d1e79f0326e1e5b64d159bc4c5a618875500ceef695080335945432746beffbfbc33e2986ab1941db068ba757dcea3d2b4eb430c473dc7ea0982b04"
+          },
+          "valid": false,
+          "messageHex": "7832662f74726164652d6964656e746974792f763100414243442d454647482d4a4b4d4e2d505152530073656c6c6572003739656630306465366263366564646330626165336464343963383434623262396538393961373338663666663332373466623164316235333238623136363530623131373736383937343563316138666463646663393963313461333939613964633531656235306466343166643938366135653232376333323239613537"
+        },
+        {
+          "name": "wrong-trade",
+          "description": "A proof made for another trade.",
+          "code": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "keys": {
+            "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+            "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+            "proof": "5b6a153ba9fe0c3660e17886a3edde3a32739a0a2c7b2a080765a2781e69c6c41f62e9205b98b9a57b389173278c3d99c2e993a567240a2593872990012b2e06"
+          },
+          "valid": false,
+          "messageHex": "7832662f74726164652d6964656e746974792f763100414243442d454647482d4a4b4d4e2d50515253006275796572003739656630306465366263366564646330626165336464343963383434623262396538393961373338663666663332373466623164316235333238623136363530623131373736383937343563316138666463646663393963313461333939613964633531656235306466343166643938366135653232376333323239613537"
+        },
+        {
+          "name": "code-not-normalised",
+          "description": "identityProofBytes uses the code VERBATIM (no normalising): a proof over the lower-case spelling does not verify for the canonical code.",
+          "code": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "keys": {
+            "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+            "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+            "proof": "0a06c7b2d9cff7f00306c12761ab0e0e58c3006d5decceb10ef2501648c071437c5a869a8ff4d98ac306f91df8c30490c76051e6c88401574b59f485b8e5b402"
+          },
+          "valid": false,
+          "messageHex": "7832662f74726164652d6964656e746974792f763100414243442d454647482d4a4b4d4e2d50515253006275796572003739656630306465366263366564646330626165336464343963383434623262396538393961373338663666663332373466623164316235333238623136363530623131373736383937343563316138666463646663393963313461333939613964633531656235306466343166643938366135653232376333323239613537"
+        },
+        {
+          "name": "box-key-not-converted",
+          "description": "boxPublic must be the X25519 conversion of signPublic; the seller's box key with the buyer's signing key is refused.",
+          "code": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "keys": {
+            "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+            "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f",
+            "proof": "55c778a2aec3343b5f4c99d179031478d07af34e1d4427c377271849d0b76657aba40e98e76a212fcaabd486d4e00281d33d71dd49cfc6f145b001c911181209"
+          },
+          "valid": false,
+          "messageHex": "7832662f74726164652d6964656e746974792f763100414243442d454647482d4a4b4d4e2d50515253006275796572003739656630306465366263366564646330626165336464343963383434623262396538393961373338663666663332373466623164316235333238623136363538316164666538313636313532323838313933353139346332366434353366323632383764373661333230323130653238323365636436306362396537663766"
+        },
+        {
+          "name": "upper-case-hex",
+          "description": "Keys and proof must be lower-case hex.",
+          "code": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "keys": {
+            "signPublic": "79EF00DE6BC6EDDC0BAE3DD49C844B2B9E899A738F6FF3274FB1D1B5328B1665",
+            "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+            "proof": "452ddfc95d1e79f0326e1e5b64d159bc4c5a618875500ceef695080335945432746beffbfbc33e2986ab1941db068ba757dcea3d2b4eb430c473dc7ea0982b04"
+          },
+          "valid": false,
+          "messageHex": null
+        }
+      ]
+    },
+    "chat": {
+      "description": "The per-chat identity proof: Ed25519 over UTF-8 \"x2f/chat-identity/v1\\0\" + normalised chat code + \"\\0\" + role + \"\\0\" + signPublic hex + boxPublic hex.",
+      "source": [
+        "packages/trade/src/chat.ts:chatIdentityProofBytes",
+        "packages/trade/src/chat.ts:chatIdentityProofValid",
+        "apps/web/src/chat/chatCrypto.ts"
+      ],
+      "vectors": [
+        {
+          "name": "valid-buyer",
+          "description": "The buyer registers its per-chat identity.",
+          "chat": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "keys": {
+            "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+            "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+            "proof": "0205bc3f62a2bd152b0bb3163e5d6b0016e131e674f761c540a785d5dc413faf43bcf0cb5975a804cfdfe5fbacd8fcb37479e281464e4d427e6f5e1e2a615c09"
+          },
+          "valid": true,
+          "messageHex": "7832662f636861742d6964656e746974792f763100414243442d454647482d4a4b4d4e2d50515253006275796572003739656630306465366263366564646330626165336464343963383434623262396538393961373338663666663332373466623164316235333238623136363530623131373736383937343563316138666463646663393963313461333939613964633531656235306466343166643938366135653232376333323239613537"
+        },
+        {
+          "name": "normalised-chat-code",
+          "description": "Unlike the trade proof, the chat proof normalises the code: a proof made over the lower-case spelling verifies.",
+          "chat": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "keys": {
+            "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+            "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+            "proof": "0205bc3f62a2bd152b0bb3163e5d6b0016e131e674f761c540a785d5dc413faf43bcf0cb5975a804cfdfe5fbacd8fcb37479e281464e4d427e6f5e1e2a615c09"
+          },
+          "valid": true,
+          "messageHex": "7832662f636861742d6964656e746974792f763100414243442d454647482d4a4b4d4e2d50515253006275796572003739656630306465366263366564646330626165336464343963383434623262396538393961373338663666663332373466623164316235333238623136363530623131373736383937343563316138666463646663393963313461333939613964633531656235306466343166643938366135653232376333323239613537"
+        },
+        {
+          "name": "trade-proof-is-not-a-chat-proof",
+          "description": "A trade identity proof (domain x2f/trade-identity/v1) never passes as a chat proof (x2f/chat-identity/v1).",
+          "chat": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "keys": {
+            "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+            "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+            "proof": "452ddfc95d1e79f0326e1e5b64d159bc4c5a618875500ceef695080335945432746beffbfbc33e2986ab1941db068ba757dcea3d2b4eb430c473dc7ea0982b04"
+          },
+          "valid": false,
+          "messageHex": "7832662f636861742d6964656e746974792f763100414243442d454647482d4a4b4d4e2d50515253006275796572003739656630306465366263366564646330626165336464343963383434623262396538393961373338663666663332373466623164316235333238623136363530623131373736383937343563316138666463646663393963313461333939613964633531656235306466343166643938366135653232376333323239613537"
+        },
+        {
+          "name": "wrong-role",
+          "description": "The buyer's chat proof presented for the seller slot.",
+          "chat": "ABCD-EFGH-JKMN-PQRS",
+          "role": "seller",
+          "keys": {
+            "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+            "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+            "proof": "0205bc3f62a2bd152b0bb3163e5d6b0016e131e674f761c540a785d5dc413faf43bcf0cb5975a804cfdfe5fbacd8fcb37479e281464e4d427e6f5e1e2a615c09"
+          },
+          "valid": false,
+          "messageHex": "7832662f636861742d6964656e746974792f763100414243442d454647482d4a4b4d4e2d505152530073656c6c6572003739656630306465366263366564646330626165336464343963383434623262396538393961373338663666663332373466623164316235333238623136363530623131373736383937343563316138666463646663393963313461333939613964633531656235306466343166643938366135653232376333323239613537"
+        }
+      ]
+    }
+  },
+  "rulingStatement": {
+    "description": "The moderation service's signed statement of a dispute payout, the only ruling a trader's device co-signs against. Bytes signed: UTF-8 of \"x2f/ruling-statement/v1\\0\" + canonicalJson(statement); Ed25519 (libsodium crypto_sign_detached), signature as 128 lower-case hex. The verifier (in order): exact shape and the signature under the pinned key (bad-signature, also for any malformed input), then the trade after normalising both (wrong-trade), the escrow address exactly (wrong-escrow), round 1 or 2 (wrong-round), the winner when given (not-winner), the exact payout set when given (wrong-payouts). In `want`, payouts[].amountAtomic is a bigint in the app; it is a decimal string here.",
+    "source": [
+      "apps/moderation/src/execute.ts (builds the statement) -> packages/trade/src/rulingStatement.ts:signRulingStatement",
+      "packages/trade/src/rulingStatement.ts:rulingStatementBytes",
+      "apps/web/src/escrow/runtime.ts:loadRuling -> packages/trade/src/rulingStatement.ts:verifyRulingStatement (context runtime.loadRuling)",
+      "apps/web/src/escrow/policy.ts:ruled -> packages/trade/src/rulingStatement.ts:rulingStatementValid (context policy.ruled)"
+    ],
+    "statement": {
+      "v": 1,
+      "trade": "ABCD-EFGH-JKMN-PQRS",
+      "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+      "round": 1,
+      "rulingId": "00000000-0000-4000-8000-000000000001",
+      "outcome": "release-to-buyer",
+      "winner": "buyer",
+      "payouts": [
+        {
+          "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "amountAtomic": "995000000000"
+        },
+        {
+          "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+          "amountAtomic": "5000000000"
+        }
+      ],
+      "issuedAt": "2026-12-01T12:00:00.000Z"
+    },
+    "canonicalJson": "{\"escrowAddress\":\"5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000\",\"issuedAt\":\"2026-12-01T12:00:00.000Z\",\"outcome\":\"release-to-buyer\",\"payouts\":[{\"address\":\"4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000\",\"amountAtomic\":\"995000000000\"},{\"address\":\"4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000\",\"amountAtomic\":\"5000000000\"}],\"round\":1,\"rulingId\":\"00000000-0000-4000-8000-000000000001\",\"trade\":\"ABCD-EFGH-JKMN-PQRS\",\"v\":1,\"winner\":\"buyer\"}",
+    "messageHex": "7832662f72756c696e672d73746174656d656e742f7631007b22657363726f7741646472657373223a223554657374457363726f774d756c7469736967416464726573734f6e6c79466f72566563746f72734e6f74415265616c4d6f6e65726f4164647265737330303030303030303030303030303030303030303030303030303030222c226973737565644174223a22323032362d31322d30315431323a30303a30302e3030305a222c226f7574636f6d65223a2272656c656173652d746f2d6275796572222c227061796f757473223a5b7b2261646472657373223a22345465737442757965725061796f7574416464726573734f6e6c79466f72566563746f72734e6f74415265616c4d6f6e65726f4164647265737330303030303030303030303030303030303030303030303030303030303030222c22616d6f756e7441746f6d6963223a22393935303030303030303030227d2c7b2261646472657373223a22345465737446656557616c6c6574416464726573734f6e6c79466f72566563746f72734e6f74415265616c4d6f6e65726f41646472657373303030303030303030303030303030303030303030303030303030303030303030222c22616d6f756e7441746f6d6963223a2235303030303030303030227d5d2c22726f756e64223a312c2272756c696e674964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031222c227472616465223a22414243442d454647482d4a4b4d4e2d50515253222c2276223a312c2277696e6e6572223a226275796572227d",
+    "signature": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+    "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+    "cases": [
+      {
+        "name": "valid",
+        "description": "A genuine statement, checked as the escrow runtime checks it before it records the ruling (trade + escrow only).",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": true
+        }
+      },
+      {
+        "name": "valid-cosign",
+        "description": "The same statement, checked as cosignPolicy checks it before co-signing: also the winner and the exact payout set (order, addresses, amounts).",
+        "context": "policy.ruled",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ]
+        },
+        "verdict": {
+          "ok": true
+        }
+      },
+      {
+        "name": "valid-unnormalised-trade",
+        "description": "The device may hold the code in another spelling: both sides are normalised before comparing.",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "abcd efgh jkmn pqrs",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": true
+        }
+      },
+      {
+        "name": "valid-round-2",
+        "description": "Round 2 (an appeal that overturned round 1 before its payout ran) is accepted.",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 2,
+          "rulingId": "00000000-0000-4000-8000-000000000002",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "b9c6f1215358900f3da1b90c294db0018bff39c01daa5ab83fccfd8a71c7f026af52c3bc09964d28d2ef31d5fd7292c397c426c2e719b98c0436b37d99426c0d",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": true
+        }
+      },
+      {
+        "name": "valid-seller-wins",
+        "description": "A refund-to-seller ruling, checked by the seller before co-signing.",
+        "context": "policy.ruled",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "refund-to-seller",
+          "winner": "seller",
+          "payouts": [
+            {
+              "address": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000",
+              "amountAtomic": "1005000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "02d50313ec15f85c34b837788fe853d1ede670b6d63fdbe36736512997b4793a33be66714fa5bbdc426b17dc4aec8597cd74d8dc443dd719c048d3b5c1915001",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "winner": "seller",
+          "payouts": [
+            {
+              "address": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000",
+              "amountAtomic": "1005000000000"
+            }
+          ]
+        },
+        "verdict": {
+          "ok": true
+        }
+      },
+      {
+        "name": "message-byte-flipped",
+        "description": "One byte of the signed message changed (byte 341: the first payout amount's last digit 0→1), signature unchanged.",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000001"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "signature-byte-flipped",
+        "description": "The signature's first byte XOR 0x01.",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "d7dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "wrong-pinned-key",
+        "description": "Verified under another Ed25519 key than the one that signed.",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "e69571fdfb9dd2438a94c105d1cc033ed8691ea3b39f77b98a08f7ad63231f6e",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "signed-by-wrong-key",
+        "description": "Signed by a key that is not the pinned moderation key.",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "92608e864694bbe93b33bed7c8378936b4bd3ee48fba94eaec420b232f2f6c07a8b8c8bf9ef9e8bbcf170d8acea5a46991a3d16b203fe0fd0a8f1d84a584e30e",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "no-domain",
+        "description": "A signature over the canonical JSON without the \"x2f/ruling-statement/v1\\0\" domain prefix.",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "623f006d4d4bc66ee20b172b8c9da21da5dda6f137bb4341f95ccd9f3dc9a2121f4a998b24438aa9fdc960d05d566d5efa98743868929e9788c95ed30cc8f601",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "upper-case-signature-hex",
+        "description": "Signature hex must be lower case (the shape check), although the bytes are the genuine signature.",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "D6DFB6C33EBD23980608E9F788A61F1E4B67992478ECAB59D23C116A53EB00772B4693A09DA9E80255C220DD8196ED1DDE98D3517DEF3EEAE06FD53CD6F91B0A",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "extra-key",
+        "description": "Any key outside the exact set is malformed, and every malformed statement is bad-signature.",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "note": "x"
+        },
+        "sig": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "wrong-trade",
+        "description": "A genuine statement for this escrow, but the device is in another trade.",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "WXYZ-2345-6789-ABCD",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-trade"
+        }
+      },
+      {
+        "name": "wrong-escrow",
+        "description": "A genuine statement for this trade, but not this device's escrow address.",
+        "context": "runtime.loadRuling",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestOtherEscrowAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-escrow"
+        }
+      },
+      {
+        "name": "not-winner",
+        "description": "The seller would co-sign for itself, but the statement rules for the buyer.",
+        "context": "policy.ruled",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "winner": "seller",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ]
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "not-winner"
+        }
+      },
+      {
+        "name": "wrong-payouts",
+        "description": "The payout set this device built is not the statement's (one amount differs).",
+        "context": "policy.ruled",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000001"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ]
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-payouts"
+        }
+      },
+      {
+        "name": "payouts-reordered",
+        "description": "The payout set must match in order too.",
+        "context": "policy.ruled",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000001",
+          "outcome": "release-to-buyer",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            },
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            }
+          ],
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "d6dfb6c33ebd23980608e9f788a61f1e4b67992478ecab59d23c116a53eb00772b4693a09da9e80255c220dd8196ed1dde98d3517def3eeae06fd53cd6f91b0a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "winner": "buyer",
+          "payouts": [
+            {
+              "address": "4TestFeeWalletAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000000",
+              "amountAtomic": "5000000000"
+            },
+            {
+              "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+              "amountAtomic": "995000000000"
+            }
+          ]
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-payouts"
+        }
+      }
+    ]
+  },
+  "afterRefundStatement": {
+    "description": "The moderation service's signed after-refund ruling (the escrow is already refunded; the seller pays by hand only on a verified seller-sends-xmr order). Bytes signed: UTF-8 of \"x2f/ruling-statement-after-refund/v1\\0\" + canonicalJson(statement); Ed25519. Verifier order: shape + signature (bad-signature), trade (wrong-trade), amount (wrong-amount; a bigint in the app, a decimal string here), buyer payout address (wrong-address).",
+    "source": [
+      "packages/trade/src/rulingStatement.ts:signAfterRefundStatement",
+      "packages/trade/src/rulingStatement.ts:afterRefundStatementBytes",
+      "apps/web/src/escrow/runtime.ts -> packages/trade/src/rulingStatement.ts:verifyAfterRefundStatement"
+    ],
+    "statement": {
+      "v": 1,
+      "kind": "after-refund",
+      "trade": "ABCD-EFGH-JKMN-PQRS",
+      "round": 1,
+      "rulingId": "00000000-0000-4000-8000-000000000003",
+      "outcome": "seller-sends-xmr",
+      "amountAtomic": "1000000000000",
+      "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+      "issuedAt": "2026-12-01T12:00:00.000Z"
+    },
+    "canonicalJson": "{\"amountAtomic\":\"1000000000000\",\"buyerPayout\":\"4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000\",\"issuedAt\":\"2026-12-01T12:00:00.000Z\",\"kind\":\"after-refund\",\"outcome\":\"seller-sends-xmr\",\"round\":1,\"rulingId\":\"00000000-0000-4000-8000-000000000003\",\"trade\":\"ABCD-EFGH-JKMN-PQRS\",\"v\":1}",
+    "messageHex": "7832662f72756c696e672d73746174656d656e742d61667465722d726566756e642f7631007b22616d6f756e7441746f6d6963223a2231303030303030303030303030222c2262757965725061796f7574223a22345465737442757965725061796f7574416464726573734f6e6c79466f72566563746f72734e6f74415265616c4d6f6e65726f4164647265737330303030303030303030303030303030303030303030303030303030303030222c226973737565644174223a22323032362d31322d30315431323a30303a30302e3030305a222c226b696e64223a2261667465722d726566756e64222c226f7574636f6d65223a2273656c6c65722d73656e64732d786d72222c22726f756e64223a312c2272756c696e674964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303033222c227472616465223a22414243442d454647482d4a4b4d4e2d50515253222c2276223a317d",
+    "signature": "317dd742567c0d43e930767be4e1fbd8f26dc0f69883cebdcf1f6b93dc3ef7cd9d0eb1f4877cdac435e85d2e6ee90c05e39ef93bede0815197323e15583dbf09",
+    "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+    "cases": [
+      {
+        "name": "valid",
+        "description": "A genuine order for the seller to send the XMR back, checked by the seller.",
+        "statement": {
+          "v": 1,
+          "kind": "after-refund",
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000003",
+          "outcome": "seller-sends-xmr",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "317dd742567c0d43e930767be4e1fbd8f26dc0f69883cebdcf1f6b93dc3ef7cd9d0eb1f4877cdac435e85d2e6ee90c05e39ef93bede0815197323e15583dbf09",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": true
+        }
+      },
+      {
+        "name": "message-byte-flipped",
+        "description": "One byte of the signed message changed (byte 66: the amount's last digit), signature unchanged.",
+        "statement": {
+          "v": 1,
+          "kind": "after-refund",
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000003",
+          "outcome": "seller-sends-xmr",
+          "amountAtomic": "1000000000001",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "317dd742567c0d43e930767be4e1fbd8f26dc0f69883cebdcf1f6b93dc3ef7cd9d0eb1f4877cdac435e85d2e6ee90c05e39ef93bede0815197323e15583dbf09",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "wrong-pinned-key",
+        "description": "Verified under another key.",
+        "statement": {
+          "v": 1,
+          "kind": "after-refund",
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000003",
+          "outcome": "seller-sends-xmr",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "317dd742567c0d43e930767be4e1fbd8f26dc0f69883cebdcf1f6b93dc3ef7cd9d0eb1f4877cdac435e85d2e6ee90c05e39ef93bede0815197323e15583dbf09",
+        "modSigningPublic": "e69571fdfb9dd2438a94c105d1cc033ed8691ea3b39f77b98a08f7ad63231f6e",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "ruling-signature-reused",
+        "description": "A ruling statement's signature (domain x2f/ruling-statement/v1) can never pass for an after-refund statement.",
+        "statement": {
+          "v": 1,
+          "kind": "after-refund",
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000003",
+          "outcome": "seller-sends-xmr",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "3a69225591bddbe019acc1c4f80440296b97a5e27e00f1775514f025d6b27bacb60d38b129bf2614f652f5798e5a4aeed6713877f64d7977f655e1c95bd70408",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "wrong-trade",
+        "description": "The device is in another trade.",
+        "statement": {
+          "v": 1,
+          "kind": "after-refund",
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000003",
+          "outcome": "seller-sends-xmr",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "317dd742567c0d43e930767be4e1fbd8f26dc0f69883cebdcf1f6b93dc3ef7cd9d0eb1f4877cdac435e85d2e6ee90c05e39ef93bede0815197323e15583dbf09",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "WXYZ-2345-6789-ABCD",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-trade"
+        }
+      },
+      {
+        "name": "wrong-amount",
+        "description": "Not the amount this device's own record holds.",
+        "statement": {
+          "v": 1,
+          "kind": "after-refund",
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000003",
+          "outcome": "seller-sends-xmr",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "317dd742567c0d43e930767be4e1fbd8f26dc0f69883cebdcf1f6b93dc3ef7cd9d0eb1f4877cdac435e85d2e6ee90c05e39ef93bede0815197323e15583dbf09",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "amountAtomic": "999999999999",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-amount"
+        }
+      },
+      {
+        "name": "wrong-address",
+        "description": "Not the buyer payout from this device's own attested terms.",
+        "statement": {
+          "v": 1,
+          "kind": "after-refund",
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "round": 1,
+          "rulingId": "00000000-0000-4000-8000-000000000003",
+          "outcome": "seller-sends-xmr",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "issuedAt": "2026-12-01T12:00:00.000Z"
+        },
+        "sig": "317dd742567c0d43e930767be4e1fbd8f26dc0f69883cebdcf1f6b93dc3ef7cd9d0eb1f4877cdac435e85d2e6ee90c05e39ef93bede0815197323e15583dbf09",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "amountAtomic": "1000000000000",
+          "buyerPayout": "4TestSomeoneElsesAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-address"
+        }
+      }
+    ]
+  },
+  "settledStatement": {
+    "description": "The moderation service's signed statement of the sweep that settled an escrow (tx hash and secret tx key, so the device can check the tx proof itself). Bytes signed: UTF-8 of \"x2f/settled-statement/v1\\0\" + canonicalJson(statement); Ed25519. Verifier order: shape + signature (bad-signature), trade (wrong-trade), escrow (wrong-escrow), kind in `kinds` when given (wrong-kind).",
+    "source": [
+      "packages/trade/src/settledStatement.ts:signSettledStatement",
+      "packages/trade/src/settledStatement.ts:settledStatementBytes",
+      "apps/web/src/escrow/settled.ts -> packages/trade/src/settledStatement.ts:verifySettledStatement"
+    ],
+    "statement": {
+      "v": 1,
+      "trade": "ABCD-EFGH-JKMN-PQRS",
+      "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+      "kind": "release",
+      "txHash": "6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362",
+      "txKey": "3829ca442547480e0a5332994d80b5d7e62e1610351197f86f0c15240adb35f3"
+    },
+    "canonicalJson": "{\"escrowAddress\":\"5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000\",\"kind\":\"release\",\"trade\":\"ABCD-EFGH-JKMN-PQRS\",\"txHash\":\"6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362\",\"txKey\":\"3829ca442547480e0a5332994d80b5d7e62e1610351197f86f0c15240adb35f3\",\"v\":1}",
+    "messageHex": "7832662f736574746c65642d73746174656d656e742f7631007b22657363726f7741646472657373223a223554657374457363726f774d756c7469736967416464726573734f6e6c79466f72566563746f72734e6f74415265616c4d6f6e65726f4164647265737330303030303030303030303030303030303030303030303030303030222c226b696e64223a2272656c65617365222c227472616465223a22414243442d454647482d4a4b4d4e2d50515253222c22747848617368223a2236343236653466613639366464663261306665663334383036333835373566653432393939323166663461323966303231626531346539313335363765333632222c2274784b6579223a2233383239636134343235343734383065306135333332393934643830623564376536326531363130333531313937663836663063313532343061646233356633222c2276223a317d",
+    "signature": "ba446557d041bb465ea14ca437a865852e0a8a08aa07c416d98a6eab86b198fe9821cfe3926681e075dbb47b03e2df9c968b90adbdaa45d0825f619144e0b50a",
+    "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+    "cases": [
+      {
+        "name": "valid",
+        "description": "A genuine statement of the sweep that settled this trade's escrow.",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kind": "release",
+          "txHash": "6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362",
+          "txKey": "3829ca442547480e0a5332994d80b5d7e62e1610351197f86f0c15240adb35f3"
+        },
+        "sig": "ba446557d041bb465ea14ca437a865852e0a8a08aa07c416d98a6eab86b198fe9821cfe3926681e075dbb47b03e2df9c968b90adbdaa45d0825f619144e0b50a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kinds": [
+            "release",
+            "dispute-buyer"
+          ]
+        },
+        "verdict": {
+          "ok": true
+        }
+      },
+      {
+        "name": "valid-no-kinds",
+        "description": "Without `kinds`, any settle or ruling kind is accepted.",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kind": "release",
+          "txHash": "6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362",
+          "txKey": "3829ca442547480e0a5332994d80b5d7e62e1610351197f86f0c15240adb35f3"
+        },
+        "sig": "ba446557d041bb465ea14ca437a865852e0a8a08aa07c416d98a6eab86b198fe9821cfe3926681e075dbb47b03e2df9c968b90adbdaa45d0825f619144e0b50a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000"
+        },
+        "verdict": {
+          "ok": true
+        }
+      },
+      {
+        "name": "message-changed",
+        "description": "The kind changed (release → dispute-buyer), signature unchanged.",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kind": "dispute-buyer",
+          "txHash": "6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362",
+          "txKey": "3829ca442547480e0a5332994d80b5d7e62e1610351197f86f0c15240adb35f3"
+        },
+        "sig": "ba446557d041bb465ea14ca437a865852e0a8a08aa07c416d98a6eab86b198fe9821cfe3926681e075dbb47b03e2df9c968b90adbdaa45d0825f619144e0b50a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kinds": [
+            "release",
+            "dispute-buyer"
+          ]
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "signature-byte-flipped",
+        "description": "The signature's first byte XOR 0x01.",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kind": "release",
+          "txHash": "6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362",
+          "txKey": "3829ca442547480e0a5332994d80b5d7e62e1610351197f86f0c15240adb35f3"
+        },
+        "sig": "bb446557d041bb465ea14ca437a865852e0a8a08aa07c416d98a6eab86b198fe9821cfe3926681e075dbb47b03e2df9c968b90adbdaa45d0825f619144e0b50a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kinds": [
+            "release",
+            "dispute-buyer"
+          ]
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "wrong-pinned-key",
+        "description": "Verified under another key.",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kind": "release",
+          "txHash": "6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362",
+          "txKey": "3829ca442547480e0a5332994d80b5d7e62e1610351197f86f0c15240adb35f3"
+        },
+        "sig": "ba446557d041bb465ea14ca437a865852e0a8a08aa07c416d98a6eab86b198fe9821cfe3926681e075dbb47b03e2df9c968b90adbdaa45d0825f619144e0b50a",
+        "modSigningPublic": "e69571fdfb9dd2438a94c105d1cc033ed8691ea3b39f77b98a08f7ad63231f6e",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kinds": [
+            "release",
+            "dispute-buyer"
+          ]
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "wrong-trade",
+        "description": "The device is in another trade.",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kind": "release",
+          "txHash": "6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362",
+          "txKey": "3829ca442547480e0a5332994d80b5d7e62e1610351197f86f0c15240adb35f3"
+        },
+        "sig": "ba446557d041bb465ea14ca437a865852e0a8a08aa07c416d98a6eab86b198fe9821cfe3926681e075dbb47b03e2df9c968b90adbdaa45d0825f619144e0b50a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "WXYZ-2345-6789-ABCD",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kinds": [
+            "release",
+            "dispute-buyer"
+          ]
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-trade"
+        }
+      },
+      {
+        "name": "wrong-escrow",
+        "description": "Not this device's escrow address.",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kind": "release",
+          "txHash": "6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362",
+          "txKey": "3829ca442547480e0a5332994d80b5d7e62e1610351197f86f0c15240adb35f3"
+        },
+        "sig": "ba446557d041bb465ea14ca437a865852e0a8a08aa07c416d98a6eab86b198fe9821cfe3926681e075dbb47b03e2df9c968b90adbdaa45d0825f619144e0b50a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestOtherEscrowAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000",
+          "kinds": [
+            "release",
+            "dispute-buyer"
+          ]
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-escrow"
+        }
+      },
+      {
+        "name": "wrong-kind",
+        "description": "A kind this side does not accept here.",
+        "statement": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kind": "release",
+          "txHash": "6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362",
+          "txKey": "3829ca442547480e0a5332994d80b5d7e62e1610351197f86f0c15240adb35f3"
+        },
+        "sig": "ba446557d041bb465ea14ca437a865852e0a8a08aa07c416d98a6eab86b198fe9821cfe3926681e075dbb47b03e2df9c968b90adbdaa45d0825f619144e0b50a",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "want": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "escrowAddress": "5TestEscrowMultisigAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000",
+          "kinds": [
+            "mutual-cancel"
+          ]
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-kind"
+        }
+      }
+    ]
+  },
+  "attestation": {
+    "description": "The moderation service's trade attestation: who the three parties are, the relay channels and the attested terms. Bytes signed: UTF-8 of \"x2f/attestation/v1\\0\" + canonicalJson(attestation); Ed25519. `me` is what the verifying device knows itself (AttestationSelf); in me.deal the amounts are bigints in the app and decimal strings here; `now` and `identityCreatedAt` are ms. Verifier order: shape + signature by a pinned key whose range holds issuedAt (bad-signature), own slot holds both own keys (not-me), trade (wrong-trade), exact channel set (wrong-channel), terms vs the confirmed deal and own address (wrong-terms), issuedAt against now / identityCreatedAt / takenAt with 10 min skew (bad-time). issuedAt must be exactly Date.toISOString() form.",
+    "source": [
+      "apps/moderation/src/attest.ts:signAttestation",
+      "packages/trade/src/attestation.ts:attestationBytes",
+      "apps/web/src/escrow/runtime.ts + apps/web/src/chat/engine.ts -> packages/trade/src/attestation.ts:verifyAttestation (keys: attestationKeys)"
+    ],
+    "instructions": "Pay by SEPA to the test IBAN XX00 TEST 0000 0000 0000 00, reference: the trade code.",
+    "attestation": {
+      "v": 1,
+      "trade": "ABCD-EFGH-JKMN-PQRS",
+      "channels": {
+        "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+        "signals": "XGHB-YNXH-VSS1-JW7Y"
+      },
+      "participants": {
+        "buyer": {
+          "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+          "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+        },
+        "seller": {
+          "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+          "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+        },
+        "mod": {
+          "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+          "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+        }
+      },
+      "issuedAt": "2026-12-01T12:00:00.000Z",
+      "terms": {
+        "deal": {
+          "poster": "seller",
+          "takeAmountAtomic": "1000000000000",
+          "currency": "EUR",
+          "centsPerXmr": "15000",
+          "maxFiatCents": "30000",
+          "methodId": "sepa",
+          "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+        },
+        "payWindowMin": 60,
+        "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+        "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+      }
+    },
+    "canonicalJson": "{\"channels\":{\"escrow\":\"BCG8-ZK4H-FJ3N-JEN7\",\"signals\":\"XGHB-YNXH-VSS1-JW7Y\"},\"issuedAt\":\"2026-12-01T12:00:00.000Z\",\"participants\":{\"buyer\":{\"boxPublic\":\"0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57\",\"signPublic\":\"79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665\"},\"mod\":{\"boxPublic\":\"2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419\",\"signPublic\":\"76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d\"},\"seller\":{\"boxPublic\":\"81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f\",\"signPublic\":\"c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6\"}},\"terms\":{\"buyerPayout\":\"4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000\",\"deal\":{\"centsPerXmr\":\"15000\",\"currency\":\"EUR\",\"instructionsSha256\":\"141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273\",\"maxFiatCents\":\"30000\",\"methodId\":\"sepa\",\"poster\":\"seller\",\"takeAmountAtomic\":\"1000000000000\"},\"payWindowMin\":60,\"sellerRefund\":\"4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000\"},\"trade\":\"ABCD-EFGH-JKMN-PQRS\",\"v\":1}",
+    "messageHex": "7832662f6174746573746174696f6e2f7631007b226368616e6e656c73223a7b22657363726f77223a22424347382d5a4b34482d464a334e2d4a454e37222c227369676e616c73223a22584748422d594e58482d565353312d4a573759227d2c226973737565644174223a22323032362d31322d30315431323a30303a30302e3030305a222c227061727469636970616e7473223a7b226275796572223a7b22626f785075626c6963223a2230623131373736383937343563316138666463646663393963313461333939613964633531656235306466343166643938366135653232376333323239613537222c227369676e5075626c6963223a2237396566303064653662633665646463306261653364643439633834346232623965383939613733386636666633323734666231643162353332386231363635227d2c226d6f64223a7b22626f785075626c6963223a2232663137623331333139376565326238393333333833386363313139373264373431666634323339623361646432346561643766366564333163623166343139222c227369676e5075626c6963223a2237363838353133346239393863636437366237346464386434373162636161353935303630313330613837396565366136353365336662636264636438303664227d2c2273656c6c6572223a7b22626f785075626c6963223a2238316164666538313636313532323838313933353139346332366434353366323632383764373661333230323130653238323365636436306362396537663766222c227369676e5075626c6963223a2263333738383236386230663063626266353265313064623835326432343635333463363362646533653534653366643331346631363430623364666134636636227d7d2c227465726d73223a7b2262757965725061796f7574223a22345465737442757965725061796f7574416464726573734f6e6c79466f72566563746f72734e6f74415265616c4d6f6e65726f4164647265737330303030303030303030303030303030303030303030303030303030303030222c226465616c223a7b2263656e7473506572586d72223a223135303030222c2263757272656e6379223a22455552222c22696e737472756374696f6e73536861323536223a2231343165336363613134386631633932336263653935336236316162373233663636643464653334393437653538363465356163323164346432323730323733222c226d61784669617443656e7473223a223330303030222c226d6574686f644964223a2273657061222c22706f73746572223a2273656c6c6572222c2274616b65416d6f756e7441746f6d6963223a2231303030303030303030303030227d2c2270617957696e646f774d696e223a36302c2273656c6c6572526566756e64223a22345465737453656c6c6572526566756e64416464726573734f6e6c79466f72566563746f72734e6f74415265616c4d6f6e65726f41646472657373303030303030303030303030303030303030303030303030303030303030227d2c227472616465223a22414243442d454647482d4a4b4d4e2d50515253222c2276223a317d",
+    "signature": "e47f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+    "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+    "cases": [
+      {
+        "name": "valid-buyer",
+        "description": "The buyer's device checks the trade attestation (its slot, the trade, the channels, the deal it confirmed, its own payout address, the time).",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 60,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "e47f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "me": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+          "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000000",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796126460000,
+          "identityCreatedAt": 1796122800000
+        },
+        "verdict": {
+          "ok": true
+        }
+      },
+      {
+        "name": "valid-seller",
+        "description": "The seller's device checks the same attestation (its own refund address).",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 60,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "e47f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "me": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "role": "seller",
+          "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+          "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000000",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796126460000,
+          "identityCreatedAt": 1796122800000
+        },
+        "verdict": {
+          "ok": true
+        }
+      },
+      {
+        "name": "message-byte-flipped",
+        "description": "One byte of the signed message changed (byte 1018: payWindowMin 60→61), signature unchanged.",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 61,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "e47f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "me": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+          "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000000",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796126460000,
+          "identityCreatedAt": 1796122800000
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "signature-byte-flipped",
+        "description": "The signature's first byte XOR 0x01.",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 60,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "e57f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "me": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+          "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000000",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796126460000,
+          "identityCreatedAt": 1796122800000
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "wrong-pinned-key",
+        "description": "Verified under another key.",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 60,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "e47f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+        "modSigningPublic": "e69571fdfb9dd2438a94c105d1cc033ed8691ea3b39f77b98a08f7ad63231f6e",
+        "me": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+          "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000000",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796126460000,
+          "identityCreatedAt": 1796122800000
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-signature"
+        }
+      },
+      {
+        "name": "not-me",
+        "description": "The device's own identity is not in its slot (a swapped participant).",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 60,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "e47f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "me": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+          "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000000",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796126460000,
+          "identityCreatedAt": 1796122800000
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "not-me"
+        }
+      },
+      {
+        "name": "wrong-trade",
+        "description": "The device is in another trade.",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 60,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "e47f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "me": {
+          "trade": "WXYZ-2345-6789-ABCD",
+          "role": "buyer",
+          "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+          "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000000",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796126460000,
+          "identityCreatedAt": 1796122800000
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-trade"
+        }
+      },
+      {
+        "name": "wrong-channel",
+        "description": "Genuinely signed, but the escrow channel is not channelFor(trade, \"escrow\").",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "XGHB-YNXH-VSS1-JW7Y",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 60,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "5821ef96cc47d4b6ded71bdcaf4830cbc3274bb8097d49dbd1c191fc0ae0fe871dab06be54125099e061c97df56ad5bdcb1be983f8a10f9b26897620cf2e8703",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "me": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+          "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000000",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796126460000,
+          "identityCreatedAt": 1796122800000
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-channel"
+        }
+      },
+      {
+        "name": "wrong-terms-address",
+        "description": "The attested buyer payout is not this device's own address.",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 60,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "e47f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "me": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+          "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000000",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestSomeoneElsesAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796126460000,
+          "identityCreatedAt": 1796122800000
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-terms"
+        }
+      },
+      {
+        "name": "wrong-terms-deal",
+        "description": "The attested deal is not the one the user confirmed (another amount).",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 60,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "e47f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "me": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+          "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000001",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796126460000,
+          "identityCreatedAt": 1796122800000
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "wrong-terms"
+        }
+      },
+      {
+        "name": "bad-time-future",
+        "description": "Issued more than ATTESTATION_CLOCK_SKEW_MS (10 min) in the device's future.",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 60,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "e47f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "me": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+          "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000000",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796125799999,
+          "identityCreatedAt": 1796122800000
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-time"
+        }
+      },
+      {
+        "name": "bad-time-before-identity",
+        "description": "Issued more than 10 min before this device made the identity it names.",
+        "attestation": {
+          "v": 1,
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "channels": {
+            "escrow": "BCG8-ZK4H-FJ3N-JEN7",
+            "signals": "XGHB-YNXH-VSS1-JW7Y"
+          },
+          "participants": {
+            "buyer": {
+              "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+              "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57"
+            },
+            "seller": {
+              "signPublic": "c3788268b0f0cbbf52e10db852d246534c63bde3e54e3fd314f1640b3dfa4cf6",
+              "boxPublic": "81adfe81661522881935194c26d453f26287d76a320210e2823ecd60cb9e7f7f"
+            },
+            "mod": {
+              "signPublic": "76885134b998ccd76b74dd8d471bcaa595060130a879ee6a653e3fbcbdcd806d",
+              "boxPublic": "2f17b313197ee2b89333838cc11972d741ff4239b3add24ead7f6ed31cb1f419"
+            }
+          },
+          "issuedAt": "2026-12-01T12:00:00.000Z",
+          "terms": {
+            "deal": {
+              "poster": "seller",
+              "takeAmountAtomic": "1000000000000",
+              "currency": "EUR",
+              "centsPerXmr": "15000",
+              "maxFiatCents": "30000",
+              "methodId": "sepa",
+              "instructionsSha256": "141e3cca148f1c923bce953b61ab723f66d4de34947e5864e5ac21d4d2270273"
+            },
+            "payWindowMin": 60,
+            "buyerPayout": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+            "sellerRefund": "4TestSellerRefundAddressOnlyForVectorsNotARealMoneroAddress000000000000000000000000000000"
+          }
+        },
+        "sig": "e47f9b02438ed1b78eced7cf4011862a29c308f555fe0ea3236c77d4c7b05959e92365fd8cb876a5ccda3155c17e39177968bea01d0e4a3c0914ac515c8bae00",
+        "modSigningPublic": "755ae026a531b7a8f62745fd306c0cc4f0505339cc1690578e1e27ca4cf11517",
+        "me": {
+          "trade": "ABCD-EFGH-JKMN-PQRS",
+          "role": "buyer",
+          "signPublic": "79ef00de6bc6eddc0bae3dd49c844b2b9e899a738f6ff3274fb1d1b5328b1665",
+          "boxPublic": "0b1177689745c1a8fdcdfc99c14a399a9dc51eb50df41fd986a5e227c3229a57",
+          "context": "trade",
+          "deal": {
+            "poster": "seller",
+            "takeAmountAtomic": "1000000000000",
+            "currency": "EUR",
+            "centsPerXmr": "15000",
+            "maxFiatCents": "30000"
+          },
+          "ownAddress": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+          "payWindowMin": 60,
+          "methodId": "sepa",
+          "now": 1796126460000,
+          "identityCreatedAt": 1796127000001
+        },
+        "verdict": {
+          "ok": false,
+          "reason": "bad-time"
+        }
+      }
+    ]
+  },
+  "activityLog": {
+    "description": "The activity_log hash chain: hash = SHA-256(prev_hash || UTF-8(id|at|actor_kind|actor_id|actor_role|trade_code|action|detail)), with `at` as ISO-8601 UTC with milliseconds and Z, nulls as empty strings, prev_hash empty for the first entry, and detail the canonical JSON of the detail object. The trade code is stored normalised. Hashes are 32 bytes (hex here). Server-side only (the API appends, the API and moderation verify); a native client never computes it, but it can check an exported chain. `tampers` give verifyChain's result for edited chains (`rows` are the stored rows, `from` an optional checkpoint).",
+    "source": [
+      "apps/api/src/log/append.ts:appendLog",
+      "packages/logchain/src/index.ts:chainHash",
+      "packages/logchain/src/index.ts:verifyChain (apps/api/src/log/verify.ts:verifyLogChain)"
+    ],
+    "chain": [
+      {
+        "note": "The first entry: prev_hash is null (an empty prefix).",
+        "appended": {
+          "at": "2026-12-01T12:00:00.000Z",
+          "actor": {
+            "kind": "trader",
+            "side": "buyer"
+          },
+          "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+          "action": "trade.mark-paid",
+          "detail": {
+            "fiatCents": "15000"
+          }
+        },
+        "row": {
+          "id": "1001",
+          "at": "2026-12-01T12:00:00.000Z",
+          "actorKind": "trader",
+          "actorId": null,
+          "actorRole": "buyer",
+          "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+          "action": "trade.mark-paid",
+          "detail": "{\"fiatCents\":\"15000\"}"
+        },
+        "prevHash": null,
+        "hashedLine": "1001|2026-12-01T12:00:00.000Z|trader||buyer|ABCD-EFGH-JKMN-PQRS|trade.mark-paid|{\"fiatCents\":\"15000\"}",
+        "hashInputHex": "313030317c323032362d31322d30315431323a30303a30302e3030305a7c7472616465727c7c62757965727c414243442d454647482d4a4b4d4e2d505152537c74726164652e6d61726b2d706169647c7b226669617443656e7473223a223135303030227d",
+        "hash": "de09bad0a1c817ddd11d38e2833d773cd1129f94d072ae206aa57b8c4d451200"
+      },
+      {
+        "note": "A staff actor: the id is stored lower-case (given here in upper case) and the role is the staff role.",
+        "appended": {
+          "at": "2026-12-01T12:05:30.250Z",
+          "actor": {
+            "kind": "staff",
+            "id": "0F0E0D0C-0B0A-4908-8706-050403020100",
+            "role": "mod"
+          },
+          "tradeCode": "abcd efgh jkmn pqrs",
+          "action": "dispute.assigned",
+          "detail": {
+            "staffId": "0f0e0d0c-0b0a-4908-8706-050403020100",
+            "tradeOpenedAt": "2026-12-01T11:00:00.000Z",
+            "auto": false
+          }
+        },
+        "row": {
+          "id": "1002",
+          "at": "2026-12-01T12:05:30.250Z",
+          "actorKind": "staff",
+          "actorId": "0f0e0d0c-0b0a-4908-8706-050403020100",
+          "actorRole": "mod",
+          "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+          "action": "dispute.assigned",
+          "detail": "{\"auto\":false,\"staffId\":\"0f0e0d0c-0b0a-4908-8706-050403020100\",\"tradeOpenedAt\":\"2026-12-01T11:00:00.000Z\"}"
+        },
+        "prevHash": "de09bad0a1c817ddd11d38e2833d773cd1129f94d072ae206aa57b8c4d451200",
+        "hashedLine": "1002|2026-12-01T12:05:30.250Z|staff|0f0e0d0c-0b0a-4908-8706-050403020100|mod|ABCD-EFGH-JKMN-PQRS|dispute.assigned|{\"auto\":false,\"staffId\":\"0f0e0d0c-0b0a-4908-8706-050403020100\",\"tradeOpenedAt\":\"2026-12-01T11:00:00.000Z\"}",
+        "hashInputHex": "de09bad0a1c817ddd11d38e2833d773cd1129f94d072ae206aa57b8c4d451200313030327c323032362d31322d30315431323a30353a33302e3235305a7c73746166667c30663065306430632d306230612d343930382d383730362d3035303430333032303130307c6d6f647c414243442d454647482d4a4b4d4e2d505152537c646973707574652e61737369676e65647c7b226175746f223a66616c73652c2273746166664964223a2230663065306430632d306230612d343930382d383730362d303530343033303230313030222c2274726164654f70656e65644174223a22323032362d31322d30315431313a30303a30302e3030305a227d",
+        "hash": "5de37f7dab4bd51e25b11b36eb47d240bfafd44ef3bb63367e42c414778e826d"
+      },
+      {
+        "note": "A system actor: actor id and role are null (empty strings in the hashed line).",
+        "appended": {
+          "at": "2026-12-01T12:10:00.001Z",
+          "actor": {
+            "kind": "system"
+          },
+          "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+          "action": "trade.settled",
+          "detail": {
+            "txHash": "6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362",
+            "kind": "release"
+          }
+        },
+        "row": {
+          "id": "1003",
+          "at": "2026-12-01T12:10:00.001Z",
+          "actorKind": "system",
+          "actorId": null,
+          "actorRole": null,
+          "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+          "action": "trade.settled",
+          "detail": "{\"kind\":\"release\",\"txHash\":\"6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362\"}"
+        },
+        "prevHash": "5de37f7dab4bd51e25b11b36eb47d240bfafd44ef3bb63367e42c414778e826d",
+        "hashedLine": "1003|2026-12-01T12:10:00.001Z|system|||ABCD-EFGH-JKMN-PQRS|trade.settled|{\"kind\":\"release\",\"txHash\":\"6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362\"}",
+        "hashInputHex": "5de37f7dab4bd51e25b11b36eb47d240bfafd44ef3bb63367e42c414778e826d313030337c323032362d31322d30315431323a31303a30302e3030315a7c73797374656d7c7c7c414243442d454647482d4a4b4d4e2d505152537c74726164652e736574746c65647c7b226b696e64223a2272656c65617365222c22747848617368223a2236343236653466613639366464663261306665663334383036333835373566653432393939323166663461323966303231626531346539313335363765333632227d",
+        "hash": "71c07cf103e273346387a3d21c6dabe25798366a9f62ec49f25f31dd4e2f355c"
+      },
+      {
+        "note": "No trade: trade_code is null (an empty string in the hashed line).",
+        "appended": {
+          "at": "2026-12-01T13:00:00.000Z",
+          "actor": {
+            "kind": "staff",
+            "id": "0f0e0d0c-0b0a-4908-8706-050403020100",
+            "role": "mod"
+          },
+          "tradeCode": null,
+          "action": "shift.clocked-in",
+          "detail": {
+            "shiftId": "shift-0001"
+          }
+        },
+        "row": {
+          "id": "1004",
+          "at": "2026-12-01T13:00:00.000Z",
+          "actorKind": "staff",
+          "actorId": "0f0e0d0c-0b0a-4908-8706-050403020100",
+          "actorRole": "mod",
+          "tradeCode": null,
+          "action": "shift.clocked-in",
+          "detail": "{\"shiftId\":\"shift-0001\"}"
+        },
+        "prevHash": "71c07cf103e273346387a3d21c6dabe25798366a9f62ec49f25f31dd4e2f355c",
+        "hashedLine": "1004|2026-12-01T13:00:00.000Z|staff|0f0e0d0c-0b0a-4908-8706-050403020100|mod||shift.clocked-in|{\"shiftId\":\"shift-0001\"}",
+        "hashInputHex": "71c07cf103e273346387a3d21c6dabe25798366a9f62ec49f25f31dd4e2f355c313030347c323032362d31322d30315431333a30303a30302e3030305a7c73746166667c30663065306430632d306230612d343930382d383730362d3035303430333032303130307c6d6f647c7c73686966742e636c6f636b65642d696e7c7b2273686966744964223a2273686966742d30303031227d",
+        "hash": "96bbdae0ac5a47ac79ba3c8725a13ea7c304c259fb3184eb3045443bc1985860"
+      }
+    ],
+    "tampers": [
+      {
+        "name": "intact",
+        "description": "The whole chain verifies; the head is the last entry.",
+        "rows": "chain",
+        "result": {
+          "ok": true,
+          "head": {
+            "id": "1004",
+            "hash": "96bbdae0ac5a47ac79ba3c8725a13ea7c304c259fb3184eb3045443bc1985860"
+          }
+        }
+      },
+      {
+        "name": "from-checkpoint",
+        "description": "Verifying from a checkpoint (entry 1002 and its hash) covers only later entries.",
+        "rows": "chain",
+        "from": {
+          "id": "1002",
+          "hash": "5de37f7dab4bd51e25b11b36eb47d240bfafd44ef3bb63367e42c414778e826d"
+        },
+        "result": {
+          "ok": true,
+          "head": {
+            "id": "1004",
+            "hash": "96bbdae0ac5a47ac79ba3c8725a13ea7c304c259fb3184eb3045443bc1985860"
+          }
+        }
+      },
+      {
+        "name": "detail-edited",
+        "description": "Entry 1002's detail edited in place (hash and links kept): it no longer hashes to its stored hash.",
+        "rows": [
+          {
+            "row": {
+              "id": "1001",
+              "at": "2026-12-01T12:00:00.000Z",
+              "actorKind": "trader",
+              "actorId": null,
+              "actorRole": "buyer",
+              "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+              "action": "trade.mark-paid",
+              "detail": "{\"fiatCents\":\"15000\"}"
+            },
+            "prevHash": null,
+            "hash": "de09bad0a1c817ddd11d38e2833d773cd1129f94d072ae206aa57b8c4d451200"
+          },
+          {
+            "row": {
+              "id": "1002",
+              "at": "2026-12-01T12:05:30.250Z",
+              "actorKind": "staff",
+              "actorId": "0f0e0d0c-0b0a-4908-8706-050403020100",
+              "actorRole": "mod",
+              "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+              "action": "dispute.assigned",
+              "detail": "{\"auto\":true,\"staffId\":\"0f0e0d0c-0b0a-4908-8706-050403020100\",\"tradeOpenedAt\":\"2026-12-01T11:00:00.000Z\"}"
+            },
+            "prevHash": "de09bad0a1c817ddd11d38e2833d773cd1129f94d072ae206aa57b8c4d451200",
+            "hash": "5de37f7dab4bd51e25b11b36eb47d240bfafd44ef3bb63367e42c414778e826d"
+          },
+          {
+            "row": {
+              "id": "1003",
+              "at": "2026-12-01T12:10:00.001Z",
+              "actorKind": "system",
+              "actorId": null,
+              "actorRole": null,
+              "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+              "action": "trade.settled",
+              "detail": "{\"kind\":\"release\",\"txHash\":\"6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362\"}"
+            },
+            "prevHash": "5de37f7dab4bd51e25b11b36eb47d240bfafd44ef3bb63367e42c414778e826d",
+            "hash": "71c07cf103e273346387a3d21c6dabe25798366a9f62ec49f25f31dd4e2f355c"
+          },
+          {
+            "row": {
+              "id": "1004",
+              "at": "2026-12-01T13:00:00.000Z",
+              "actorKind": "staff",
+              "actorId": "0f0e0d0c-0b0a-4908-8706-050403020100",
+              "actorRole": "mod",
+              "tradeCode": null,
+              "action": "shift.clocked-in",
+              "detail": "{\"shiftId\":\"shift-0001\"}"
+            },
+            "prevHash": "71c07cf103e273346387a3d21c6dabe25798366a9f62ec49f25f31dd4e2f355c",
+            "hash": "96bbdae0ac5a47ac79ba3c8725a13ea7c304c259fb3184eb3045443bc1985860"
+          }
+        ],
+        "result": {
+          "ok": false,
+          "brokenAt": "1002"
+        }
+      },
+      {
+        "name": "entry-removed",
+        "description": "Entry 1002 deleted: entry 1003 links to a hash that is no longer before it.",
+        "rows": [
+          {
+            "row": {
+              "id": "1001",
+              "at": "2026-12-01T12:00:00.000Z",
+              "actorKind": "trader",
+              "actorId": null,
+              "actorRole": "buyer",
+              "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+              "action": "trade.mark-paid",
+              "detail": "{\"fiatCents\":\"15000\"}"
+            },
+            "prevHash": null,
+            "hash": "de09bad0a1c817ddd11d38e2833d773cd1129f94d072ae206aa57b8c4d451200"
+          },
+          {
+            "row": {
+              "id": "1003",
+              "at": "2026-12-01T12:10:00.001Z",
+              "actorKind": "system",
+              "actorId": null,
+              "actorRole": null,
+              "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+              "action": "trade.settled",
+              "detail": "{\"kind\":\"release\",\"txHash\":\"6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362\"}"
+            },
+            "prevHash": "5de37f7dab4bd51e25b11b36eb47d240bfafd44ef3bb63367e42c414778e826d",
+            "hash": "71c07cf103e273346387a3d21c6dabe25798366a9f62ec49f25f31dd4e2f355c"
+          },
+          {
+            "row": {
+              "id": "1004",
+              "at": "2026-12-01T13:00:00.000Z",
+              "actorKind": "staff",
+              "actorId": "0f0e0d0c-0b0a-4908-8706-050403020100",
+              "actorRole": "mod",
+              "tradeCode": null,
+              "action": "shift.clocked-in",
+              "detail": "{\"shiftId\":\"shift-0001\"}"
+            },
+            "prevHash": "71c07cf103e273346387a3d21c6dabe25798366a9f62ec49f25f31dd4e2f355c",
+            "hash": "96bbdae0ac5a47ac79ba3c8725a13ea7c304c259fb3184eb3045443bc1985860"
+          }
+        ],
+        "result": {
+          "ok": false,
+          "brokenAt": "1003"
+        }
+      },
+      {
+        "name": "first-prev-not-null",
+        "description": "The first entry must have a null prev_hash.",
+        "rows": [
+          {
+            "row": {
+              "id": "1001",
+              "at": "2026-12-01T12:00:00.000Z",
+              "actorKind": "trader",
+              "actorId": null,
+              "actorRole": "buyer",
+              "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+              "action": "trade.mark-paid",
+              "detail": "{\"fiatCents\":\"15000\"}"
+            },
+            "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "hash": "de09bad0a1c817ddd11d38e2833d773cd1129f94d072ae206aa57b8c4d451200"
+          },
+          {
+            "row": {
+              "id": "1002",
+              "at": "2026-12-01T12:05:30.250Z",
+              "actorKind": "staff",
+              "actorId": "0f0e0d0c-0b0a-4908-8706-050403020100",
+              "actorRole": "mod",
+              "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+              "action": "dispute.assigned",
+              "detail": "{\"auto\":false,\"staffId\":\"0f0e0d0c-0b0a-4908-8706-050403020100\",\"tradeOpenedAt\":\"2026-12-01T11:00:00.000Z\"}"
+            },
+            "prevHash": "de09bad0a1c817ddd11d38e2833d773cd1129f94d072ae206aa57b8c4d451200",
+            "hash": "5de37f7dab4bd51e25b11b36eb47d240bfafd44ef3bb63367e42c414778e826d"
+          },
+          {
+            "row": {
+              "id": "1003",
+              "at": "2026-12-01T12:10:00.001Z",
+              "actorKind": "system",
+              "actorId": null,
+              "actorRole": null,
+              "tradeCode": "ABCD-EFGH-JKMN-PQRS",
+              "action": "trade.settled",
+              "detail": "{\"kind\":\"release\",\"txHash\":\"6426e4fa696ddf2a0fef3480638575fe4299921ff4a29f021be14e913567e362\"}"
+            },
+            "prevHash": "5de37f7dab4bd51e25b11b36eb47d240bfafd44ef3bb63367e42c414778e826d",
+            "hash": "71c07cf103e273346387a3d21c6dabe25798366a9f62ec49f25f31dd4e2f355c"
+          },
+          {
+            "row": {
+              "id": "1004",
+              "at": "2026-12-01T13:00:00.000Z",
+              "actorKind": "staff",
+              "actorId": "0f0e0d0c-0b0a-4908-8706-050403020100",
+              "actorRole": "mod",
+              "tradeCode": null,
+              "action": "shift.clocked-in",
+              "detail": "{\"shiftId\":\"shift-0001\"}"
+            },
+            "prevHash": "71c07cf103e273346387a3d21c6dabe25798366a9f62ec49f25f31dd4e2f355c",
+            "hash": "96bbdae0ac5a47ac79ba3c8725a13ea7c304c259fb3184eb3045443bc1985860"
+          }
+        ],
+        "result": {
+          "ok": false,
+          "brokenAt": "1001"
+        }
+      },
+      {
+        "name": "checkpoint-mismatch",
+        "description": "A checkpoint whose hash is not the stored entry's.",
+        "rows": "chain",
+        "from": {
+          "id": "1002",
+          "hash": "5ce37f7dab4bd51e25b11b36eb47d240bfafd44ef3bb63367e42c414778e826d"
+        },
+        "result": {
+          "ok": false,
+          "brokenAt": "1002"
+        }
+      }
+    ]
+  },
+  "sessionProof": {
+    "description": "Device-bound session proof (S-085): the browser's non-extractable ECDSA P-256 key signs UTF-8 of \"x2f-session-proof-v2\\n\" + origin + \"\\n\" + session id + \"\\n\" + challenge with SHA-256; the signature travels as base64url (no padding) of IEEE-P1363 r || s (64 bytes, 86 characters). The public key is sent once, at login, as base64url SPKI DER in the X2F-Session-Key header. The challenge is opaque to the client (the server's HMAC; 56 bytes, 75 base64url characters). ECDSA is randomised, so a native signer will never reproduce these signature bytes: verify them, and check P1363<->DER conversion with them. `cases` give the API's verdict (proofSignatureValid) for a bound key, a message and a signature.",
+    "source": [
+      "apps/web/src/session/deviceKey.ts:proofMessage",
+      "apps/web/src/session/deviceKey.ts:renewOnce (crypto.subtle.sign ECDSA SHA-256)",
+      "apps/web/src/session/deviceKey.ts:sessionKeyHeader",
+      "apps/api/src/auth/deviceBound.ts:proofMessage",
+      "apps/api/src/auth/deviceBound.ts:proofSignatureValid"
+    ],
+    "key": {
+      "privateScalarHex": "10338e9c75acf501fed9c118b2242fd4ceadec8952ea701603c3615a05fed598",
+      "jwkPrivate": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "s3rUnyE__HDvC3rEbPypraqalB53VBgB0QDnRYIfrYM",
+        "y": "odaVuEF4GMrBXNkSLYscUvFjUE06JXRmm581ThPBKyU",
+        "d": "EDOOnHWs9QH-2cEYsiQv1M6t7IlS6nAWA8NhWgX-1Zg"
+      },
+      "uncompressedPublicHex": "04b37ad49f213ffc70ef0b7ac46cfca9adaa9a941e77541801d100e745821fad83a1d695b8417818cac15cd9122d8b1c52f163504d3a2574669b9f354e13c12b25",
+      "spkiDerHex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004b37ad49f213ffc70ef0b7ac46cfca9adaa9a941e77541801d100e745821fad83a1d695b8417818cac15cd9122d8b1c52f163504d3a2574669b9f354e13c12b25",
+      "sessionKeyHeader": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEs3rUnyE__HDvC3rEbPypraqalB53VBgB0QDnRYIfrYOh1pW4QXgYysFc2RItixxS8WNQTToldGabnzVOE8ErJQ"
+    },
+    "origin": "https://x2f.example",
+    "session": "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+    "challenge": "x-qAOdZvij0JmIy9jJcZrvt3N58rwCKvoxSlBvdhVoRmuuaIXyBK256RmjJSukxeYdPLImjFQxw",
+    "message": "x2f-session-proof-v2\nhttps://x2f.example\n6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\nx-qAOdZvij0JmIy9jJcZrvt3N58rwCKvoxSlBvdhVoRmuuaIXyBK256RmjJSukxeYdPLImjFQxw",
+    "messageHex": "7832662d73657373696f6e2d70726f6f662d76320a68747470733a2f2f7832662e6578616d706c650a36663163326233612d346435652d346636302d386137622d3963306431653266336134620a782d71414f645a76696a304a6d4979396a4a635a727674334e35387277434b766f78536c42766468566f526d757561495879424b323536526d6a4a53756b78655964504c496d6a46517877",
+    "signatures": [
+      {
+        "name": "plain",
+        "description": "r and s both 32 bytes with the high bit clear: DER integers of 32 bytes each, no padding.",
+        "p1363Hex": "1b4ae1c370284d7e9f1d3f89c13b8e440a41ea848e06dfb4fc0d4ee8621845155ba74b5af1f57feb6cd26d3440160691b4a09c5e8e4c0f4a0c99b806d18a8606",
+        "p1363Base64url": "G0rhw3AoTX6fHT-JwTuORApB6oSOBt-0_A1O6GIYRRVbp0ta8fV_62zSbTRAFgaRtKCcXo5MD0oMmbgG0YqGBg",
+        "rHex": "1b4ae1c370284d7e9f1d3f89c13b8e440a41ea848e06dfb4fc0d4ee862184515",
+        "sHex": "5ba74b5af1f57feb6cd26d3440160691b4a09c5e8e4c0f4a0c99b806d18a8606",
+        "derHex": "304402201b4ae1c370284d7e9f1d3f89c13b8e440a41ea848e06dfb4fc0d4ee86218451502205ba74b5af1f57feb6cd26d3440160691b4a09c5e8e4c0f4a0c99b806d18a8606",
+        "derBase64url": "MEQCIBtK4cNwKE1-nx0_icE7jkQKQeqEjgbftPwNTuhiGEUVAiBbp0ta8fV_62zSbTRAFgaRtKCcXo5MD0oMmbgG0YqGBg"
+      },
+      {
+        "name": "r-high-bit",
+        "description": "r's first byte has the high bit set: DER needs a 0x00 before r (33-byte INTEGER).",
+        "p1363Hex": "bccaf8bb5257e65be97c0b35a1ed584a510795622b5dd023eae1d6e5d6a8d97d2d404a9347bf034d9aeb3769cb3cd0f6b15f1dfe5c8349abea6603e8810c60a1",
+        "p1363Base64url": "vMr4u1JX5lvpfAs1oe1YSlEHlWIrXdAj6uHW5dao2X0tQEqTR78DTZrrN2nLPND2sV8d_lyDSavqZgPogQxgoQ",
+        "rHex": "bccaf8bb5257e65be97c0b35a1ed584a510795622b5dd023eae1d6e5d6a8d97d",
+        "sHex": "2d404a9347bf034d9aeb3769cb3cd0f6b15f1dfe5c8349abea6603e8810c60a1",
+        "derHex": "3045022100bccaf8bb5257e65be97c0b35a1ed584a510795622b5dd023eae1d6e5d6a8d97d02202d404a9347bf034d9aeb3769cb3cd0f6b15f1dfe5c8349abea6603e8810c60a1",
+        "derBase64url": "MEUCIQC8yvi7UlfmW-l8CzWh7VhKUQeVYitd0CPq4dbl1qjZfQIgLUBKk0e_A02a6zdpyzzQ9rFfHf5cg0mr6mYD6IEMYKE"
+      },
+      {
+        "name": "r-leading-zero",
+        "description": "r's first byte is 0x00 and its second byte has the high bit clear: DER drops the zero (31-byte INTEGER), and DER→P1363 must left-pad it back to 32.",
+        "p1363Hex": "004060fc4c3a7ed989df5555a0d42f61d198ad9dc832e66c0e49d0109c42b0cc369677df26fd428d92a9e2c206f15d0c1d865b4d6ad0116a6bf8afbe493c4479",
+        "p1363Base64url": "AEBg_Ew6ftmJ31VVoNQvYdGYrZ3IMuZsDknQEJxCsMw2lnffJv1CjZKp4sIG8V0MHYZbTWrQEWpr-K--STxEeQ",
+        "rHex": "004060fc4c3a7ed989df5555a0d42f61d198ad9dc832e66c0e49d0109c42b0cc",
+        "sHex": "369677df26fd428d92a9e2c206f15d0c1d865b4d6ad0116a6bf8afbe493c4479",
+        "derHex": "3043021f4060fc4c3a7ed989df5555a0d42f61d198ad9dc832e66c0e49d0109c42b0cc0220369677df26fd428d92a9e2c206f15d0c1d865b4d6ad0116a6bf8afbe493c4479",
+        "derBase64url": "MEMCH0Bg_Ew6ftmJ31VVoNQvYdGYrZ3IMuZsDknQEJxCsMwCIDaWd98m_UKNkqniwgbxXQwdhltNatARamv4r75JPER5"
+      }
+    ],
+    "cases": [
+      {
+        "name": "valid",
+        "description": "The proof the API accepts.",
+        "boundKeySpkiHex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004b37ad49f213ffc70ef0b7ac46cfca9adaa9a941e77541801d100e745821fad83a1d695b8417818cac15cd9122d8b1c52f163504d3a2574669b9f354e13c12b25",
+        "message": "x2f-session-proof-v2\nhttps://x2f.example\n6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\nx-qAOdZvij0JmIy9jJcZrvt3N58rwCKvoxSlBvdhVoRmuuaIXyBK256RmjJSukxeYdPLImjFQxw",
+        "signature": "G0rhw3AoTX6fHT-JwTuORApB6oSOBt-0_A1O6GIYRRVbp0ta8fV_62zSbTRAFgaRtKCcXo5MD0oMmbgG0YqGBg",
+        "valid": true
+      },
+      {
+        "name": "wrong-origin",
+        "description": "Signed for this session and challenge, but the API sees another origin.",
+        "boundKeySpkiHex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004b37ad49f213ffc70ef0b7ac46cfca9adaa9a941e77541801d100e745821fad83a1d695b8417818cac15cd9122d8b1c52f163504d3a2574669b9f354e13c12b25",
+        "message": "x2f-session-proof-v2\nhttps://evil.example\n6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\nx-qAOdZvij0JmIy9jJcZrvt3N58rwCKvoxSlBvdhVoRmuuaIXyBK256RmjJSukxeYdPLImjFQxw",
+        "signature": "G0rhw3AoTX6fHT-JwTuORApB6oSOBt-0_A1O6GIYRRVbp0ta8fV_62zSbTRAFgaRtKCcXo5MD0oMmbgG0YqGBg",
+        "valid": false
+      },
+      {
+        "name": "wrong-session",
+        "description": "Another session id in the message.",
+        "boundKeySpkiHex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004b37ad49f213ffc70ef0b7ac46cfca9adaa9a941e77541801d100e745821fad83a1d695b8417818cac15cd9122d8b1c52f163504d3a2574669b9f354e13c12b25",
+        "message": "x2f-session-proof-v2\nhttps://x2f.example\n00000000-0000-4000-8000-000000000000\nx-qAOdZvij0JmIy9jJcZrvt3N58rwCKvoxSlBvdhVoRmuuaIXyBK256RmjJSukxeYdPLImjFQxw",
+        "signature": "G0rhw3AoTX6fHT-JwTuORApB6oSOBt-0_A1O6GIYRRVbp0ta8fV_62zSbTRAFgaRtKCcXo5MD0oMmbgG0YqGBg",
+        "valid": false
+      },
+      {
+        "name": "no-context-line",
+        "description": "v1 shape (no \"x2f-session-proof-v2\" first line): a signature over origin\\nsession\\nchallenge does not verify against the v2 message.",
+        "boundKeySpkiHex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004b37ad49f213ffc70ef0b7ac46cfca9adaa9a941e77541801d100e745821fad83a1d695b8417818cac15cd9122d8b1c52f163504d3a2574669b9f354e13c12b25",
+        "message": "x2f-session-proof-v2\nhttps://x2f.example\n6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\nx-qAOdZvij0JmIy9jJcZrvt3N58rwCKvoxSlBvdhVoRmuuaIXyBK256RmjJSukxeYdPLImjFQxw",
+        "signature": "DKMvmugi7MalNWk4bt0i8hsfupQnTSSJRbBdw8c4E5yPNwuuJAE7e5ByRLiJTOtpJ_WlIkZX7GnJ5qzoahCEKg",
+        "valid": false
+      },
+      {
+        "name": "signature-byte-flipped",
+        "description": "The P1363 signature's last byte XOR 0x01.",
+        "boundKeySpkiHex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004b37ad49f213ffc70ef0b7ac46cfca9adaa9a941e77541801d100e745821fad83a1d695b8417818cac15cd9122d8b1c52f163504d3a2574669b9f354e13c12b25",
+        "message": "x2f-session-proof-v2\nhttps://x2f.example\n6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\nx-qAOdZvij0JmIy9jJcZrvt3N58rwCKvoxSlBvdhVoRmuuaIXyBK256RmjJSukxeYdPLImjFQxw",
+        "signature": "G0rhw3AoTX6fHT-JwTuORApB6oSOBt-0_A1O6GIYRRVbp0ta8fV_62zSbTRAFgaRtKCcXo5MD0oMmbgG0YqGBw",
+        "valid": false
+      },
+      {
+        "name": "other-device-key",
+        "description": "Verified under another device's key (the session is bound to the first).",
+        "boundKeySpkiHex": "3059301306072a8648ce3d020106082a8648ce3d030107034200044b571e0f1cb274afe1ea0930c17f7b859320cd9763dead1d50d0896773201640274d5d604742df93038aca0cfaa89b71a832d030577a59897bf827588625ab96",
+        "message": "x2f-session-proof-v2\nhttps://x2f.example\n6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\nx-qAOdZvij0JmIy9jJcZrvt3N58rwCKvoxSlBvdhVoRmuuaIXyBK256RmjJSukxeYdPLImjFQxw",
+        "signature": "G0rhw3AoTX6fHT-JwTuORApB6oSOBt-0_A1O6GIYRRVbp0ta8fV_62zSbTRAFgaRtKCcXo5MD0oMmbgG0YqGBg",
+        "valid": false
+      },
+      {
+        "name": "der-sent",
+        "description": "The DER form sent instead of IEEE-P1363: refused by shape (the API takes exactly 86 base64url characters). Android Keystore signs DER: convert before sending.",
+        "boundKeySpkiHex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004b37ad49f213ffc70ef0b7ac46cfca9adaa9a941e77541801d100e745821fad83a1d695b8417818cac15cd9122d8b1c52f163504d3a2574669b9f354e13c12b25",
+        "message": "x2f-session-proof-v2\nhttps://x2f.example\n6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\nx-qAOdZvij0JmIy9jJcZrvt3N58rwCKvoxSlBvdhVoRmuuaIXyBK256RmjJSukxeYdPLImjFQxw",
+        "signature": "MEQCIBtK4cNwKE1-nx0_icE7jkQKQeqEjgbftPwNTuhiGEUVAiBbp0ta8fV_62zSbTRAFgaRtKCcXo5MD0oMmbgG0YqGBg",
+        "valid": false
+      },
+      {
+        "name": "high-s-accepted",
+        "description": "The same signature with s replaced by n - s: still a valid ECDSA signature, and the API has no low-S rule, so it is accepted. A native signer need not normalise s.",
+        "boundKeySpkiHex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004b37ad49f213ffc70ef0b7ac46cfca9adaa9a941e77541801d100e745821fad83a1d695b8417818cac15cd9122d8b1c52f163504d3a2574669b9f354e13c12b25",
+        "message": "x2f-session-proof-v2\nhttps://x2f.example\n6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\nx-qAOdZvij0JmIy9jJcZrvt3N58rwCKvoxSlBvdhVoRmuuaIXyBK256RmjJSukxeYdPLImjFQxw",
+        "signature": "G0rhw3AoTX6fHT-JwTuORApB6oSOBt-0_A1O6GIYRRWkWLSkDgqAFZMtksu_6fluCEZeTxjLjzrnIBK8KtifSw",
+        "valid": true
+      }
+    ]
+  },
+  "payoutPins": {
+    "description": "Payout pins are LOCAL to the device and carry no cross-platform bytes: there is no pin hash. A buyer's payout address is 'pinned' when this device stored it (a wallet added here, or the user confirmed it once); cosignPolicy then treats the payout as pinned only when the attested buyer payout equals the device's own pinned address EXACTLY (policy.ts: `payoutPinned = c.own.payout === c.signedTerms.payout`, plain string equality, no case or whitespace folding). On the web each pin is a JSON record {address,label,pinnedAt} sealed with AES-256-GCM under a non-extractable key kept in IndexedDB, with additional data UTF-8 \"x2f-payout-pins/v1\\0pins\\0\" + address, so a record copied under another address does not open. A native client may store pins its own way (Android Keystore); `record` shows the web's exact layout with a FIXED test key and IV for reference, and `pinnable` the address rule (non-empty, at most 256 UTF-16 units, no leading/trailing whitespace).",
+    "source": [
+      "apps/web/src/escrow/payoutPins.ts:openPayoutPins (pin, isPinned)",
+      "apps/web/src/escrow/policy.ts:check (payoutPinned)",
+      "apps/web/src/escrow/runtime.ts (own.payout only from a pinned address)"
+    ],
+    "record": {
+      "address": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+      "label": "Cake",
+      "pinnedAt": 1796126400000,
+      "plaintext": "{\"address\":\"4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000\",\"label\":\"Cake\",\"pinnedAt\":1796126400000}",
+      "aesKeyHex": "1b9ac836ec2c8f8bd515c4cb9785b10ce8ec1d3065ad751a3bd87f4a9d3d6ff2",
+      "ivHex": "f1045cb425def4d72ce0596d",
+      "aadText": "x2f-payout-pins/v1\u0000pins\u00004TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+      "aadHex": "7832662d7061796f75742d70696e732f76310070696e7300345465737442757965725061796f7574416464726573734f6e6c79466f72566563746f72734e6f74415265616c4d6f6e65726f4164647265737330303030303030303030303030303030303030303030303030303030303030",
+      "ciphertextWithTagHex": "df367b254f4d9b642af6b9ec9a1e1f313111ecb097902c3747e751680d03364a13a36d1ff8f3915372cd1ffb7807ac3529ea4401b25053431af2d2f15b2ec71354f6e4b3a8b4dfc448e7c58ab7e01b344d41db02d04390a0d09d57a349b629da206ca2bf5b49ba3a77a06f905b92697bdd70673c2743499de0311824c760a195d140c47745f520a9bfd79bcf77cda6af764affa63dbd3a2932689a4a9a0a25",
+      "copiedUnderAnotherAddressIsPinned": false
+    },
+    "pinnable": [
+      {
+        "input": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+        "description": "An address as typed.",
+        "accepted": true
+      },
+      {
+        "input": "",
+        "description": "Empty.",
+        "accepted": false
+      },
+      {
+        "input": " 4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000",
+        "description": "Leading space (the app pins only trimmed text; pinTypedPayout trims first).",
+        "accepted": false
+      },
+      {
+        "input": "4TestBuyerPayoutAddressOnlyForVectorsNotARealMoneroAddress0000000000000000000000000000000\n",
+        "description": "Trailing newline.",
+        "accepted": false
+      },
+      {
+        "input": "4444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444",
+        "description": "256 characters: the longest pinned.",
+        "accepted": true
+      },
+      {
+        "input": "44444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444",
+        "description": "257 characters: too long.",
+        "accepted": false
+      }
+    ]
+  },
+  "notVectorised": [
+    {
+      "what": "Chat protocol (envelopes v1/v2/v3, chat key records, private-lane records, grants, accepted grants, dispute notices, moderator countersigns)",
+      "source": "packages/protocol/src/chatV2.ts and siblings; apps/web/src/chat/engine.ts, chatCrypto.ts",
+      "why": "Sealing draws its nonces and sealed-box ephemeral keys from libsodium randombytes inside the functions, so the real code path cannot be made deterministic without an injectable RNG. The Ed25519 statements inside (domain + canonical JSON, as here) can be vectorised in a follow-up once the randomness is injectable."
+    },
+    {
+      "what": "OMEMO / Jabber alerts",
+      "source": "packages/omemo",
+      "why": "A separate XMPP stack (libsignal sessions); stateful and randomised, out of scope for byte vectors."
+    },
+    {
+      "what": "Portable reputation record and PGP login challenge",
+      "source": "apps/web/src/screens/profile/verifyRecord.ts, packages/auth-client",
+      "why": "OpenPGP cleartext signatures (signature creation time, salted v6 signatures) by the server's PGP key; a native client should use an OpenPGP library and its own test key, not byte vectors from here. The checks the web adds are text rules: the pinned primary fingerprint, the purpose@x2f=reputation-record-v1 notation on every signature, and the first line \"X2F portable reputation record v1\"."
+    },
+    {
+      "what": "Escrow key backup",
+      "source": "apps/web/src/escrow/backup.ts",
+      "why": "OpenPGP encryption to the user's own key (randomised session keys); the ledger digest is SHA-256 over the app's own record encoding, which is device-local."
+    },
+    {
+      "what": "Monero multisig, tx proofs and wallet addresses",
+      "source": "packages/escrow (monero-ts)",
+      "why": "Done by monero-ts/wallet2 itself; a native client must use the same Monero library, not reimplement it. The addresses in these vectors are placeholders, not Monero addresses."
+    },
+    {
+      "what": "Session proof signature bytes",
+      "source": "apps/web/src/session/deviceKey.ts",
+      "why": "ECDSA P-256 is randomised (WebCrypto and Android Keystore alike), so only verification and DER/P1363 conversion can be vectorised (done above)."
+    },
+    {
+      "what": "Device-local encrypted stores (escrow store, chat store, payout pins)",
+      "source": "apps/web/src/escrow/store.ts, apps/web/src/chat/store.ts, apps/web/src/escrow/payoutPins.ts",
+      "why": "AES-GCM under non-extractable per-device keys with random IVs; never leave the device, so a native client need not match them (payout pins documented above for reference)."
+    },
+    {
+      "what": "Server-only secrets: the proof-challenge HMAC, moderation internal API MAC, internal request signatures",
+      "source": "apps/api/src/auth/deviceBound.ts:newChallenge, packages/trade/src/internalAuth.ts",
+      "why": "Never computed or checked by a client."
+    },
+    {
+      "what": "Lien and recovery-address statements",
+      "source": "packages/trade/src/lienStatement.ts",
+      "why": "Signed by moderation and checked by the API and moderation; the web app does not verify them today."
+    },
+    {
+      "what": "cosignPolicy, payoutsFor and the trade machine",
+      "source": "apps/web/src/escrow/policy.ts, packages/trade/src/payouts.ts",
+      "why": "Logic, not cryptography (skipped as asked); the ruling vectors give the payout set as input."
+    }
+  ]
+}
