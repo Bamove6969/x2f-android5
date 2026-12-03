@@ -100,11 +100,13 @@ fun liveTradeRows(rows: List<TradeListItemDto>): List<TradeListItemDto> =
 
 /**
  * The route whose FLAG_SECURE rule applies: in live mode the trades list (real codes, counterparties and
- * amounts) and the quote (where the live trade start runs: the picked wallet, the new trade's code and
- * deal, LiveTradeStartScreen) are as sensitive as the room; otherwise [route] as given.
+ * amounts) and the quotes, fixed and flexible (where the live trade start runs: the picked wallet, the new
+ * trade's code and deal, LiveTradeStartScreen), are as sensitive as the room; otherwise [route] as given.
  */
 fun liveSecureRoute(route: DemoRoute, liveMode: Boolean): DemoRoute =
-    if (liveMode && (route == DemoRoute.MY_TRADES || route == DemoRoute.OFFER_QUOTE)) DemoRoute.TRADE_ROOM else route
+    if (liveMode && route in LIVE_SECURE_ROUTES) DemoRoute.TRADE_ROOM else route
+
+private val LIVE_SECURE_ROUTES = setOf(DemoRoute.MY_TRADES, DemoRoute.OFFER_QUOTE, DemoRoute.FLEX_OFFER_QUOTE)
 
 /** Whether [cookies] holds a trader session for [serverUrl] (the cookie's name only; never its value). */
 fun hasTraderSession(cookies: X2fCookieJar, serverUrl: String): Boolean {

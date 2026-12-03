@@ -125,7 +125,8 @@ data class TakeQuote(
 
 private val UUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 private val CURRENCY = Regex("^[A-Z]{3}$")
-private val DIGITS = Regex("^[0-9]{1,30}$")
+private const val MAX_FIGURE_DIGITS = 30
+private val DIGITS = Regex("^[0-9]{1,$MAX_FIGURE_DIGITS}$")
 private const val MAX_ADDRESS = 256
 
 /**
@@ -143,6 +144,9 @@ fun takeQuoteProblem(q: TakeQuote): String? = when {
     q.methodId.isEmpty() || q.methodId.length > 64 -> "bad-method"
     !CURRENCY.matches(q.currency) -> "bad-currency"
     q.lienAccepted.signum() < 0 || q.feeOwedAccepted.signum() < 0 -> "bad-figure"
+    // The answer's figures parse to at most 30 digits ([DIGITS], LocalEscrowStore POSITIVE); the server
+    // accepts 31, so a longer figure would create a trade this device then refuses to record.
+    q.lienAccepted.toString().length > MAX_FIGURE_DIGITS || q.feeOwedAccepted.toString().length > MAX_FIGURE_DIGITS -> "bad-figure"
     !UUID.matches(q.walletId) -> "bad-wallet"
     q.walletAddress.isEmpty() || q.walletAddress.length > MAX_ADDRESS || q.walletAddress.trim() != q.walletAddress -> "bad-wallet"
     else -> null
