@@ -182,6 +182,8 @@ class TradeViewInstructionsTest {
         assertEquals("escrow-refused", runPayBlock(t, ready { it.copy(instructions = InstructionsCheck(null, false)) }))
         assertEquals("payout-not-confirmed", runPayBlock(view(null, state = "funding"), ready { it.copy(payoutToConfirm = address) }))
         assertEquals("not-secured", runPayBlock(view(null, state = "funding"), ready()))
+        // not-secured comes before escrow-not-ready (web payBlock): a run still signing on an unsecured trade.
+        assertEquals("not-secured", runPayBlock(view(null, state = "funding"), ready { it.copy(phase = EscrowRunPhase.SIGNING) }))
         assertNull(runPayBlock(view(null, state = "paid"), ready()))
         assertEquals("escrow-not-ready", runPayBlock(t, ready { it.copy(phase = EscrowRunPhase.SIGNING) }))
         assertEquals("escrow-not-ready", runPayBlock(t, ready { it.copy(escrowAddress = null) }))
