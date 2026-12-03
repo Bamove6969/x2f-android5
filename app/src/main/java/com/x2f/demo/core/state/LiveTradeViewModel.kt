@@ -7,6 +7,7 @@ import com.x2f.demo.core.crypto.JcaEd25519RulingVerifier
 import com.x2f.demo.core.escrow.EscrowWalletEngine
 import com.x2f.demo.core.escrow.SignTxResult
 import com.x2f.demo.core.network.ChatEnvelopeDto
+import com.x2f.demo.core.network.RulingStatementEnvelopeDto
 import com.x2f.demo.core.network.TradeEventRequest
 import com.x2f.demo.core.network.TradeViewDto
 import com.x2f.demo.core.network.X2fApiEndpoints
@@ -17,11 +18,16 @@ import com.x2f.demo.core.network.X2fStreamSignal
 import com.x2f.demo.core.network.X2fStreamState
 import com.x2f.demo.core.security.CosignDecision
 import com.x2f.demo.core.security.EscrowOutcome
+import com.x2f.demo.core.security.PayoutFacts
 import com.x2f.demo.core.security.PayoutOutput
 import com.x2f.demo.core.security.RulingStatementCheck
+import com.x2f.demo.core.security.SettlementKind
+import com.x2f.demo.core.security.SettlementPayout
+import com.x2f.demo.core.security.SignedRecovery
 import com.x2f.demo.core.security.VerifiedRuling
 import com.x2f.demo.core.security.evaluateCosign
 import com.x2f.demo.core.security.normalizeTradeCode
+import com.x2f.demo.core.security.payoutsFor
 import com.x2f.demo.core.security.shouldPromptPayoutConfirmation
 import com.x2f.demo.core.security.toVerifiedRuling
 import com.x2f.demo.core.security.verifyRulingStatement
@@ -47,19 +53,32 @@ import kotlinx.serialization.json.JsonObject
  *    chat and (while disputed) the ruling statement from REST.
  *  - `POST /v1/trades/:code/events` takes `{ type }`, plus `fiatCents` (a decimal string) on
  *    `mark-paid` only; the answer is the trade after the event.
- *  - A release is the seller's `release-started` followed by this device's signature (web
- *    SellerConfirm.tsx); the buyer co-signs the seller-built set. A dispute payout is co-signed only
- *    against the moderation service's statement verified on this device (RulingStatementVerifier).
  *
- * Security invariants (CLAUDE.md, apps/web/src/escrow/runtime.ts):
- *  - Nothing is released unless [evaluateCosign] allows it for this device's own facts
- *    ([LiveTradeEscrowSource]); the check runs before any request or signature.
- *  - The API's dispute fields are never enough: only a statement verified against the pinned
- *    `modSigningPublic`, this trade and this device's escrow address becomes a [VerifiedRuling].
- *  - The payout-confirmation prompt is [shouldPromptPayoutConfirmation]'s: never under a verified
- *    seller ruling that does not pay the buyer.
- *  - Nothing here is written to disk; payout addresses stay inside [LiveTradeEscrowSource] and are
- *    never put in [LiveTradeUiState].
+ * What this ports from the web app, and how far (it is NOT a full port of apps/web/src/escrow):
+ *  - Mark Paid (web payModel.ts `payBlock`, PaidFlowSheet.tsx): the total sent is this device's own
+ *    ([LocalEscrowFacts.deviceFiatCents]), never the API's, and only while it equals the API's; it is
+ *    refused while the buyer's payout is not pinned; after the API accepts it the device records it
+ *    ([LiveTradeEscrowSource.recordPaid], the web's `escrow.markPaid`).
+ *  - Release and ruling payouts (web policy.ts `cosignPolicy` / `expected` / `ruled`): the payout set
+ *    is worked out on this device ([payoutsFor]) from its own balance, deal and signed terms
+ *    ([SettlementFacts]); the settlement offered for signing must equal it exactly (addresses,
+ *    amounts, order and network-fee bearers); a dispute payout additionally needs the moderation
+ *    statement verified against the pinned key, this trade, this device's escrow address, the
+ *    winner and that exact set. Then [evaluateCosign] and the wallet engine check again. Without
+ *    [SettlementFacts] nothing is signed (fail closed).
+ *  - Not done here, and the responsibility of [LiveTradeEscrowSource]: verifying the attestation
+ *    that binds the signed terms (web runtime `verifyAttestation`), the device-side trade growth
+ *    (`deviceAmount`) and reading the balance only while balance == unlocked.
+ *  - The first verified ruling winner is recorded on the device and a later different winner is
+ *    refused (web runtime.ts `loadRuling`).
+ *  - The payout-confirmation prompt follows web runtime.ts `payoutUnconfirmed`: never on a closed or
+ *    lapsed trade, nor while settling anything but a release, nor under a verified seller ruling
+ *    that does not pay the buyer ([shouldPromptPayoutConfirmation]).
+ *  - A seller's release that this device did not start needs an explicit confirmation (web
+ *    SellerConfirm.tsx): the API's `settling` is never consent.
+ *
+ * Nothing here is written to disk; addresses stay inside [LiveTradeEscrowSource] and are never put
+ * in [LiveTradeUiState].
  */
 
 // ---------------------------------------------------------------------------------------------
@@ -95,6 +114,38 @@ interface LiveChatCodec {
     suspend fun open(chat: String, envelope: ChatEnvelopeDto): String?
 }
 
+/** X2F's fee and payroll wallets, from the build config: never from the API. */
+data class FeeWallets(val feeWallet: String, val payrollWallet: String) {
+    override fun toString(): String = "FeeWallets(…)"
+}
+
+/**
+ * What a payout set is worked out from (web policy.ts `PolicyContext`): this device's escrow
+ * reading, the deal it stored at trade start, and the signed terms from the verified attestation.
+ */
+data class SettlementFacts(
+    /** The escrow's whole balance from this device's own wallet, only while balance == unlocked. */
+    val balanceAtomic: Long,
+    /** `seller` | `buyer`: the deal's poster as this device stored it. */
+    val poster: String,
+    /** The trade's size as this device worked it out (amount at take, or device-grown). */
+    val amountAtomic: Long,
+    /** The buyer's payout and the seller's refund address both sides signed in trade.terms. */
+    val signedBuyerPayout: String,
+    val signedSellerRefund: String,
+    val signedLienRecovery: SignedRecovery? = null,
+    val signedSellerLienRecovery: SignedRecovery? = null,
+    val signedBuyerFeeOwedAtomic: Long = 0,
+    val signedSellerFeeOwedAtomic: Long = 0,
+    /** The figures this side accepted before committing (none accepted: 0). */
+    val acceptedLienRecoveryAtomic: Long = 0,
+    val acceptedSellerLienRecoveryAtomic: Long = 0,
+    val acceptedBuyerFeeOwedAtomic: Long = 0,
+    val acceptedSellerFeeOwedAtomic: Long = 0,
+) {
+    override fun toString(): String = "SettlementFacts(balanceAtomic=$balanceAtomic, poster=$poster, amountAtomic=$amountAtomic)"
+}
+
 /** This device's own escrow facts for a trade: never taken from the API. */
 data class LocalEscrowFacts(
     /** The 2-of-3 address this device's own party derived (`make_multisig`). */
@@ -103,14 +154,23 @@ data class LocalEscrowFacts(
     val ownPayoutAddress: String,
     /** Whether [ownPayoutAddress] is cryptographically pinned on this device for this trade. */
     val payoutPinned: Boolean,
-    /** The winner of the first ruling this device recorded for the trade, if any (no winner flips). */
+    /** The winner of the first verified ruling this device recorded for the trade, if any. */
     val firstRecordedWinner: String? = null,
-)
+    /** The fiat total (minor units, decimal string) this device accepted; null when unknown. */
+    val deviceFiatCents: String? = null,
+    /** Null when this device cannot work out a payout set yet: then nothing is signed. */
+    val settlement: SettlementFacts? = null,
+) {
+    override fun toString(): String =
+        "LocalEscrowFacts(payoutPinned=$payoutPinned, firstRecordedWinner=$firstRecordedWinner, deviceFiatCents=$deviceFiatCents, settlement=$settlement)"
+}
 
 /** A settlement transaction waiting for this device's signature. */
-data class UnsignedSettlement(val outputs: List<PayoutOutput>, val unsignedTxHex: String)
+data class UnsignedSettlement(val payouts: List<SettlementPayout>, val unsignedTxHex: String) {
+    override fun toString(): String = "UnsignedSettlement(payouts=$payouts)"
+}
 
-/** The device-side escrow store (keys, pinned payout, multisig session). */
+/** The device-side escrow store (keys, pinned payout, multisig session, signed terms). */
 interface LiveTradeEscrowSource {
     /** This device's facts for [tradeCode] in [role], or null when it holds no escrow for it. */
     suspend fun localFacts(tradeCode: String, role: String): LocalEscrowFacts?
@@ -120,6 +180,12 @@ interface LiveTradeEscrowSource {
 
     /** Hands this device's signature on to the multisig session (the other signer, then broadcast). */
     suspend fun handOff(tradeCode: String, outcome: EscrowOutcome, signed: SignTxResult.Signed)
+
+    /** Records "I've paid" with [fiatCents] on this device (the web's `escrow.markPaid`, `trade.paid`). */
+    suspend fun recordPaid(tradeCode: String, fiatCents: String)
+
+    /** Records the first verified ruling's [winner] for the trade (later winners must match it). */
+    suspend fun recordRulingWinner(tradeCode: String, winner: String)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -135,6 +201,9 @@ sealed interface LiveSessionProblem {
     data class Blocked(val httpStatus: Int, val errorCode: String) : LiveSessionProblem
 }
 
+/** A verified ruling as the UI may show it: no addresses or amounts. */
+data class RulingSummary(val winner: String, val round: Int, val paysThisDevice: Boolean)
+
 /** The dispute ruling as this device sees it. */
 sealed interface RulingCheck {
     /** No dispute, or no statement served yet. */
@@ -144,9 +213,9 @@ sealed interface RulingCheck {
     data object NoLocalEscrow : RulingCheck
 
     /** Verified against the pinned key, this trade and this device's escrow address. */
-    data class Verified(val ruling: VerifiedRuling) : RulingCheck
+    data class Verified(val summary: RulingSummary) : RulingCheck
 
-    /** Refused ([RulingStatementCheck.Refused.reason], or `amount-out-of-range`): never co-signed against. */
+    /** Refused (a verifier reason, `ruling-winner-flip` or `amount-out-of-range`): never co-signed against. */
     data class Refused(val reason: String) : RulingCheck
 }
 
@@ -165,7 +234,7 @@ enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE }
 
 /** Whether Release can go ahead now, by the same check [LiveTradeViewModel.release] runs. */
 sealed interface ReleaseGate {
-    data class Ready(val outcome: EscrowOutcome) : ReleaseGate
+    data class Ready(val outcome: EscrowOutcome, val needsConfirmation: Boolean = false) : ReleaseGate
     data class Blocked(val reason: String) : ReleaseGate
 }
 
@@ -181,13 +250,17 @@ data class LiveTradeUiState(
     val releaseGate: ReleaseGate = ReleaseGate.Blocked("not-loaded"),
     /** Ask the buyer to confirm and pin the payout address before anything pays it. */
     val promptPayoutConfirmation: Boolean = false,
+    /** This device's own fiat total for "I've paid" (what Mark Paid sends), when known. */
+    val deviceFiatCents: String? = null,
+    /** Why "I've paid" is locked (web `payBlock`), or null when it may be sent. */
+    val markPaidBlock: String? = "not-loaded",
     val busy: LiveTradeAction? = null,
     /** The last refused or failed action or load, as an API error code or a local reason. */
     val lastError: String? = null,
     val lastTxHash: String? = null,
 ) {
-    /** The buyer marks paid once the escrow is secured (the machine refuses it elsewhere). */
-    val canMarkPaid: Boolean get() = trade?.role == ROLE_BUYER && trade.state == "secured" && sessionProblem == null
+    /** The buyer marks paid once the escrow is secured and nothing in [markPaidBlock] holds it. */
+    val canMarkPaid: Boolean get() = trade?.role == ROLE_BUYER && trade.state == "secured" && markPaidBlock == null && sessionProblem == null
 }
 
 sealed interface LiveActionResult {
@@ -202,7 +275,7 @@ sealed interface LiveActionResult {
 
 private const val ROLE_BUYER = "buyer"
 private const val ROLE_SELLER = "seller"
-private val RELEASE_STATES = setOf("secured", "paid", "settling")
+private val CLOSED_STATES = setOf("released", "refunded", "cancelled")
 private val CENTS = Regex("^(0|[1-9][0-9]{0,17})$")
 private const val MAX_ENVELOPE_PAGES = 50
 
@@ -212,6 +285,7 @@ private const val MAX_ENVELOPE_PAGES = 50
 
 /**
  * @param modSigningPublicHex the pinned moderation Ed25519 key (64 lower-case hex, build config).
+ * @param feeWallets X2F's fee and payroll wallets (build config).
  * @param scope where the room's collectors and actions run; null uses [viewModelScope].
  */
 class LiveTradeViewModel(
@@ -222,11 +296,13 @@ class LiveTradeViewModel(
     private val escrow: LiveTradeEscrowSource,
     private val chatCodec: LiveChatCodec,
     private val modSigningPublicHex: String,
+    private val feeWallets: FeeWallets,
     private val rulingVerifier: Ed25519RulingVerifier = JcaEd25519RulingVerifier(),
     scope: CoroutineScope? = null,
 ) : ViewModel() {
 
     private val code = tradeCode.trim()
+    private val normalizedCode = normalizeTradeCode(code) ?: code.uppercase()
     private val scope: CoroutineScope = scope ?: viewModelScope
 
     private val _state = MutableStateFlow(LiveTradeUiState(tradeCode = code))
@@ -241,6 +317,14 @@ class LiveTradeViewModel(
     /** From the stream (cleared when it leaves its terminal state) and from REST (cleared by a successful load). */
     @Volatile private var streamProblem: LiveSessionProblem? = null
     @Volatile private var restProblem: LiveSessionProblem? = null
+
+    /** The verified ruling and the statement it came from (kept off the UI state: it holds addresses). */
+    @Volatile private var verified: VerifiedStatement? = null
+
+    /** This device posted `release-started` (or the user confirmed finishing a release) for this trade. */
+    @Volatile private var releaseAskedHere = false
+
+    private class VerifiedStatement(val ruling: VerifiedRuling, val served: RulingStatementEnvelopeDto)
 
     init {
         this.scope.launch { reload() }
@@ -269,52 +353,57 @@ class LiveTradeViewModel(
         scope.launch { reload() }
     }
 
-    fun onMarkPaid(fiatCents: String) {
-        scope.launch { markPaid(fiatCents) }
+    fun onMarkPaid() {
+        scope.launch { markPaid() }
     }
 
     fun onSendChat(text: String) {
         scope.launch { sendChat(text) }
     }
 
-    fun onRelease() {
-        scope.launch { release() }
+    /** [confirmFinish]: the user explicitly confirmed finishing a release this device did not start. */
+    fun onRelease(confirmFinish: Boolean = false) {
+        scope.launch { release(confirmFinish) }
     }
 
     // ----- Loading --------------------------------------------------------------------------
 
     /** Reloads the trade, the chat (new envelopes) and, while disputed, the ruling statement. */
     suspend fun reload() {
-        loadLock.withLock {
-            val trade = try {
-                api.trades.get(code)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                fail(e)
+        val ok = loadLock.withLock {
+            val trade = fetchTrade() ?: run {
                 _state.update { it.copy(loading = false) }
-                return
+                return@withLock false
             }
             restProblem = null
-            _state.update { it.copy(trade = trade, loading = false, lastError = null, sessionProblem = streamProblem) }
-            loadChat()
-            updateEscrowView(trade)
+            _state.update { it.copy(loading = false, lastError = null, sessionProblem = streamProblem) }
+            applyTradeLocked(trade)
+            true
         }
+        if (ok) loadChat()
     }
 
     private suspend fun reloadTradeOnly() {
-        loadLock.withLock {
-            val trade = try {
-                api.trades.get(code)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                fail(e)
-                return
-            }
-            _state.update { it.copy(trade = trade) }
-            updateEscrowView(trade)
-        }
+        loadLock.withLock { fetchTrade()?.let { applyTradeLocked(it) } }
+    }
+
+    /** Writes [trade] and the escrow view under [loadLock], so a stale read never overwrites a newer one. */
+    private suspend fun applyTrade(trade: TradeViewDto) {
+        loadLock.withLock { applyTradeLocked(trade) }
+    }
+
+    private suspend fun applyTradeLocked(trade: TradeViewDto) {
+        _state.update { it.copy(trade = trade) }
+        updateEscrowView(trade)
+    }
+
+    private suspend fun fetchTrade(): TradeViewDto? = try {
+        api.trades.get(code)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        fail(e)
+        null
     }
 
     private suspend fun loadChat() {
@@ -353,53 +442,101 @@ class LiveTradeViewModel(
         }
     }
 
-    /** The ruling check, the payout prompt and the release gate, from this device's own facts. */
+    /** The ruling check, the payout prompt, the Mark Paid block and the release gate, from this device's own facts. */
     private suspend fun updateEscrowView(trade: TradeViewDto) {
         val facts = runCatching { escrow.localFacts(code, trade.role) }.getOrNull()
         val ruling = checkRuling(trade, facts)
-        val verified = (ruling as? RulingCheck.Verified)?.ruling
-        val prompt = facts != null && shouldPromptPayoutConfirmation(
+        val gate = when (val plan = plan(trade, facts, confirmFinish = false)) {
+            is Plan.No -> ReleaseGate.Blocked(plan.reason)
+            is Plan.Go -> ReleaseGate.Ready(plan.outcome)
+            is Plan.NeedsConfirmation -> ReleaseGate.Ready(plan.outcome, needsConfirmation = true)
+        }
+        _state.update {
+            it.copy(
+                ruling = ruling,
+                promptPayoutConfirmation = payoutUnconfirmed(trade, facts),
+                deviceFiatCents = facts?.deviceFiatCents,
+                markPaidBlock = markPaidBlock(trade, facts),
+                releaseGate = gate,
+            )
+        }
+    }
+
+    /** Web runtime.ts `payoutUnconfirmed`, with [shouldPromptPayoutConfirmation] for the ruling case. */
+    private fun payoutUnconfirmed(trade: TradeViewDto, facts: LocalEscrowFacts?): Boolean {
+        if (facts == null || trade.role != ROLE_BUYER) return false
+        if (trade.state in CLOSED_STATES || trade.state == "lapsed") return false
+        if (trade.state == "settling" && trade.settling != null && trade.settling != "release") return false
+        return shouldPromptPayoutConfirmation(
             ownRole = trade.role,
             ownPayoutAddress = facts.ownPayoutAddress,
             payoutPinned = facts.payoutPinned,
-            ruling = verified,
+            ruling = verified?.ruling,
         )
-        val gate = when (val plan = plan(trade, facts, verified)) {
-            is Plan.No -> ReleaseGate.Blocked(plan.reason)
-            is Plan.Go -> ReleaseGate.Ready(plan.outcome)
+    }
+
+    /** Web payModel.ts `payBlock`: why "I've paid" is locked, or null. */
+    private fun markPaidBlock(trade: TradeViewDto, facts: LocalEscrowFacts?): String? {
+        if (trade.role != ROLE_BUYER) return "not-buyer"
+        if (facts == null) return "no-local-escrow"
+        if (!facts.payoutPinned) return "payout-not-confirmed"
+        if (trade.state != "secured" && trade.state != "paid") return "not-secured"
+        val mine = facts.deviceFiatCents ?: return "no-amount"
+        if (!CENTS.matches(mine)) return "no-amount"
+        if (mine != trade.fiatCents) {
+            return if (facts.settlement?.amountAtomic?.toString() == trade.amountAtomic) "total-wrong" else "amount-differs"
         }
-        _state.update { it.copy(ruling = ruling, promptPayoutConfirmation = prompt, releaseGate = gate) }
+        return null
     }
 
     private suspend fun checkRuling(trade: TradeViewDto, facts: LocalEscrowFacts?): RulingCheck {
-        if (trade.state != "disputed" && trade.dispute == null) return RulingCheck.None
+        if (trade.state != "disputed" && trade.dispute == null) {
+            verified = null
+            return RulingCheck.None
+        }
         // A ruling verified once for this escrow is kept (the web keeps the first one too).
-        val current = _state.value.ruling
-        if (current is RulingCheck.Verified && facts != null && current.ruling.escrowAddress == facts.escrowAddress) return current
+        verified?.let { v ->
+            if (facts != null && v.ruling.escrowAddress == facts.escrowAddress) return RulingCheck.Verified(summaryOf(v.ruling, facts))
+        }
         val served = try {
             api.trades.rulingStatement(code)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             fail(e)
-            return current.takeIf { it is RulingCheck.Verified } ?: RulingCheck.None
+            return RulingCheck.None
         } ?: return RulingCheck.None
         if (facts == null) return RulingCheck.NoLocalEscrow
-        return when (
-            val check = verifyRulingStatement(
-                statement = served.statement,
-                sig = served.sig,
-                modSigningPublicHex = modSigningPublicHex,
-                expectTrade = code,
-                expectEscrowAddress = facts.escrowAddress,
-                verifier = rulingVerifier,
-            )
-        ) {
-            is RulingStatementCheck.Refused -> RulingCheck.Refused(check.reason)
-            is RulingStatementCheck.Ok -> check.statement.toVerifiedRuling(code, facts.escrowAddress)
-                ?.let { RulingCheck.Verified(it) } ?: RulingCheck.Refused("amount-out-of-range")
+        val check = verifyRulingStatement(
+            statement = served.statement,
+            sig = served.sig,
+            modSigningPublicHex = modSigningPublicHex,
+            expectTrade = code,
+            expectEscrowAddress = facts.escrowAddress,
+            verifier = rulingVerifier,
+        )
+        if (check is RulingStatementCheck.Refused) return RulingCheck.Refused(check.reason)
+        val statement = (check as RulingStatementCheck.Ok).statement
+        // Web runtime.ts loadRuling: a verified winner other than the one recorded first is refused.
+        val recorded = facts.firstRecordedWinner
+        if (recorded != null && recorded != statement.winner) return RulingCheck.Refused("ruling-winner-flip")
+        val ruling = statement.toVerifiedRuling(code, facts.escrowAddress) ?: return RulingCheck.Refused("amount-out-of-range")
+        if (recorded == null) {
+            try {
+                escrow.recordRulingWinner(code, statement.winner)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Not recorded: not kept either, so the next load asks again (fail closed).
+                return RulingCheck.Refused("ruling-not-recorded")
+            }
         }
+        verified = VerifiedStatement(ruling, served)
+        return RulingCheck.Verified(summaryOf(ruling, facts))
     }
+
+    private fun summaryOf(r: VerifiedRuling, facts: LocalEscrowFacts) =
+        RulingSummary(winner = r.winner, round = r.round, paysThisDevice = r.payouts.any { it.address == facts.ownPayoutAddress })
 
     // ----- Live events ----------------------------------------------------------------------
 
@@ -414,34 +551,32 @@ class LiveTradeViewModel(
         }
     }
 
-    private fun sameTrade(other: String): Boolean {
-        val a = normalizeTradeCode(other) ?: other.trim().uppercase()
-        val b = normalizeTradeCode(code) ?: code.uppercase()
-        return a == b
-    }
+    private fun sameTrade(other: String): Boolean = (normalizeTradeCode(other) ?: other.trim().uppercase()) == normalizedCode
 
     // ----- Actions --------------------------------------------------------------------------
 
     /**
-     * The buyer's "I've paid": `{ type: "mark-paid", fiatCents }`, only for exactly the total the
-     * loaded trade shows (a grown trade is re-read first). 409 `total-changed`, `wrong-state` and
-     * `too-early` re-read the trade.
+     * The buyer's "I've paid" (web PaidFlowSheet.tsx): sends `{ type: "mark-paid", fiatCents }` with
+     * this device's own total, only while [markPaidBlock] is clear (payout pinned, secured, the
+     * device's total equals the API's); then records it on the device. 409 re-reads the trade.
      */
-    suspend fun markPaid(fiatCents: String): LiveActionResult = action(LiveTradeAction.MARK_PAID) {
+    suspend fun markPaid(): LiveActionResult = action(LiveTradeAction.MARK_PAID) {
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
-        if (trade.role != ROLE_BUYER) return@action LiveActionResult.Refused("not-buyer")
-        if (!CENTS.matches(fiatCents)) return@action LiveActionResult.Refused("bad-total")
-        if (fiatCents != trade.fiatCents) return@action LiveActionResult.Refused("total-changed")
-        try {
-            val next = api.trades.postEvent(code, TradeEventRequest(type = "mark-paid", fiatCents = fiatCents))
-            _state.update { it.copy(trade = next) }
-            updateEscrowView(next)
-            LiveActionResult.Done
+        val facts = runCatching { escrow.localFacts(code, trade.role) }.getOrNull()
+        markPaidBlock(trade, facts)?.let { return@action LiveActionResult.Refused(it) }
+        if (trade.state != "secured") return@action LiveActionResult.Refused("wrong-state")
+        val cents = facts!!.deviceFiatCents!!
+        val next = try {
+            api.trades.postEvent(code, TradeEventRequest(type = "mark-paid", fiatCents = cents))
         } catch (e: X2fApiException) {
             fail(e)
             if (e.status == 409) reloadTradeOnly()
-            LiveActionResult.Failed(e.error.code)
+            return@action LiveActionResult.Failed(e.error.code)
         }
+        // As the web: a failure here leaves the trade paid on the server and not recorded on this device.
+        runCatching { escrow.recordPaid(code, cents) }
+        applyTrade(next)
+        LiveActionResult.Done
     }
 
     /** Seals [text] on the device and posts it to the trade's chat, then reads new envelopes. */
@@ -463,29 +598,30 @@ class LiveTradeViewModel(
     }
 
     /**
-     * Release (or a verified dispute payout). [evaluateCosign] runs first on this device's own facts
-     * and settlement; on a refusal nothing is posted and nothing is signed. The seller's plain
-     * release posts `release-started` before signing (web SellerConfirm.tsx); the wallet engine
-     * re-checks the same policy before it signs.
+     * Release (or a verified dispute payout). Every check of [plan] runs first; on a refusal nothing
+     * is posted and nothing is signed. The seller's release posts `release-started` before signing
+     * (web SellerConfirm.tsx); one this device did not start needs [confirmFinish]. The wallet engine
+     * re-checks [evaluateCosign] before it signs.
      */
-    suspend fun release(): LiveActionResult = action(LiveTradeAction.RELEASE) {
+    suspend fun release(confirmFinish: Boolean = false): LiveActionResult = action(LiveTradeAction.RELEASE) {
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
         val facts = runCatching { escrow.localFacts(code, trade.role) }.getOrNull()
-        val ruling = (_state.value.ruling as? RulingCheck.Verified)?.ruling
-        val go = when (val plan = plan(trade, facts, ruling)) {
-            is Plan.No -> {
-                _state.update { it.copy(releaseGate = ReleaseGate.Blocked(plan.reason), lastError = plan.reason) }
-                return@action LiveActionResult.Refused(plan.reason)
-            }
+        val go = when (val plan = plan(trade, facts, confirmFinish)) {
+            is Plan.No -> return@action blocked(plan.reason)
+            is Plan.NeedsConfirmation -> return@action blocked("confirm-required")
             is Plan.Go -> plan
         }
-        if (go.outcome == EscrowOutcome.RELEASE && trade.role == ROLE_SELLER && trade.state != "settling") {
-            try {
-                val next = api.trades.postEvent(code, TradeEventRequest(type = "release-started"))
-                _state.update { it.copy(trade = next) }
-            } catch (e: X2fApiException) {
-                fail(e)
-                return@action LiveActionResult.Failed(e.error.code)
+        if (go.outcome == EscrowOutcome.RELEASE && trade.role == ROLE_SELLER) {
+            releaseAskedHere = true
+            if (trade.state != "settling") {
+                try {
+                    applyTrade(api.trades.postEvent(code, TradeEventRequest(type = "release-started")))
+                } catch (e: X2fApiException) {
+                    // The API answered: nothing was started.
+                    releaseAskedHere = false
+                    fail(e)
+                    return@action LiveActionResult.Failed(e.error.code)
+                }
             }
         }
         val signed = wallet.cosignTransaction(
@@ -495,16 +631,13 @@ class LiveTradeViewModel(
             ownRole = trade.role,
             ownPayoutAddress = go.facts.ownPayoutAddress,
             payoutPinned = go.facts.payoutPinned,
-            outputs = go.settlement.outputs,
+            outputs = go.settlement.payouts.map { PayoutOutput(it.address, it.amountAtomic) },
             ruling = go.ruling,
             firstRecordedWinner = go.facts.firstRecordedWinner,
             unsignedTxHex = go.settlement.unsignedTxHex,
         )
         when (signed) {
-            is SignTxResult.Refused -> {
-                _state.update { it.copy(releaseGate = ReleaseGate.Blocked(signed.reason), lastError = signed.reason) }
-                LiveActionResult.Refused(signed.reason)
-            }
+            is SignTxResult.Refused -> blocked(signed.reason)
             is SignTxResult.Signed -> {
                 escrow.handOff(code, go.outcome, signed)
                 _state.update { it.copy(lastTxHash = signed.txHash, lastError = null) }
@@ -514,9 +647,15 @@ class LiveTradeViewModel(
         }
     }
 
+    private fun blocked(reason: String): LiveActionResult {
+        _state.update { it.copy(releaseGate = ReleaseGate.Blocked(reason), lastError = reason) }
+        return LiveActionResult.Refused(reason)
+    }
+
     private sealed interface Plan {
         data class No(val reason: String) : Plan
-        data class Go(
+        data class NeedsConfirmation(val outcome: EscrowOutcome) : Plan
+        class Go(
             val outcome: EscrowOutcome,
             val facts: LocalEscrowFacts,
             val settlement: UnsignedSettlement,
@@ -524,40 +663,108 @@ class LiveTradeViewModel(
         ) : Plan
     }
 
-    /** The outcome this device may co-sign now, checked by [evaluateCosign], or why not. */
-    private suspend fun plan(trade: TradeViewDto, facts: LocalEscrowFacts?, ruling: VerifiedRuling?): Plan {
+    /**
+     * The outcome this device may sign now, or why not (web policy.ts `check`): the kind from the
+     * trade's state; this device's own facts; the expected set from [payoutsFor]; the offered set
+     * equal to it; for a ruling, the statement re-verified with that winner and set; [evaluateCosign].
+     */
+    private suspend fun plan(trade: TradeViewDto, facts: LocalEscrowFacts?, confirmFinish: Boolean): Plan {
         if (_state.value.sessionProblem != null) return Plan.No("session")
-        if (trade.role != ROLE_BUYER && trade.role != ROLE_SELLER) return Plan.No("invalid-role")
-        val outcome = when {
-            trade.state == "disputed" -> when (ruling?.winner) {
-                ROLE_BUYER -> EscrowOutcome.DISPUTE_BUYER
-                ROLE_SELLER -> EscrowOutcome.DISPUTE_SELLER
+        val role = trade.role
+        if (role != ROLE_BUYER && role != ROLE_SELLER) return Plan.No("invalid-role")
+        val v = verified
+        val (outcome, kind) = when {
+            trade.state == "disputed" -> when (v?.ruling?.winner) {
+                ROLE_BUYER -> EscrowOutcome.DISPUTE_BUYER to SettlementKind.DISPUTE_BUYER
+                ROLE_SELLER -> EscrowOutcome.DISPUTE_SELLER to SettlementKind.DISPUTE_SELLER
                 else -> return Plan.No("missing-ruling")
             }
-            trade.state in RELEASE_STATES -> EscrowOutcome.RELEASE
+            trade.state == "secured" || trade.state == "paid" -> EscrowOutcome.RELEASE to SettlementKind.RELEASE
+            trade.state == "settling" && trade.settling == "release" -> EscrowOutcome.RELEASE to SettlementKind.RELEASE
+            trade.state == "settling" -> return Plan.No("not-a-release")
             else -> return Plan.No("wrong-state")
         }
-        if (outcome == EscrowOutcome.RELEASE && trade.role == ROLE_SELLER && trade.state != "settling" && !trade.releasable) {
-            return Plan.No("not-releasable")
-        }
+        val startsRelease = outcome == EscrowOutcome.RELEASE && role == ROLE_SELLER && trade.state != "settling"
+        if (startsRelease && !trade.releasable) return Plan.No("not-releasable")
         if (facts == null) return Plan.No("no-local-escrow")
+        val s = facts.settlement ?: return Plan.No("no-settlement-facts")
+
+        // The API's view must agree with the deal this device holds (web policy.ts check).
+        if (s.balanceAtomic <= 0) return Plan.No("no-balance")
+        if (trade.poster != s.poster || trade.amountAtomic != s.amountAtomic.toString()) return Plan.No("deal-mismatch")
+        val signedMine = if (role == ROLE_BUYER) s.signedBuyerPayout else s.signedSellerRefund
+        if (signedMine.isEmpty()) return Plan.No("deal-mismatch")
+        val accepted = if (role == ROLE_BUYER) {
+            (s.signedLienRecovery?.amountAtomic ?: 0L) == s.acceptedLienRecoveryAtomic && s.signedBuyerFeeOwedAtomic == s.acceptedBuyerFeeOwedAtomic
+        } else {
+            (s.signedSellerLienRecovery?.amountAtomic ?: 0L) == s.acceptedSellerLienRecoveryAtomic && s.signedSellerFeeOwedAtomic == s.acceptedSellerFeeOwedAtomic
+        }
+        if (!accepted) return Plan.No("terms-not-accepted")
+        // Plan 6 Task 17: the buyer's own payout counts as pinned only when it is the signed one.
+        val payoutPinned = facts.payoutPinned && (role != ROLE_BUYER || facts.ownPayoutAddress == s.signedBuyerPayout)
+
+        val expected = try {
+            payoutsFor(
+                PayoutFacts(
+                    kind = kind,
+                    amountAtomic = s.amountAtomic,
+                    poster = s.poster,
+                    balanceAtomic = s.balanceAtomic,
+                    buyerPayout = s.signedBuyerPayout,
+                    sellerRefund = s.signedSellerRefund,
+                    feeWallet = feeWallets.feeWallet,
+                    payrollWallet = feeWallets.payrollWallet,
+                    lienRecovery = s.signedLienRecovery,
+                    sellerLienRecovery = s.signedSellerLienRecovery,
+                    buyerFeeOwedAtomic = s.signedBuyerFeeOwedAtomic,
+                    sellerFeeOwedAtomic = s.signedSellerFeeOwedAtomic,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return Plan.No("no-payout-set")
+        }
         val settlement = runCatching { escrow.pendingSettlement(code, outcome) }.getOrNull()
             ?: return Plan.No("no-settlement")
+        if (settlement.payouts != expected) return Plan.No("settlement-mismatch")
+
+        var ruling: VerifiedRuling? = null
+        if (kind == SettlementKind.DISPUTE_BUYER || kind == SettlementKind.DISPUTE_SELLER) {
+            val r = v!!
+            val check = verifyRulingStatement(
+                statement = r.served.statement,
+                sig = r.served.sig,
+                modSigningPublicHex = modSigningPublicHex,
+                expectTrade = code,
+                expectEscrowAddress = facts.escrowAddress,
+                expectWinner = r.ruling.winner,
+                expectPayouts = expected.map { PayoutOutput(it.address, it.amountAtomic) },
+                verifier = rulingVerifier,
+            )
+            if (check is RulingStatementCheck.Refused) return Plan.No(check.reason)
+            if (facts.firstRecordedWinner != null && facts.firstRecordedWinner != r.ruling.winner) return Plan.No("ruling-winner-flip")
+            ruling = r.ruling
+        }
+
         val decision = evaluateCosign(
             outcome = outcome,
-            ownRole = trade.role,
+            ownRole = role,
             ownPayoutAddress = facts.ownPayoutAddress,
-            payoutPinned = facts.payoutPinned,
-            outputs = settlement.outputs,
+            payoutPinned = payoutPinned,
+            outputs = settlement.payouts.map { PayoutOutput(it.address, it.amountAtomic) },
             ruling = ruling,
             expectedTradeCode = code,
             expectedEscrowAddress = facts.escrowAddress,
             firstRecordedWinner = facts.firstRecordedWinner,
         )
-        return when (decision) {
-            is CosignDecision.Reject -> Plan.No(decision.reason)
-            CosignDecision.Allow -> Plan.Go(outcome, facts, settlement, ruling)
-        }
+        if (decision is CosignDecision.Reject) return Plan.No(decision.reason)
+
+        // Web SellerConfirm.tsx: a release the API says is settling but this device never asked for
+        // is finished only on an explicit confirmation (the API's word is never consent).
+        val foreignRelease = outcome == EscrowOutcome.RELEASE && role == ROLE_SELLER && trade.state == "settling" && !releaseAskedHere
+        if (foreignRelease && !confirmFinish) return Plan.NeedsConfirmation(outcome)
+        return Plan.Go(outcome, facts.copy(payoutPinned = payoutPinned), settlement, ruling)
     }
 
     // ----- Helpers --------------------------------------------------------------------------

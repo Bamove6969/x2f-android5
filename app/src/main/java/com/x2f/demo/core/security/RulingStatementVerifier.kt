@@ -9,9 +9,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /*
- * On-device verification of the moderation service's signed ruling statement, 1:1 with
+ * On-device verification of the moderation service's signed ruling statement: a port of
  * Bamove6969/X2F packages/trade/src/rulingStatement.ts `rulingStatementValid` (used by
- * apps/web/src/escrow/policy.ts before any dispute payout is co-signed).
+ * apps/web/src/escrow/policy.ts before any dispute payout is co-signed), checked against the
+ * golden vectors in docs/android-crypto-vectors.json (LiveTradeViewModelTest).
  *
  * The API serves the statement (`GET /v1/trades/:code/ruling-statement`) but is never trusted for it:
  * the bytes signed are UTF-8 of `x2f/ruling-statement/v1\0` + canonical JSON of the whole statement,
@@ -189,7 +190,11 @@ fun canonicalJson(element: JsonElement): String = StringBuilder().also { writeCa
 private fun writeCanonical(element: JsonElement, sb: StringBuilder) {
     when (element) {
         is JsonNull -> sb.append("null")
-        is JsonPrimitive -> if (element.isString) writeCanonicalString(element.content, sb) else sb.append(element.content)
+        is JsonPrimitive -> when {
+            element.isString -> writeCanonicalString(element.content, sb)
+            element.content == "true" || element.content == "false" -> sb.append(element.content)
+            else -> sb.append(jsNumber(element.content))
+        }
         is JsonArray -> {
             sb.append('[')
             element.forEachIndexed { i, e ->
@@ -209,6 +214,44 @@ private fun writeCanonical(element: JsonElement, sb: StringBuilder) {
             sb.append('}')
         }
     }
+}
+
+/**
+ * `JSON.stringify` of a number (ECMAScript Number::toString): the shortest digits that read back as
+ * the same double, plain from 1e-6 up to (not including) 1e21, exponent form (`1.5e-7`, `1e+21`)
+ * outside. Non-finite values throw (canonicalJson refuses them).
+ */
+internal fun jsNumber(literal: String): String {
+    val d = literal.toDouble()
+    require(d.isFinite()) { "canonicalJson: non-finite number" }
+    if (d == 0.0) return "0"
+    val neg = d < 0
+    val a = kotlin.math.abs(d)
+    // Shortest round-tripping digits: %.Ne rounds the exact binary value correctly at each precision.
+    var digits = ""
+    var exp = 0
+    for (p in 1..17) {
+        val e = String.format(java.util.Locale.ROOT, "%.${p - 1}e", a)
+        if (e.toDouble() == a) {
+            val (mant, ex) = e.split('e')
+            digits = mant.replace(".", "").trimEnd('0').ifEmpty { "0" }
+            exp = ex.toInt()
+            break
+        }
+    }
+    val k = digits.length
+    val n = exp + 1
+    val body = when {
+        n in k..21 -> digits + "0".repeat(n - k)
+        n in 1..21 -> digits.substring(0, n) + "." + digits.substring(n)
+        n in -5..0 -> "0." + "0".repeat(-n) + digits
+        else -> {
+            val e = n - 1
+            val m = if (k == 1) digits else digits[0] + "." + digits.substring(1)
+            m + "e" + (if (e > 0) "+" else "-") + kotlin.math.abs(e)
+        }
+    }
+    return if (neg) "-$body" else body
 }
 
 /** `JSON.stringify` of a string: the short escapes, `\u00xx` for other controls and lone surrogates. */

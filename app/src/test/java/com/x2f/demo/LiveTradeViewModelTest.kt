@@ -11,13 +11,20 @@ import com.x2f.demo.core.network.X2fLiveEvent
 import com.x2f.demo.core.network.X2fSite
 import com.x2f.demo.core.network.X2fStreamSignal
 import com.x2f.demo.core.network.X2fStreamState
+import com.x2f.demo.core.security.CosignDecision
 import com.x2f.demo.core.security.EscrowOutcome
+import com.x2f.demo.core.security.PayoutFacts
 import com.x2f.demo.core.security.PayoutOutput
 import com.x2f.demo.core.security.RulingStatementCheck
+import com.x2f.demo.core.security.SettlementKind
+import com.x2f.demo.core.security.SettlementPayout
+import com.x2f.demo.core.security.SignedRecovery
 import com.x2f.demo.core.security.VerifiedRuling
 import com.x2f.demo.core.security.canonicalJson
 import com.x2f.demo.core.security.evaluateCosign
+import com.x2f.demo.core.security.payoutsFor
 import com.x2f.demo.core.security.verifyRulingStatement
+import com.x2f.demo.core.state.FeeWallets
 import com.x2f.demo.core.state.LiveActionResult
 import com.x2f.demo.core.state.LiveChatCodec
 import com.x2f.demo.core.state.LiveSessionProblem
@@ -28,6 +35,8 @@ import com.x2f.demo.core.state.LiveTradeViewModel
 import com.x2f.demo.core.state.LocalEscrowFacts
 import com.x2f.demo.core.state.ReleaseGate
 import com.x2f.demo.core.state.RulingCheck
+import com.x2f.demo.core.state.RulingSummary
+import com.x2f.demo.core.state.SettlementFacts
 import com.x2f.demo.core.state.UnsignedSettlement
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -98,16 +107,24 @@ class LiveTradeViewModelTest {
             cosignCalls += outcome
             // The real engines enforce the same gate; the fake does too, so a bypass would show.
             val d = evaluateCosign(outcome, ownRole, ownPayoutAddress, payoutPinned, outputs, ruling, tradeCode, escrowAddress, firstRecordedWinner)
-            return if (d is com.x2f.demo.core.security.CosignDecision.Reject) SignTxResult.Refused(d.reason) else SignTxResult.Signed(unsignedTxHex + "ff", "txhash1")
+            return if (d is CosignDecision.Reject) SignTxResult.Refused(d.reason) else SignTxResult.Signed(unsignedTxHex + "ff", "txhash1")
         }
     }
 
-    private class FakeEscrow(var facts: LocalEscrowFacts?, var outputs: List<PayoutOutput>) : LiveTradeEscrowSource {
+    private class FakeEscrow(var facts: LocalEscrowFacts?, var offered: List<SettlementPayout>) : LiveTradeEscrowSource {
         val handedOff = Collections.synchronizedList(mutableListOf<EscrowOutcome>())
+        val paidRecorded = Collections.synchronizedList(mutableListOf<String>())
+        val winners = Collections.synchronizedList(mutableListOf<String>())
         override suspend fun localFacts(tradeCode: String, role: String) = facts
-        override suspend fun pendingSettlement(tradeCode: String, outcome: EscrowOutcome) = UnsignedSettlement(outputs, "abcd")
+        override suspend fun pendingSettlement(tradeCode: String, outcome: EscrowOutcome) = UnsignedSettlement(offered, "abcd")
         override suspend fun handOff(tradeCode: String, outcome: EscrowOutcome, signed: SignTxResult.Signed) {
             handedOff += outcome
+        }
+        override suspend fun recordPaid(tradeCode: String, fiatCents: String) {
+            paidRecorded += fiatCents
+        }
+        override suspend fun recordRulingWinner(tradeCode: String, winner: String) {
+            winners += winner
         }
     }
 
@@ -157,8 +174,8 @@ class LiveTradeViewModelTest {
         return X2fApiEndpoints(trader = X2fSite(baseUrlProvider = { "https://x2f.example" }), engine = engine)
     }
 
-    private fun vm(escrow: FakeEscrow = FakeEscrow(buyerFacts(pinned = true), releaseOutputs()), modKey: String = MOD_PUBLIC_HEX) =
-        LiveTradeViewModel(CODE, api(), events, wallet, escrow, FakeCodec(), modKey, scope = scope)
+    private fun vm(escrow: FakeEscrow = FakeEscrow(buyerFacts(pinned = true), releaseSet()), modKey: String = MOD_PUBLIC_HEX) =
+        LiveTradeViewModel(CODE, api(), events, wallet, escrow, FakeCodec(), modKey, FeeWallets(FEE_WALLET, PAYROLL), scope = scope)
 
     private fun count(path: String, method: HttpMethod = HttpMethod.Get) =
         synchronized(requests) { requests.count { it.url.encodedPath == path && it.method == method } }
@@ -181,7 +198,7 @@ class LiveTradeViewModelTest {
 
     private fun loaded(vm: LiveTradeViewModel) = awaitState(vm, "load") { !it.loading && it.trade != null && it.chatId != null }
 
-    // ----- tests ------------------------------------------------------------------------------
+    // ----- loading and stream -----------------------------------------------------------------
 
     @Test
     fun loadsTradeAndChatOnStartWithoutDoubleLoadForCurrentResync() {
@@ -225,112 +242,6 @@ class LiveTradeViewModelTest {
     }
 
     @Test
-    fun markPaidPostsTypeAndFiatCentsOnly() {
-        val vm = vm()
-        loaded(vm)
-        val result = runBlocking { vm.markPaid("25000") }
-        assertEquals(LiveActionResult.Done, result)
-        val post = synchronized(requests) { requests.single { it.url.encodedPath == "/v1/trades/$CODE/events" } }
-        assertEquals(HttpMethod.Post, post.method)
-        assertEquals("https://x2f.example", post.headers[HttpHeaders.Origin])
-        val body = Json.parseToJsonElement((post.body as TextContent).text).jsonObject
-        assertEquals(setOf("type", "fiatCents"), body.keys)
-        assertEquals("mark-paid", body["type"]!!.jsonPrimitive.content)
-        assertTrue(body["fiatCents"]!!.jsonPrimitive.isString)
-        assertEquals("25000", body["fiatCents"]!!.jsonPrimitive.content)
-        assertEquals("paid", vm.state.value.trade?.state)
-    }
-
-    @Test
-    fun markPaidRefusesAnotherTotalOrSellerWithoutSending() {
-        val vm = vm()
-        loaded(vm)
-        assertEquals(LiveActionResult.Refused("total-changed"), runBlocking { vm.markPaid("25001") })
-        assertEquals(LiveActionResult.Refused("bad-total"), runBlocking { vm.markPaid("0250") })
-        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
-    }
-
-    @Test
-    fun releaseBlockedWhenPolicySaysNoSendsAndSignsNothing() {
-        tradeJson = tradeView(role = "buyer", state = "settling")
-        val vm = vm(FakeEscrow(buyerFacts(pinned = false), releaseOutputs()))
-        loaded(vm)
-        awaitState(vm, "gate") { it.releaseGate == ReleaseGate.Blocked("payout-not-confirmed") }
-        assertTrue(vm.state.value.promptPayoutConfirmation)
-        val result = runBlocking { vm.release() }
-        assertEquals(LiveActionResult.Refused("payout-not-confirmed"), result)
-        assertTrue(wallet.cosignCalls.isEmpty())
-        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
-        assertEquals("payout-not-confirmed", vm.state.value.lastError)
-    }
-
-    @Test
-    fun releaseBlockedWhenOutputsDoNotPayBuyer() {
-        tradeJson = tradeView(role = "buyer", state = "settling")
-        val vm = vm(FakeEscrow(buyerFacts(pinned = true), listOf(PayoutOutput(OTHER, 1_000L))))
-        loaded(vm)
-        assertEquals(LiveActionResult.Refused("missing-buyer-payout"), runBlocking { vm.release() })
-        assertTrue(wallet.cosignCalls.isEmpty())
-    }
-
-    @Test
-    fun sellerReleasePostsReleaseStartedThenSigns() {
-        tradeJson = tradeView(role = "seller", state = "paid")
-        val escrow = FakeEscrow(LocalEscrowFacts(ESCROW, SELLER_REFUND, payoutPinned = false), releaseOutputs())
-        val vm = vm(escrow)
-        loaded(vm)
-        awaitState(vm, "gate") { it.releaseGate == ReleaseGate.Ready(EscrowOutcome.RELEASE) }
-        assertEquals(LiveActionResult.Done, runBlocking { vm.release() })
-        val post = synchronized(requests) { requests.single { it.url.encodedPath == "/v1/trades/$CODE/events" } }
-        assertEquals("""{"type":"release-started"}""", (post.body as TextContent).text)
-        assertEquals(listOf(EscrowOutcome.RELEASE), wallet.cosignCalls.toList())
-        assertEquals(listOf(EscrowOutcome.RELEASE), escrow.handedOff.toList())
-        assertEquals("txhash1", vm.state.value.lastTxHash)
-    }
-
-    @Test
-    fun disputedTradeWithoutVerifiedRulingNeverReleases() {
-        tradeJson = tradeView(role = "buyer", state = "disputed")
-        rulingJson = signedStatement(winner = "seller", payouts = listOf(SELLER_REFUND to 1_000_000L), tamper = true)
-        val vm = vm()
-        loaded(vm)
-        awaitState(vm, "ruling refused") { it.ruling == RulingCheck.Refused("bad-signature") }
-        assertEquals(LiveActionResult.Refused("missing-ruling"), runBlocking { vm.release() })
-        assertTrue(wallet.cosignCalls.isEmpty())
-    }
-
-    @Test
-    fun verifiedRoundOneSellerRulingNotPayingBuyerDoesNotPromptAndCosigns() {
-        tradeJson = tradeView(role = "buyer", state = "disputed")
-        val payouts = listOf(SELLER_REFUND to 1_000_000L)
-        rulingJson = signedStatement(winner = "seller", payouts = payouts)
-        val escrow = FakeEscrow(buyerFacts(pinned = false), payouts.map { PayoutOutput(it.first, it.second) })
-        val vm = vm(escrow)
-        loaded(vm)
-        awaitState(vm, "ruling verified") { it.ruling is RulingCheck.Verified }
-        val ruling = (vm.state.value.ruling as RulingCheck.Verified).ruling
-        assertEquals("seller", ruling.winner)
-        assertEquals(1, ruling.round)
-        assertFalse(vm.state.value.promptPayoutConfirmation)
-        assertEquals(ReleaseGate.Ready(EscrowOutcome.DISPUTE_SELLER), vm.state.value.releaseGate)
-        assertEquals(LiveActionResult.Done, runBlocking { vm.release() })
-        assertEquals(listOf(EscrowOutcome.DISPUTE_SELLER), wallet.cosignCalls.toList())
-        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
-    }
-
-    @Test
-    fun rulingSignedByAnotherKeyIsRefused() {
-        tradeJson = tradeView(role = "buyer", state = "disputed")
-        rulingJson = signedStatement(winner = "seller", payouts = listOf(SELLER_REFUND to 1_000_000L))
-        val other = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
-        val otherHex = other.public.encoded.takeLast(32).toByteArray().toHex()
-        val vm = vm(FakeEscrow(buyerFacts(pinned = false), listOf(PayoutOutput(SELLER_REFUND, 1_000_000L))), modKey = otherHex)
-        loaded(vm)
-        awaitState(vm, "ruling refused") { it.ruling == RulingCheck.Refused("bad-signature") }
-        assertTrue(vm.state.value.promptPayoutConfirmation)
-    }
-
-    @Test
     fun streamLoggedOutAndBlockedSurfaceToUiState() {
         val vm = vm()
         loaded(vm)
@@ -371,11 +282,297 @@ class LiveTradeViewModelTest {
         assertEquals(LiveActionResult.Refused("empty"), runBlocking { vm.sendChat("   ") })
     }
 
+    // ----- Mark Paid (review item 2) -----------------------------------------------------------
+
+    @Test
+    fun markPaidSendsDeviceTotalAndRecordsItOnDevice() {
+        val escrow = FakeEscrow(buyerFacts(pinned = true), releaseSet())
+        val vm = vm(escrow)
+        loaded(vm)
+        assertTrue(vm.state.value.canMarkPaid)
+        assertEquals("25000", vm.state.value.deviceFiatCents)
+        assertEquals(LiveActionResult.Done, runBlocking { vm.markPaid() })
+        val post = synchronized(requests) { requests.single { it.url.encodedPath == "/v1/trades/$CODE/events" } }
+        assertEquals(HttpMethod.Post, post.method)
+        assertEquals("https://x2f.example", post.headers[HttpHeaders.Origin])
+        val body = Json.parseToJsonElement((post.body as TextContent).text).jsonObject
+        assertEquals(setOf("type", "fiatCents"), body.keys)
+        assertEquals("mark-paid", body["type"]!!.jsonPrimitive.content)
+        assertTrue(body["fiatCents"]!!.jsonPrimitive.isString)
+        assertEquals("25000", body["fiatCents"]!!.jsonPrimitive.content)
+        assertEquals(listOf("25000"), escrow.paidRecorded.toList())
+        assertEquals("paid", vm.state.value.trade?.state)
+    }
+
+    @Test
+    fun markPaidNeverSendsTheApiTotalWhenDeviceDisagreesOrHasNone() {
+        val escrow = FakeEscrow(buyerFacts(pinned = true, fiatCents = "24999"), releaseSet())
+        val vm = vm(escrow)
+        loaded(vm)
+        assertEquals("total-wrong", vm.state.value.markPaidBlock)
+        assertFalse(vm.state.value.canMarkPaid)
+        assertEquals(LiveActionResult.Refused("total-wrong"), runBlocking { vm.markPaid() })
+        escrow.facts = buyerFacts(pinned = true, fiatCents = null)
+        assertEquals(LiveActionResult.Refused("no-amount"), runBlocking { vm.markPaid() })
+        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
+        assertTrue(escrow.paidRecorded.isEmpty())
+    }
+
+    @Test
+    fun markPaidBlockedWhilePayoutNotPinned() {
+        val escrow = FakeEscrow(buyerFacts(pinned = false), releaseSet())
+        val vm = vm(escrow)
+        loaded(vm)
+        assertEquals("payout-not-confirmed", vm.state.value.markPaidBlock)
+        assertTrue(vm.state.value.promptPayoutConfirmation)
+        assertFalse(vm.state.value.canMarkPaid)
+        assertEquals(LiveActionResult.Refused("payout-not-confirmed"), runBlocking { vm.markPaid() })
+        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
+    }
+
+    // ----- Release (review items 1 and 5) -----------------------------------------------------
+
+    @Test
+    fun releaseBlockedWhenPolicySaysNoSendsAndSignsNothing() {
+        tradeJson = tradeView(role = "buyer", state = "settling", settling = "release")
+        val vm = vm(FakeEscrow(buyerFacts(pinned = false), releaseSet()))
+        loaded(vm)
+        awaitState(vm, "gate") { it.releaseGate == ReleaseGate.Blocked("payout-not-confirmed") }
+        assertTrue(vm.state.value.promptPayoutConfirmation)
+        assertEquals(LiveActionResult.Refused("payout-not-confirmed"), runBlocking { vm.release() })
+        assertTrue(wallet.cosignCalls.isEmpty())
+        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
+        assertEquals("payout-not-confirmed", vm.state.value.lastError)
+    }
+
+    @Test
+    fun buyerCosignsSellerReleaseOnlyForTheExactDeviceComputedSet() {
+        tradeJson = tradeView(role = "buyer", state = "settling", settling = "release")
+        val escrow = FakeEscrow(buyerFacts(pinned = true), releaseSet())
+        val vm = vm(escrow)
+        loaded(vm)
+        awaitState(vm, "gate") { it.releaseGate == ReleaseGate.Ready(EscrowOutcome.RELEASE) }
+        assertEquals(LiveActionResult.Done, runBlocking { vm.release() })
+        assertEquals(listOf(EscrowOutcome.RELEASE), wallet.cosignCalls.toList())
+        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
+    }
+
+    @Test
+    fun releaseRefusedWhenOfferedSetDiffersFromDeviceSet() {
+        tradeJson = tradeView(role = "buyer", state = "settling", settling = "release")
+        // Pays the buyer and both fee outputs but moves 1 piconero of the buyer's share to the seller.
+        val skimmed = releaseSet().toMutableList().also {
+            it[0] = it[0].copy(amountAtomic = it[0].amountAtomic - 1)
+            it += SettlementPayout(SELLER_REFUND, 1)
+        }
+        val vm = vm(FakeEscrow(buyerFacts(pinned = true), skimmed))
+        loaded(vm)
+        assertEquals(LiveActionResult.Refused("settlement-mismatch"), runBlocking { vm.release() })
+        // Same addresses and amounts, but the network fee moved off the fee wallet: still not the same set.
+        val feeMoved = releaseSet().map { if (it.address == FEE_WALLET) it.copy(bearsNetworkFee = false) else it }
+        val vm2 = vm(FakeEscrow(buyerFacts(pinned = true), feeMoved))
+        loaded(vm2)
+        assertEquals(LiveActionResult.Refused("settlement-mismatch"), runBlocking { vm2.release() })
+        assertTrue(wallet.cosignCalls.isEmpty())
+    }
+
+    @Test
+    fun releaseFailsClosedWithoutSettlementFactsOrWhenDealDisagrees() {
+        tradeJson = tradeView(role = "buyer", state = "settling", settling = "release")
+        val escrow = FakeEscrow(buyerFacts(pinned = true).copy(settlement = null), releaseSet())
+        val vm = vm(escrow)
+        loaded(vm)
+        assertEquals(ReleaseGate.Blocked("no-settlement-facts"), vm.state.value.releaseGate)
+        assertEquals(LiveActionResult.Refused("no-settlement-facts"), runBlocking { vm.release() })
+        escrow.facts = buyerFacts(pinned = true).copy(settlement = settlementFacts().copy(amountAtomic = 999_000_000_000L))
+        assertEquals(LiveActionResult.Refused("deal-mismatch"), runBlocking { vm.release() })
+        escrow.facts = buyerFacts(pinned = true).copy(settlement = settlementFacts().copy(signedLienRecovery = SignedRecovery(OTHER, 20_000_000_000L)))
+        assertEquals(LiveActionResult.Refused("terms-not-accepted"), runBlocking { vm.release() })
+        assertTrue(wallet.cosignCalls.isEmpty())
+    }
+
+    @Test
+    fun sellerReleasePostsReleaseStartedThenSigns() {
+        tradeJson = tradeView(role = "seller", state = "paid")
+        val escrow = FakeEscrow(sellerFacts(), releaseSet())
+        val vm = vm(escrow)
+        loaded(vm)
+        awaitState(vm, "gate") { it.releaseGate == ReleaseGate.Ready(EscrowOutcome.RELEASE) }
+        assertEquals(LiveActionResult.Done, runBlocking { vm.release() })
+        val post = synchronized(requests) { requests.single { it.url.encodedPath == "/v1/trades/$CODE/events" } }
+        assertEquals("""{"type":"release-started"}""", (post.body as TextContent).text)
+        assertEquals(listOf(EscrowOutcome.RELEASE), wallet.cosignCalls.toList())
+        assertEquals(listOf(EscrowOutcome.RELEASE), escrow.handedOff.toList())
+        assertEquals("txhash1", vm.state.value.lastTxHash)
+    }
+
+    @Test
+    fun sellerReleaseThisDeviceDidNotStartNeedsExplicitConfirmation() {
+        tradeJson = tradeView(role = "seller", state = "settling", settling = "release")
+        val vm = vm(FakeEscrow(sellerFacts(), releaseSet()))
+        loaded(vm)
+        assertEquals(ReleaseGate.Ready(EscrowOutcome.RELEASE, needsConfirmation = true), vm.state.value.releaseGate)
+        assertEquals(LiveActionResult.Refused("confirm-required"), runBlocking { vm.release() })
+        assertTrue(wallet.cosignCalls.isEmpty())
+        assertEquals(LiveActionResult.Done, runBlocking { vm.release(confirmFinish = true) })
+        assertEquals(listOf(EscrowOutcome.RELEASE), wallet.cosignCalls.toList())
+        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
+    }
+
+    @Test
+    fun nonReleaseSettlingIsNeverReleasedAndDoesNotPrompt() {
+        tradeJson = tradeView(role = "buyer", state = "settling", settling = "mutual-cancel")
+        val vm = vm(FakeEscrow(buyerFacts(pinned = false), releaseSet()))
+        loaded(vm)
+        assertEquals(ReleaseGate.Blocked("not-a-release"), vm.state.value.releaseGate)
+        assertFalse(vm.state.value.promptPayoutConfirmation)
+        assertEquals(LiveActionResult.Refused("not-a-release"), runBlocking { vm.release() })
+        assertTrue(wallet.cosignCalls.isEmpty())
+    }
+
+    @Test
+    fun payoutPromptSuppressedOnClosedAndLapsedTrades() {
+        for (state in listOf("released", "refunded", "cancelled", "lapsed")) {
+            tradeJson = tradeView(role = "buyer", state = state)
+            val vm = vm(FakeEscrow(buyerFacts(pinned = false), releaseSet()))
+            loaded(vm)
+            assertFalse("prompt on $state", vm.state.value.promptPayoutConfirmation)
+        }
+    }
+
+    // ----- Rulings (review items 1, 3, 4) -----------------------------------------------------
+
+    @Test
+    fun disputedTradeWithoutVerifiedRulingNeverReleases() {
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        rulingJson = signedStatement(winner = "seller", payouts = sellerRulingSet(), tamper = true)
+        val vm = vm()
+        loaded(vm)
+        awaitState(vm, "ruling refused") { it.ruling == RulingCheck.Refused("bad-signature") }
+        assertEquals(LiveActionResult.Refused("missing-ruling"), runBlocking { vm.release() })
+        assertTrue(wallet.cosignCalls.isEmpty())
+    }
+
+    @Test
+    fun verifiedRoundOneSellerRulingNotPayingBuyerDoesNotPromptAndCosignsExactSet() {
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        rulingJson = signedStatement(winner = "seller", payouts = sellerRulingSet())
+        val escrow = FakeEscrow(buyerFacts(pinned = false), sellerRulingSet())
+        val vm = vm(escrow)
+        loaded(vm)
+        awaitState(vm, "ruling verified") { it.ruling is RulingCheck.Verified }
+        assertEquals(RulingCheck.Verified(RulingSummary(winner = "seller", round = 1, paysThisDevice = false)), vm.state.value.ruling)
+        assertEquals(listOf("seller"), escrow.winners.toList())
+        assertFalse(vm.state.value.promptPayoutConfirmation)
+        assertEquals(ReleaseGate.Ready(EscrowOutcome.DISPUTE_SELLER), vm.state.value.releaseGate)
+        // Item 4: no payout or escrow address anywhere in the UI state.
+        val shown = vm.state.value.toString()
+        for (a in listOf(ESCROW, BUYER_PAYOUT, SELLER_REFUND, FEE_WALLET, PAYROLL)) assertFalse(a in shown)
+        assertEquals(LiveActionResult.Done, runBlocking { vm.release() })
+        assertEquals(listOf(EscrowOutcome.DISPUTE_SELLER), wallet.cosignCalls.toList())
+        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
+    }
+
+    @Test
+    fun rulingPayingOtherThanDeviceComputedSetIsNotSigned() {
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        // Signed by the pinned key for this trade and escrow, but paying the seller less than the whole balance.
+        val short = listOf(SettlementPayout(SELLER_REFUND, BALANCE - 1))
+        rulingJson = signedStatement(winner = "seller", payouts = short)
+        val vm = vm(FakeEscrow(buyerFacts(pinned = true), short))
+        loaded(vm)
+        awaitState(vm, "verified") { it.ruling is RulingCheck.Verified }
+        assertEquals(LiveActionResult.Refused("settlement-mismatch"), runBlocking { vm.release() })
+        val vm2 = vm(FakeEscrow(buyerFacts(pinned = true), sellerRulingSet()))
+        loaded(vm2)
+        assertEquals(LiveActionResult.Refused("wrong-payouts"), runBlocking { vm2.release() })
+        assertTrue(wallet.cosignCalls.isEmpty())
+    }
+
+    @Test
+    fun laterRulingNamingAnotherWinnerIsRefused() {
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        rulingJson = signedStatement(winner = "seller", payouts = sellerRulingSet())
+        val escrow = FakeEscrow(buyerFacts(pinned = true).copy(firstRecordedWinner = "buyer"), sellerRulingSet())
+        val vm = vm(escrow)
+        loaded(vm)
+        awaitState(vm, "flip refused") { it.ruling == RulingCheck.Refused("ruling-winner-flip") }
+        assertTrue(escrow.winners.isEmpty())
+        assertEquals(LiveActionResult.Refused("missing-ruling"), runBlocking { vm.release() })
+        assertTrue(wallet.cosignCalls.isEmpty())
+    }
+
+    @Test
+    fun rulingSignedByAnotherKeyIsRefused() {
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        rulingJson = signedStatement(winner = "seller", payouts = sellerRulingSet())
+        val other = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        val otherHex = other.public.encoded.takeLast(32).toByteArray().toHex()
+        val vm = vm(FakeEscrow(buyerFacts(pinned = false), sellerRulingSet()), modKey = otherHex)
+        loaded(vm)
+        awaitState(vm, "ruling refused") { it.ruling == RulingCheck.Refused("bad-signature") }
+        assertTrue(vm.state.value.promptPayoutConfirmation)
+    }
+
+    @Test
+    fun factsAndSettlementToStringRedactAddresses() {
+        val text = listOf(buyerFacts(pinned = true), settlementFacts(), UnsignedSettlement(releaseSet(), "abcd"), FeeWallets(FEE_WALLET, PAYROLL)).joinToString()
+        for (a in listOf(ESCROW, BUYER_PAYOUT, SELLER_REFUND, FEE_WALLET, PAYROLL)) assertFalse(a in text)
+    }
+
+    // ----- payout sets and vectors -----------------------------------------------------------
+
+    @Test
+    fun payoutsForMatchesWebShapes() {
+        val base = PayoutFacts(SettlementKind.RELEASE, AMOUNT, "buyer", AMOUNT + 7, BUYER_PAYOUT, SELLER_REFUND, FEE_WALLET, PAYROLL)
+        // Buyer's ad: the 1% comes out of the buyer's payout; the surplus goes back to the seller.
+        assertEquals(
+            listOf(
+                SettlementPayout(BUYER_PAYOUT, AMOUNT - 10_000_000_000L, true),
+                SettlementPayout(FEE_WALLET, 5_000_000_000L, true),
+                SettlementPayout(PAYROLL, 5_000_000_000L, true),
+                SettlementPayout(SELLER_REFUND, 7),
+            ),
+            payoutsFor(base),
+        )
+        assertEquals(listOf(SettlementPayout(SELLER_REFUND, AMOUNT + 7)), payoutsFor(base.copy(kind = SettlementKind.DISPUTE_SELLER)))
+        // A recovery comes out of the buyer's proceeds and is its own fee-bearing output.
+        val rec = payoutsFor(base.copy(lienRecovery = SignedRecovery(OTHER, 20_000_000_000L)))
+        assertEquals(AMOUNT - 30_000_000_000L, rec[0].amountAtomic)
+        assertEquals(SettlementPayout(OTHER, 20_000_000_000L, true), rec[3])
+        // Underfunded, duplicate addresses, a too-small recovery: refused.
+        for (bad in listOf(
+            base.copy(balanceAtomic = AMOUNT - 1),
+            base.copy(payrollWallet = FEE_WALLET),
+            base.copy(lienRecovery = SignedRecovery(OTHER, 1)),
+        )) {
+            assertTrue(runCatching { payoutsFor(bad) }.isFailure)
+        }
+    }
+
+    @Test
+    fun canonicalJsonMatchesGeneralVectorsAndEscapesControls() {
+        val vectors = vectorRoot().getValue("canonicalJson").jsonObject.getValue("vectors").jsonArray
+        assertEquals(6, vectors.size)
+        for (v in vectors.map { it.jsonObject }) {
+            val name = v.getValue("name").jsonPrimitive.content
+            val expected = v.getValue("canonical").jsonPrimitive.content
+            val actual = canonicalJson(v.getValue("input"))
+            assertEquals("canonicalJson[$name]", expected, actual)
+            assertEquals(
+                "canonicalJson[$name] utf8",
+                v.getValue("canonicalUtf8Hex").jsonPrimitive.content,
+                actual.toByteArray(Charsets.UTF_8).toHex(),
+            )
+        }
+        // ESC (U+001B) as JSON.stringify writes it.
+        assertEquals("""{"s":"a\u001bb"}""", canonicalJson(buildJsonObject { put("s", "a\u001Bb") }))
+        assertEquals("[1,0.5,-2]", canonicalJson(Json.parseToJsonElement("[1.0, 5e-1, -2.0]")))
+    }
+
     @Test
     fun rulingStatementVerifierMatchesGoldenVectors() {
-        val stream = javaClass.classLoader!!.getResourceAsStream("android-crypto-vectors.json")!!
-        val root = Json.parseToJsonElement(stream.bufferedReader().readText()).jsonObject
-        val section = root.getValue("rulingStatement").jsonObject
+        val section = vectorRoot().getValue("rulingStatement").jsonObject
         assertEquals(section.getValue("canonicalJson").jsonPrimitive.content, canonicalJson(section.getValue("statement")))
         val cases = section.getValue("cases").jsonArray
         assertTrue(cases.isNotEmpty())
@@ -405,11 +602,35 @@ class LiveTradeViewModelTest {
 
     // ----- fixtures ---------------------------------------------------------------------------
 
-    private fun buyerFacts(pinned: Boolean) = LocalEscrowFacts(ESCROW, BUYER_PAYOUT, pinned)
+    private fun vectorRoot(): JsonObject {
+        val stream = javaClass.classLoader!!.getResourceAsStream("android-crypto-vectors.json")!!
+        return Json.parseToJsonElement(stream.bufferedReader().readText()).jsonObject
+    }
 
-    private fun releaseOutputs() = listOf(PayoutOutput(BUYER_PAYOUT, 995_000_000_000L), PayoutOutput(FEE_WALLET, 5_000_000_000L))
+    private fun settlementFacts() = SettlementFacts(
+        balanceAtomic = BALANCE,
+        poster = "seller",
+        amountAtomic = AMOUNT,
+        signedBuyerPayout = BUYER_PAYOUT,
+        signedSellerRefund = SELLER_REFUND,
+    )
 
-    private fun signedStatement(winner: String, payouts: List<Pair<String, Long>>, tamper: Boolean = false): String {
+    private fun buyerFacts(pinned: Boolean, fiatCents: String? = "25000") =
+        LocalEscrowFacts(ESCROW, BUYER_PAYOUT, pinned, deviceFiatCents = fiatCents, settlement = settlementFacts())
+
+    private fun sellerFacts() = LocalEscrowFacts(ESCROW, SELLER_REFUND, payoutPinned = false, settlement = settlementFacts())
+
+    /** The release this device works out: seller's ad, balance exactly amount + 1%. */
+    private fun releaseSet() = listOf(
+        SettlementPayout(BUYER_PAYOUT, AMOUNT, true),
+        SettlementPayout(FEE_WALLET, 5_000_000_000L, true),
+        SettlementPayout(PAYROLL, 5_000_000_000L, true),
+    )
+
+    /** A ruling for the seller: the whole balance back to the seller's signed refund address. */
+    private fun sellerRulingSet() = listOf(SettlementPayout(SELLER_REFUND, BALANCE))
+
+    private fun signedStatement(winner: String, payouts: List<SettlementPayout>, tamper: Boolean = false): String {
         val statement: JsonElement = buildJsonObject {
             put("v", 1)
             put("trade", CODE)
@@ -419,7 +640,7 @@ class LiveTradeViewModelTest {
             put("outcome", if (winner == "buyer") "release-to-buyer" else "refund-to-seller")
             put("winner", winner)
             put("payouts", buildJsonArray {
-                payouts.forEach { (a, n) -> add(buildJsonObject { put("address", a); put("amountAtomic", n.toString()) }) }
+                payouts.forEach { p -> add(buildJsonObject { put("address", p.address); put("amountAtomic", p.amountAtomic.toString()) }) }
             })
             put("issuedAt", "2026-12-01T12:00:00.000Z")
         }
@@ -436,10 +657,13 @@ class LiveTradeViewModelTest {
 
     private companion object {
         const val CODE = "ABCD-EFGH-JKMN-PQRS"
+        const val AMOUNT = 1_000_000_000_000L
+        const val BALANCE = 1_010_000_000_000L
         val ESCROW = "5" + "A".repeat(94)
         val BUYER_PAYOUT = "8" + "B".repeat(94)
         val SELLER_REFUND = "8" + "C".repeat(94)
         val FEE_WALLET = "4" + "D".repeat(94)
+        val PAYROLL = "4" + "F".repeat(94)
         val OTHER = "8" + "E".repeat(94)
         val MOD_KEYS = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
         val MOD_PUBLIC_HEX = MOD_KEYS.public.encoded.takeLast(32).toByteArray().toHex()
@@ -448,6 +672,6 @@ class LiveTradeViewModelTest {
 
         fun roleOf(json: String) = Json.parseToJsonElement(json).jsonObject.getValue("role").jsonPrimitive.content
 
-        fun tradeView(role: String, state: String) = """{"code":"$CODE","role":"$role","poster":"seller","state":"$state","counterparty":{"displayName":"bob","completedTrades":1,"online":false,"lastSeenAt":null,"typicalMinutes":4.5,"positivePct":100,"badges":[],"featuredBadges":1,"stage":"starter","tradedOverXmr":null,"imported":[],"disputes":{"won":0,"lost":0}},"methodId":"interac","amountAtomic":"1000000000000","fiatCents":"25000","lockedRate":{"currency":"CAD","centsPerXmr":"2500000"},"maxFiatCents":"200000","receivedAtomic":"1000000000000","confirmations":10,"releasable":true,"settling":${if (state == "settling") "\"release\"" else "null"},"dispute":${if (state == "disputed") """{"by":"buyer","at":"t"}""" else "null"},"takenAt":"2026-11-01T00:00:00.000Z","serverNow":"2026-11-01T00:30:00.000Z"}"""
+        fun tradeView(role: String, state: String, settling: String? = null) = """{"code":"$CODE","role":"$role","poster":"seller","state":"$state","counterparty":{"displayName":"bob","completedTrades":1,"online":false,"lastSeenAt":null,"typicalMinutes":4.5,"positivePct":100,"badges":[],"featuredBadges":1,"stage":"starter","tradedOverXmr":null,"imported":[],"disputes":{"won":0,"lost":0}},"methodId":"interac","amountAtomic":"$AMOUNT","fiatCents":"25000","lockedRate":{"currency":"CAD","centsPerXmr":"2500000"},"maxFiatCents":"200000","receivedAtomic":"$AMOUNT","confirmations":10,"releasable":true,"settling":${settling?.let { "\"$it\"" } ?: "null"},"dispute":${if (state == "disputed") """{"by":"buyer","at":"t"}""" else "null"},"takenAt":"2026-11-01T00:00:00.000Z","serverNow":"2026-11-01T00:30:00.000Z"}"""
     }
 }
