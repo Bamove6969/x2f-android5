@@ -81,6 +81,8 @@ data class TradeRoomUi(
     val release: TradeRoomReleaseUi,
     /** Ask the buyer to confirm and pin the payout address before anything pays it. */
     val payoutPrompt: Boolean,
+    /** The hold-to-sign button accepts a hold: [release] is Ready, nothing is running, the session is fine. */
+    val releaseEnabled: Boolean,
     val showMarkPaid: Boolean,
     val markPaidEnabled: Boolean,
     val markPaidBlockedText: String?,
@@ -105,7 +107,10 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
     val sessionBlocked = s.sessionProblem != null
     val release = when {
         trade == null || closed -> TradeRoomReleaseUi.Hidden
-        else -> releaseUiOf(s.releaseGate, trade.role)
+        else -> releaseUiOf(s.releaseGate, trade.role, startsSettlement(trade.role, trade.state, s.ruling))
+    }.let { r ->
+        // The gate is worked out at load; a later session problem must not leave "matches" on screen.
+        if (sessionBlocked && r is TradeRoomReleaseUi.Ready) TradeRoomReleaseUi.Blocked("session", releaseBlockText("session")) else r
     }
     val showMarkPaid = trade?.role == ROLE_BUYER && trade.state == "secured"
     return TradeRoomUi(
@@ -124,6 +129,7 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         ruling = ruling,
         release = release,
         payoutPrompt = payoutPromptOf(s),
+        releaseEnabled = release is TradeRoomReleaseUi.Ready && s.busy == null && !sessionBlocked,
         showMarkPaid = showMarkPaid,
         markPaidEnabled = showMarkPaid && s.canMarkPaid && s.busy == null,
         markPaidBlockedText = if (showMarkPaid) s.markPaidBlock?.let(::markPaidBlockText) else null,
@@ -157,7 +163,7 @@ internal fun rulingUiOf(r: RulingCheck): TradeRoomRulingUi = when (r) {
         paysYou = r.summary.paysThisDevice,
         headline = "Ruling verified on this device: ${r.summary.winner} wins (round ${r.summary.round})",
         detail = if (r.summary.paysThisDevice) {
-            "The signed payout set pays your pinned address."
+            "The signed payout set pays your address."
         } else {
             "The signed payout set does not pay your address."
         },
@@ -165,7 +171,16 @@ internal fun rulingUiOf(r: RulingCheck): TradeRoomRulingUi = when (r) {
     is RulingCheck.Refused -> TradeRoomRulingUi.Unverified(r.reason, rulingRefusalText(r.reason))
 }
 
-internal fun releaseUiOf(gate: ReleaseGate, role: String): TradeRoomReleaseUi = when (gate) {
+/**
+ * Whether [role]'s side builds the settlement others co-sign, so a missing one is worth explaining:
+ * the seller for a release, the verified winner for a ruling payout.
+ */
+internal fun startsSettlement(role: String, state: String, ruling: RulingCheck): Boolean = when (state) {
+    "disputed" -> ruling is RulingCheck.Verified && ruling.summary.winner == role
+    else -> role == ROLE_SELLER
+}
+
+internal fun releaseUiOf(gate: ReleaseGate, role: String, startsSettlement: Boolean = true): TradeRoomReleaseUi = when (gate) {
     is ReleaseGate.Ready -> TradeRoomReleaseUi.Ready(
         outcome = gate.outcome,
         actionLabel = when {
@@ -179,6 +194,8 @@ internal fun releaseUiOf(gate: ReleaseGate, role: String): TradeRoomReleaseUi = 
         // Not something to explain: there is simply nothing for this side to sign yet.
         gate.reason in QUIET_GATE_REASONS -> TradeRoomReleaseUi.Hidden
         gate.reason == "not-releasable" && role != ROLE_SELLER -> TradeRoomReleaseUi.Hidden
+        // The other side has not built the settlement yet: nothing for this side to do.
+        gate.reason == "no-settlement" && !startsSettlement -> TradeRoomReleaseUi.Hidden
         else -> TradeRoomReleaseUi.Blocked(gate.reason, releaseBlockText(gate.reason))
     }
 }
@@ -292,4 +309,23 @@ internal fun formatXmr(atomic: String): String? {
 internal fun formatFiat(cents: String, currency: String): String? {
     val v = cents.toBigIntegerOrNull()?.toBigDecimal() ?: return null
     return "${v.divide(HUNDRED).setScale(2).toPlainString()} $currency"
+}
+
+/**
+ * The press-and-hold state machine behind the hold-to-sign button, kept pure so it can be tested.
+ * A hold confirms only if it began while enabled, stayed down, and the button stayed enabled the
+ * whole time: disabling clears the hold, and re-enabling never brings it back (a new press is needed).
+ */
+data class HoldToSignState(val holding: Boolean = false) {
+    /** A finger went down. Ignored while disabled. */
+    fun press(enabled: Boolean): HoldToSignState = if (enabled) HoldToSignState(holding = true) else this
+
+    /** The finger lifted, or the gesture was cancelled. */
+    fun lift(): HoldToSignState = HoldToSignState(holding = false)
+
+    /** The button's enabled flag changed. Disabling drops any hold in progress. */
+    fun enabledChanged(enabled: Boolean): HoldToSignState = if (enabled) this else HoldToSignState(holding = false)
+
+    /** The countdown ran out: the new state and whether to confirm (only an unbroken, enabled hold). */
+    fun countdownFinished(enabled: Boolean): Pair<HoldToSignState, Boolean> = HoldToSignState(holding = false) to (holding && enabled)
 }

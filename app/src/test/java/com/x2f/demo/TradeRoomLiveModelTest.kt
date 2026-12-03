@@ -14,6 +14,7 @@ import com.x2f.demo.core.state.ReleaseGate
 import com.x2f.demo.core.state.RulingCheck
 import com.x2f.demo.core.state.RulingSummary
 import com.x2f.demo.model.DemoRoute
+import com.x2f.demo.ui.screens.HoldToSignState
 import com.x2f.demo.ui.screens.TradeRoomReleaseUi
 import com.x2f.demo.ui.screens.TradeRoomRulingUi
 import com.x2f.demo.ui.screens.TradeRoomStep
@@ -230,5 +231,72 @@ class TradeRoomLiveModelTest {
         val ui = tradeRoomUiOf(previewLiveTradeState())
         assertFalse(ui.payoutPrompt)
         assertTrue(ui.ruling is TradeRoomRulingUi.Verified)
+    }
+
+    @Test fun verified_buyer_ruling_not_paying_device_keeps_prompt() {
+        val ui = tradeRoomUiOf(
+            state(tradeState = "disputed") {
+                it.copy(promptPayoutConfirmation = true, ruling = RulingCheck.Verified(RulingSummary("buyer", 1, paysThisDevice = false)))
+            },
+        )
+        assertTrue(ui.payoutPrompt)
+    }
+
+    @Test fun release_enabled_only_when_ready_idle_and_session_ok() {
+        val ready = state(role = "seller", tradeState = "paid") { it.copy(releaseGate = ReleaseGate.Ready(EscrowOutcome.RELEASE)) }
+        assertTrue(tradeRoomUiOf(ready).releaseEnabled)
+        assertFalse(tradeRoomUiOf(ready.copy(busy = LiveTradeAction.SEND_CHAT)).releaseEnabled)
+        assertFalse(tradeRoomUiOf(state(role = "seller", tradeState = "paid") { it.copy(releaseGate = ReleaseGate.Blocked("no-balance")) }).releaseEnabled)
+
+        val blocked = tradeRoomUiOf(ready.copy(sessionProblem = LiveSessionProblem.Blocked(403, "banned")))
+        assertFalse(blocked.releaseEnabled)
+        // The "matches" card is replaced by the session text.
+        val b = blocked.release as TradeRoomReleaseUi.Blocked
+        assertEquals("session", b.reason)
+        assertEquals("Sign in again before signing anything.", b.detail)
+    }
+
+    @Test fun no_settlement_hidden_for_side_that_does_not_start_it() {
+        val gate = ReleaseGate.Blocked("no-settlement")
+        // Release: the seller starts it.
+        assertEquals(TradeRoomReleaseUi.Hidden, tradeRoomUiOf(state(role = "buyer", tradeState = "paid") { it.copy(releaseGate = gate) }).release)
+        assertTrue(tradeRoomUiOf(state(role = "seller", tradeState = "paid") { it.copy(releaseGate = gate) }).release is TradeRoomReleaseUi.Blocked)
+        // Ruling payout: the verified winner starts it.
+        val buyerWins = RulingCheck.Verified(RulingSummary("buyer", 1, paysThisDevice = true))
+        assertTrue(tradeRoomUiOf(state(role = "buyer", tradeState = "disputed") { it.copy(releaseGate = gate, ruling = buyerWins) }).release is TradeRoomReleaseUi.Blocked)
+        assertEquals(TradeRoomReleaseUi.Hidden, tradeRoomUiOf(state(role = "seller", tradeState = "disputed") { it.copy(releaseGate = gate, ruling = buyerWins) }).release)
+    }
+
+    @Test fun hold_completes_only_when_unbroken_and_enabled() {
+        val (_, confirm) = HoldToSignState().press(enabled = true).countdownFinished(enabled = true)
+        assertTrue(confirm)
+    }
+
+    @Test fun hold_never_confirms_without_a_press_or_after_lift() {
+        assertFalse(HoldToSignState().countdownFinished(enabled = true).second)
+        assertFalse(HoldToSignState().press(enabled = false).countdownFinished(enabled = true).second)
+        assertFalse(HoldToSignState().press(enabled = true).lift().countdownFinished(enabled = true).second)
+    }
+
+    @Test fun disable_or_reenable_during_hold_never_confirms() {
+        // Disabled mid-hold.
+        val disabled = HoldToSignState().press(enabled = true).enabledChanged(false)
+        assertFalse(disabled.holding)
+        assertFalse(disabled.countdownFinished(enabled = false).second)
+        // Disabled then re-enabled with no new press: the old hold is gone.
+        val reenabled = disabled.enabledChanged(true)
+        assertFalse(reenabled.holding)
+        assertFalse(reenabled.countdownFinished(enabled = true).second)
+        // The gesture was cancelled by the restart (lift from finally), then re-enabled.
+        assertFalse(HoldToSignState().press(true).enabledChanged(false).lift().enabledChanged(true).countdownFinished(true).second)
+        // Countdown finishing while disabled never confirms, even if the state still says holding.
+        assertFalse(HoldToSignState().press(enabled = true).countdownFinished(enabled = false).second)
+        // A fresh press after re-enable is a new, valid hold.
+        assertTrue(reenabled.press(enabled = true).countdownFinished(enabled = true).second)
+    }
+
+    @Test fun verified_ruling_detail_does_not_claim_pinning() {
+        val r = tradeRoomUiOf(state(tradeState = "disputed") { it.copy(ruling = RulingCheck.Verified(RulingSummary("buyer", 1, paysThisDevice = true))) }).ruling
+        assertEquals("The signed payout set pays your address.", (r as TradeRoomRulingUi.Verified).detail)
     }
 }

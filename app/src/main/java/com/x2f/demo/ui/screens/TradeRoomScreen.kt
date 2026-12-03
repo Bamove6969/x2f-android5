@@ -37,17 +37,20 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.tooling.preview.Preview
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.x2f.demo.core.network.LockedRateDto
 import com.x2f.demo.core.network.TradeViewDto
 import com.x2f.demo.core.network.TraderSummaryDto
@@ -265,8 +268,12 @@ fun TradeRoomScreen(
                         detectTapGestures(
                             onPress = {
                                 holding = true
-                                tryAwaitRelease()
-                                holding = false
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    // Also on cancellation (pointerInput restarted mid-hold).
+                                    holding = false
+                                }
                             }
                         )
                     },
@@ -716,7 +723,7 @@ fun TradeRoomLiveContent(
                 detail = rel.detail,
                 tint = x2f.caution,
             )
-            is TradeRoomReleaseUi.Ready -> {
+            is TradeRoomReleaseUi.Ready -> key(rel.outcome, rel.needsConfirmation) {
                 LiveStatusCard(
                     title = "PAYOUT SET · CHECKED ON THIS DEVICE",
                     headline = "The offered settlement matches the payout set this device computed.",
@@ -729,7 +736,7 @@ fun TradeRoomLiveContent(
                 )
                 HoldToSignButton(
                     label = rel.actionLabel,
-                    enabled = ui.busyLabel == null && !ui.sessionBlocked,
+                    enabled = ui.releaseEnabled,
                     onConfirmed = { onRelease(rel.needsConfirmation) },
                 )
             }
@@ -858,22 +865,30 @@ private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String) -> Unit) {
 @Composable
 private fun HoldToSignButton(label: String, enabled: Boolean, onConfirmed: () -> Unit) {
     val x2f = LocalX2fColors.current
-    var holding by remember { mutableStateOf(false) }
+    // HoldToSignState (TradeRoomLiveModel.kt): only an unbroken hold that stayed enabled confirms.
+    var hold by remember { mutableStateOf(HoldToSignState()) }
     var progress by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(holding, enabled) {
-        if (holding && enabled) {
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnConfirmed by rememberUpdatedState(onConfirmed)
+    LaunchedEffect(enabled) {
+        hold = hold.enabledChanged(enabled)
+    }
+    LaunchedEffect(hold.holding, enabled) {
+        if (hold.holding && enabled) {
             val steps = 30
             for (i in 1..steps) {
                 delay(35L)
                 progress = i / steps.toFloat()
             }
-            holding = false
+            val (next, confirm) = hold.countdownFinished(currentEnabled)
+            hold = next
             progress = 0f
-            onConfirmed()
+            if (confirm) currentOnConfirmed()
         } else {
             progress = 0f
         }
     }
+    val holding = hold.holding
     val animated by animateFloatAsState(targetValue = progress, label = "holdToSign")
     Box(
         modifier = Modifier
@@ -885,9 +900,13 @@ private fun HoldToSignButton(label: String, enabled: Boolean, onConfirmed: () ->
                 if (enabled) {
                     detectTapGestures(
                         onPress = {
-                            holding = true
-                            tryAwaitRelease()
-                            holding = false
+                            hold = hold.press(enabled)
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                // Also when the gesture is cancelled (pointerInput restarted mid-hold).
+                                hold = hold.lift()
+                            }
                         },
                     )
                 }
@@ -915,7 +934,7 @@ private fun HoldToSignButton(label: String, enabled: Boolean, onConfirmed: () ->
 }
 
 @Composable
-private fun LiveStatusCard(title: String, headline: String, detail: String, tint: androidx.compose.ui.graphics.Color) {
+private fun LiveStatusCard(title: String, headline: String, detail: String, tint: Color) {
     val x2f = LocalX2fColors.current
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -932,7 +951,7 @@ private fun LiveStatusCard(title: String, headline: String, detail: String, tint
 }
 
 @Composable
-private fun LiveNotice(text: String, tint: androidx.compose.ui.graphics.Color) {
+private fun LiveNotice(text: String, tint: Color) {
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = tint.copy(alpha = 0.13f),
