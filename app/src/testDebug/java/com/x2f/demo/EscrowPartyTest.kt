@@ -20,7 +20,10 @@ import com.x2f.demo.core.escrow.PartyState
 import com.x2f.demo.core.escrow.PartyStore
 import com.x2f.demo.core.escrow.SavedMultisigSession
 import com.x2f.demo.core.escrow.StagingEscrowWalletEngine
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -304,5 +307,59 @@ class EscrowPartyTest {
         withTimeout(5_000) { while (channels[0].party.failure == null) delay(10) }
         assertTrue(relay.getValue(ChatRole.BUYER).closed)
         channels.forEach { it.stop() }
+    }
+
+    /** An engine whose session creation (the start step) waits on [gate], then fails with [failWith] or goes on. */
+    private class GatedEngine(val gate: CompletableDeferred<Unit>, val failWith: Exception?, val entered: CompletableDeferred<Unit>) :
+        EscrowWalletEngine by StagingEscrowWalletEngine() {
+        override suspend fun createMultisigSession(): MultisigSession {
+            entered.complete(Unit)
+            gate.await()
+            failWith?.let { throw it }
+            return StagingEscrowWalletEngine(multisigSeed = { MessageDigest.getInstance("SHA-256").digest("wallet/gated".toByteArray()) }).createMultisigSession()
+        }
+    }
+
+    private fun stopDuringAStep(failWith: Exception?): List<String> = runBlocking(Dispatchers.Default) {
+        val relay = mutableMapOf<ChatRole, MemTransport>()
+        val t = MemTransport(ChatRole.BUYER, relay).also { relay[ChatRole.BUYER] = it }
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        val refusals = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val ch = EscrowPartyChannel.forParty(t, 50) { send, close ->
+            EscrowParty(
+                ChatRole.BUYER, channel, ids.getValue("buyer"), participants, GatedEngine(gate, failWith, entered),
+                object : PartyStore {
+                    override suspend fun load(): String? = null
+                    override suspend fun save(wire: String) {}
+                },
+                send, close,
+                object : PartyListener { override fun onReadyRefused(code: String) { refusals += code } },
+                resendMs = 50, resendMaxMs = 200,
+            )
+        }
+        ch.start(this)
+        withTimeout(5_000) { entered.await() }
+        val stopping = launch { ch.stop() }
+        delay(200)
+        // The start step is still running: stop() waits for it and has not failed the party yet.
+        assertTrue("stop() returned during a step", stopping.isActive)
+        assertEquals(emptyList<String>(), refusals.toList())
+        assertNull(ch.party.failure)
+        gate.complete(Unit)
+        withTimeout(5_000) { stopping.join() }
+        delay(100)
+        assertTrue(t.closed)
+        refusals.toList()
+    }
+
+    @Test
+    fun stopWaitsForAStepThatFailsAndReadyIsRefusedOnceWithItsError() {
+        assertEquals(listOf("daemon-unavailable"), stopDuringAStep(EscrowEngineException(EscrowEngineException.DAEMON_UNAVAILABLE)))
+    }
+
+    @Test
+    fun stopWaitsForAStepThatSucceedsThenFailsTheParty() {
+        assertEquals(listOf(PartyError.STOPPED), stopDuringAStep(null))
     }
 }

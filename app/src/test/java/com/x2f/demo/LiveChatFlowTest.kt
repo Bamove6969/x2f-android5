@@ -127,6 +127,12 @@ class LiveChatFlowTest {
 
     /** When set, a POST /key loses the race: this record lands first (the peer's) and the post is 409. */
     @Volatile private var peerWinsRace: JsonObject? = null
+
+    /**
+     * The API purged the chat: `all` its endpoints, or only `read` (GET envelopes) or `post` (POST
+     * envelopes), answer 410; `404`: all answer 404 `not-found` (not a purge).
+     */
+    @Volatile private var purge: String? = null
     private val envelopes = Collections.synchronizedList(mutableListOf<Env>())
     private var nextId = 100L
     private val pageSize = 2
@@ -177,6 +183,12 @@ class LiveChatFlowTest {
             when {
                 path == "/v1/trades/$TRADE" -> respond(TRADE_VIEW, HttpStatusCode.OK, json)
                 path == "/v1/trades/$TRADE/ruling-statement" -> respond("", HttpStatusCode.NoContent)
+                path.startsWith("/v1/chats/$chat") && (
+                    purge == "all" ||
+                        (purge == "read" && get && path == "/v1/chats/$chat/envelopes") ||
+                        (purge == "post" && !get && path == "/v1/chats/$chat/envelopes")
+                    ) -> err(HttpStatusCode.Gone, "chat-purged")
+                path.startsWith("/v1/chats/$chat") && purge == "404" -> err(HttpStatusCode.NotFound, "not-found")
                 path == "/v1/trades/$TRADE/chat" -> respond("""{"chat":"$chat","role":"buyer"}""", HttpStatusCode.OK, json)
                 path == "/v1/chats/$chat" -> {
                     val mine = if (hideMySignPublic) null else mySignPublicOverride ?: registered?.get("signPublic")?.jsonPrimitive?.content
@@ -799,6 +811,68 @@ class LiveChatFlowTest {
         await(other, "other device") { other.state.value.chatProblem == LiveChatProblem.OTHER_DEVICE }
         assertEquals(LiveActionResult.Refused(LiveChatProblem.OTHER_DEVICE), send(other, "hello"))
         assertEquals(1, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
+    }
+
+    // ----- purge (410 chat-purged) ----------------------------------------------------------------
+
+    /** What the vault holds for this chat: identity seed, record, state and receipts. */
+    private fun chatEntries() = chatVault.map.keys.filter {
+        it == "x2f.chat.identity.v1.$chat" || it == "x2f.chat.record.v1.$chat" || it == "x2f.chat.state.v2.$channel"
+    }.toSet()
+
+    /** A ready chat with a line sent: the vault holds its identity, record and state. */
+    private fun readyChatWithALine(): LiveTradeViewModel {
+        val vm = room()
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null }
+        assertEquals(LiveActionResult.Done, send(vm, "before the purge"))
+        assertEquals(setOf("x2f.chat.identity.v1.$chat", "x2f.chat.record.v1.$chat", "x2f.chat.state.v2.$channel"), chatEntries())
+        return vm
+    }
+
+    private fun assertPurged(vm: LiveTradeViewModel) {
+        await(vm, "purged") { vm.state.value.chatProblem == LiveChatProblem.PURGED }
+        assertEquals(emptySet<String>(), chatEntries())
+        // The lines already shown stay (web ChatPanel); nothing more is sent.
+        assertTrue(vm.state.value.messages.any { it.text == "before the purge" })
+    }
+
+    @Test
+    fun purge_onTheChatView_erasesTheIdentityRecordAndState_andReportsPurged() {
+        val vm = readyChatWithALine()
+        purge = "all"
+        vm.refresh()
+        assertPurged(vm)
+        val posts = count(HttpMethod.Post, "/v1/chats/$chat/envelopes")
+        assertEquals(LiveActionResult.Refused(LiveChatProblem.PURGED), send(vm, "after"))
+        assertEquals(posts, count(HttpMethod.Post, "/v1/chats/$chat/envelopes"))
+        assertEquals(emptySet<String>(), chatEntries())
+    }
+
+    @Test
+    fun purge_onTheEnvelopeRead_erasesTheChat_andReportsPurged() {
+        val vm = readyChatWithALine()
+        purge = "read"
+        vm.refresh()
+        assertPurged(vm)
+    }
+
+    @Test
+    fun purge_onAPost_erasesTheChat_andTheSendIsRefusedAsPurged() {
+        val vm = readyChatWithALine()
+        purge = "post"
+        assertEquals(LiveActionResult.Refused(LiveChatProblem.PURGED), send(vm, "after"))
+        assertPurged(vm)
+    }
+
+    @Test
+    fun aNon410RefusalKeepsTheChat() {
+        val vm = readyChatWithALine()
+        // A 404 (a block hides a chat the same way, and it may come back) is not a purge: nothing is erased.
+        purge = "404"
+        vm.refresh()
+        await(vm, "not found") { vm.state.value.chatProblem == "not-found" }
+        assertEquals(3, chatEntries().size)
     }
 
     private companion object {

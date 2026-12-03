@@ -7,6 +7,7 @@ import com.x2f.demo.core.network.X2fStreamState
 import com.x2f.demo.core.security.EscrowOutcome
 import com.x2f.demo.core.security.SENSITIVE_ROUTES
 import com.x2f.demo.core.state.LiveChatMessage
+import com.x2f.demo.core.state.LiveChatProblem
 import com.x2f.demo.core.state.LiveSessionProblem
 import com.x2f.demo.core.state.LiveTradeAction
 import com.x2f.demo.core.state.LiveTradeUiState
@@ -18,6 +19,7 @@ import com.x2f.demo.ui.screens.HoldToSignState
 import com.x2f.demo.ui.screens.TradeRoomReleaseUi
 import com.x2f.demo.ui.screens.TradeRoomRulingUi
 import com.x2f.demo.ui.screens.TradeRoomStep
+import com.x2f.demo.ui.screens.chatNoticeOf
 import com.x2f.demo.ui.screens.formatFiat
 import com.x2f.demo.ui.screens.formatXmr
 import com.x2f.demo.ui.screens.previewLiveTradeState
@@ -311,5 +313,45 @@ class TradeRoomLiveModelTest {
     @Test fun verified_ruling_detail_does_not_claim_pinning() {
         val r = tradeRoomUiOf(state(tradeState = "disputed") { it.copy(ruling = RulingCheck.Verified(RulingSummary("buyer", 1, paysThisDevice = true))) }).ruling
         assertEquals("The signed payout set pays your address.", (r as TradeRoomRulingUi.Verified).detail)
+    }
+
+    @Test fun chat_problem_is_shown_as_one_plain_line_and_hides_the_composer() {
+        val ready = tradeRoomUiOf(state())
+        assertNull(ready.chatNotice)
+        assertTrue(ready.canSendChat)
+        val expected = mapOf(
+            // Web ChatPanel's wording.
+            LiveChatProblem.SECURITY to ("Security check failed. Don't share payment details in this chat." to true),
+            LiveChatProblem.REFUSED to ("This chat couldn't be secured." to true),
+            LiveChatProblem.PENDING to ("Securing this chat…" to false),
+            LiveChatProblem.OTHER_DEVICE to ("This conversation is open on another device" to false),
+            LiveChatProblem.PURGED to ("This chat has been closed." to false),
+            "not-found" to ("This chat has been closed." to false),
+            LiveChatProblem.NETWORK to ("Couldn't open the chat. Check your connection and try again." to false),
+            LiveChatProblem.UNCONFIGURED to ("Chat isn't available in this version of the app." to false),
+            "rate-limited" to ("Couldn't open the chat. Check your connection and try again." to false),
+        )
+        for ((code, want) in expected) {
+            val ui = tradeRoomUiOf(state { it.copy(chatProblem = code) })
+            val notice = ui.chatNotice!!
+            assertEquals(code, notice.code)
+            assertEquals(code, want.first, notice.text)
+            assertEquals(code, want.second, notice.danger)
+            assertFalse(code, ui.canSendChat)
+            assertEquals(notice, chatNoticeOf(code))
+        }
+    }
+
+    @Test fun a_purged_chat_keeps_its_lines_on_screen() {
+        val ui = tradeRoomUiOf(
+            state {
+                it.copy(
+                    chatProblem = LiveChatProblem.PURGED,
+                    messages = listOf(LiveChatMessage("1", "seller", mine = false, at = "t1", text = "hi", privateLane = false)),
+                )
+            },
+        )
+        assertEquals(listOf("hi"), ui.messages.map { it.body })
+        assertEquals("This chat has been closed.", ui.chatNotice!!.text)
     }
 }

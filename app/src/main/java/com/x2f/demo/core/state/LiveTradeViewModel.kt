@@ -135,6 +135,12 @@ interface LiveChatCodec {
      * whose seals need it ([ProtocolLiveChatCodec.resynced]) refuse to seal until then.
      */
     suspend fun resynced(chat: String, highestOwnSeq: Long?) {}
+
+    /**
+     * The API answered 410 `chat-purged` for [chat] (web engine.ts `purging`): erase everything this
+     * device holds for it (identity, record, state, receipts). Default: a codec that holds nothing.
+     */
+    suspend fun purged(chat: String) {}
 }
 
 /**
@@ -499,6 +505,8 @@ class LiveTradeViewModel(
      */
     private suspend fun readChatLocked(chat: String, cold: Boolean): ChatRead {
         val status = chatCodec.refresh(chat)
+        // The refresh met a purge and the codec erased the chat: what this room held for it goes too.
+        if (status.problem == LiveChatProblem.PURGED) return purgedLocked(chat, erased = true)
         _state.update { it.copy(chatProblem = status.problem) }
         // As the web (engine.ts syncLocked): no session, no read. Envelopes read now could not be opened,
         // and moving the cursor past them would leave them unreadable once the session comes up.
@@ -512,7 +520,12 @@ class LiveTradeViewModel(
         val maxPages = if (cold) MAX_COLD_PAGES else MAX_ENVELOPE_PAGES
         var pages = 0
         while (pages++ < maxPages) {
-            val page = api.chat.envelopes(chat, after = after)
+            val page = try {
+                api.chat.envelopes(chat, after = after)
+            } catch (e: X2fApiException) {
+                if (LiveChatProblem.isPurged(e)) return purgedLocked(chat, erased = false)
+                throw e
+            }
             if (page.envelopes.isEmpty()) return ChatRead(true, highestOwn).also { lastEnvelopeId = cursor }
             val decoded = ArrayList<LiveChatMessage>(page.envelopes.size)
             for (env in page.envelopes) {
@@ -549,6 +562,27 @@ class LiveTradeViewModel(
             if (!page.more) return ChatRead(true, highestOwn)
         }
         return ChatRead(false, highestOwn)
+    }
+
+    /**
+     * The API purged [chat] (410 `chat-purged`): the codec erases this device's copy (unless the refresh
+     * already did), the room forgets its cursor and resync, and the chat shows as purged. The lines
+     * already on screen stay (web ChatPanel: the lines stay, the composer goes).
+     */
+    private suspend fun purgedLocked(chat: String, erased: Boolean): ChatRead {
+        if (!erased) {
+            try {
+                chatCodec.purged(chat)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Reported as purged all the same; what an erase left behind fails closed on the next read.
+            }
+        }
+        lastEnvelopeId = null
+        resyncedChat = null
+        _state.update { it.copy(chatProblem = LiveChatProblem.PURGED) }
+        return ChatRead(false, null, LiveChatProblem.PURGED)
     }
 
     /** [old] with [new] added by id (a known id gets the text it now opens to), in the server's id order. */
@@ -761,6 +795,10 @@ class LiveTradeViewModel(
                 if (attempt == 0 && e.status == 409 && e.error.code == STALE_SEQ) {
                     loadChat()
                     continue
+                }
+                if (LiveChatProblem.isPurged(e)) {
+                    chatLock.withLock { purgedLocked(chat, erased = false) }
+                    return@action LiveActionResult.Refused(LiveChatProblem.PURGED)
                 }
                 fail(e)
                 return@action LiveActionResult.Failed(e.error.code)

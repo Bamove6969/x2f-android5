@@ -68,12 +68,10 @@ object EscrowAddressCheck {
         confirmed: ConfirmedTradeRecord,
     ): LocalEscrowRecord {
         val record = check(derived, attestation, confirmed)
-        val existing = store.read(record.code)
-        if (existing != null) {
-            if (existing.role == record.role && existing.escrowAddress == record.escrowAddress && existing.ownAddress == record.ownAddress) return existing
-            throw EscrowAddressException(EscrowAddressException.ESCROW_DIFFERS)
-        }
-        store.put(record)
-        return record
+        // The read and the write happen under the store's lock: of two commits, one writes and the other
+        // sees its record (never an overwrite).
+        val existing = store.putIfAbsent(record) ?: return record
+        if (existing.role == record.role && existing.escrowAddress == record.escrowAddress && existing.ownAddress == record.ownAddress) return existing
+        throw EscrowAddressException(EscrowAddressException.ESCROW_DIFFERS)
     }
 }

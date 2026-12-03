@@ -63,10 +63,17 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
         )
     }
 
-    fun stop() {
+    /**
+     * party.ts stop(): no step starts after this; the transport closes (ending a pending read), a step
+     * already running finishes, and only then does the party fail with `stopped` (under the same mutex,
+     * so it never races that step over the failure or ready()'s settling). Never call it from inside a
+     * step (a [PartyListener] callback): it waits for that step.
+     */
+    suspend fun stop() {
         stopped = true
+        transport.close()
+        mutex.withLock { party.stop() }
         jobs.forEach { it.cancel() }
-        party.stop()
     }
 
     companion object {

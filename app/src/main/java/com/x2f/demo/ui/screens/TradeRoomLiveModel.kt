@@ -3,6 +3,7 @@ package com.x2f.demo.ui.screens
 import com.x2f.demo.core.network.X2fStreamState
 import com.x2f.demo.core.security.EscrowOutcome
 import com.x2f.demo.core.state.LiveChatMessage
+import com.x2f.demo.core.state.LiveChatProblem
 import com.x2f.demo.core.state.LiveSessionProblem
 import com.x2f.demo.core.state.LiveTradeAction
 import com.x2f.demo.core.state.LiveTradeUiState
@@ -60,6 +61,12 @@ sealed interface TradeRoomReleaseUi {
     data class Blocked(val reason: String, val detail: String) : TradeRoomReleaseUi
 }
 
+/**
+ * Why the chat has no session on this device ([LiveTradeUiState.chatProblem]), as one plain line.
+ * [danger]: a check failed (never "try again"); otherwise a state to wait out or a closed chat.
+ */
+data class TradeRoomChatNotice(val code: String, val text: String, val danger: Boolean)
+
 data class TradeRoomChatLine(val id: String, val header: String, val body: String, val mine: Boolean, val unreadable: Boolean)
 
 data class TradeRoomUi(
@@ -97,6 +104,8 @@ data class TradeRoomUi(
     val errorText: String?,
     val lastTxHash: String?,
     val messages: List<TradeRoomChatLine>,
+    /** Why the chat cannot be used on this device now, or null. */
+    val chatNotice: TradeRoomChatNotice?,
     val canSendChat: Boolean,
 )
 
@@ -147,7 +156,9 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         errorText = s.lastError?.let(::errorTextOf),
         lastTxHash = s.lastTxHash,
         messages = s.messages.map(::chatLineOf),
-        canSendChat = trade != null && !sessionBlocked && s.busy == null,
+        chatNotice = s.chatProblem?.let(::chatNoticeOf),
+        // As the web ChatPanel: the composer only while the chat is ready on this device.
+        canSendChat = trade != null && !sessionBlocked && s.busy == null && s.chatProblem == null,
     )
 }
 
@@ -295,6 +306,23 @@ private fun errorTextOf(code: String): String = when (code) {
     "payout-not-saved" -> "Not saved on this device. Try again."
     "payout-changed" -> "The payout address changed since it was shown. Check it again."
     else -> code
+}
+
+/** Web ChatPanel's copy where it has one (CHAT_CLOSED, OTHER_DEVICE, the security and refused lines). */
+internal const val CHAT_CLOSED = "This chat has been closed."
+internal const val CHAT_OTHER_DEVICE = "This conversation is open on another device"
+internal const val CHAT_CANT_OPEN = "Couldn't open the chat. Check your connection and try again."
+
+/** One plain line per [com.x2f.demo.core.state.LiveChatProblem] code; anything else is the web's "couldn't open". */
+internal fun chatNoticeOf(code: String): TradeRoomChatNotice = when (code) {
+    LiveChatProblem.SECURITY -> TradeRoomChatNotice(code, "Security check failed. Don't share payment details in this chat.", danger = true)
+    LiveChatProblem.REFUSED -> TradeRoomChatNotice(code, "This chat couldn't be secured.", danger = true)
+    LiveChatProblem.PENDING -> TradeRoomChatNotice(code, "Securing this chat…", danger = false)
+    LiveChatProblem.OTHER_DEVICE -> TradeRoomChatNotice(code, CHAT_OTHER_DEVICE, danger = false)
+    // A 410 purge erased this device's copy; the web shows it as a 404 does.
+    LiveChatProblem.PURGED, "not-found" -> TradeRoomChatNotice(code, CHAT_CLOSED, danger = false)
+    LiveChatProblem.UNCONFIGURED -> TradeRoomChatNotice(code, "Chat isn't available in this version of the app.", danger = false)
+    else -> TradeRoomChatNotice(code, CHAT_CANT_OPEN, danger = false)
 }
 
 private fun chatLineOf(m: LiveChatMessage) = TradeRoomChatLine(

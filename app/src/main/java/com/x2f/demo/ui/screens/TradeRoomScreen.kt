@@ -817,7 +817,10 @@ private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String) -> Unit) {
                 letterSpacing = 0.8.sp,
                 color = x2f.inkMuted,
             )
-            if (ui.messages.isEmpty()) {
+            ui.chatNotice?.let { notice ->
+                LiveNotice(text = notice.text, tint = if (notice.danger) x2f.danger else x2f.caution)
+            }
+            if (ui.messages.isEmpty() && ui.chatNotice == null) {
                 Text(text = "No messages yet.", fontSize = 13.sp, color = x2f.inkMuted)
             }
             ui.messages.forEach { msg ->
