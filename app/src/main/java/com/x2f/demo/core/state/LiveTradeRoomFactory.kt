@@ -3,6 +3,7 @@ package com.x2f.demo.core.state
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.x2f.demo.BuildConfig
+import com.x2f.demo.core.crypto.ChatSodium
 import com.x2f.demo.core.crypto.Ed25519RulingVerifier
 import com.x2f.demo.core.crypto.JcaEd25519RulingVerifier
 import com.x2f.demo.core.escrow.EscrowWalletEngine
@@ -38,11 +39,12 @@ import kotlinx.coroutines.cancel
  *                    only and signs nothing real; the native engine fails closed when libx2f_monero.so is
  *                    not packaged.
  *  - escrow:         DeviceLiveTradeEscrowSource over LocalEscrowStore (KeystoreVault).
- *  - chat:           UnavailableLiveChatCodec. The real codec (ProtocolLiveChatCodec, envelope v2 byte-for-byte
- *                    the web's) is ready but needs a LiveChatSession per chat, and this device cannot make one
- *                    yet: nothing here verifies the moderation attestation (the participants' keys), registers
- *                    the chat identity, or fetches/creates and verifies the signed key record (TK). Wire it in
- *                    once those land; never with keys taken from the API unverified.
+ *  - chat:           ONE LiveTradeChatCodec over the vault for every room (one lock, one set of sessions):
+ *                    ProtocolLiveChatCodec (envelope v2, byte-for-byte the web's) over ApiLiveChatSessionSource,
+ *                    which registers the chat identity (seed in the vault), verifies the moderation
+ *                    attestation against the build's modSigningPublic and gets or makes the signed key record
+ *                    (LiveChatSessions.kt). A build without that key, or a graph without a chat vault, gets
+ *                    UnavailableLiveChatCodec: chat stays off, never plaintext or demo lines.
  *  - modSigningPublic and the fee/payroll wallets: build config only, never the API (web: VITE_MOD_SIGNING_PUBLIC,
  *                    VITE_FEE_WALLET, VITE_PAYROLL_WALLET in apps/web/src/escrow/worker.ts).
  *  - payoutPins:     ONE PayoutPinStore(keystoreVault.asPayoutPinVault()) shared by every room.
@@ -223,12 +225,23 @@ class LiveTradeGraph(
             baseUrlProvider: () -> String,
             scope: CoroutineScope,
             config: LiveTradeConfig = LiveTradeConfig.fromBuildConfig(),
-        ): LiveTradeGraph = create(vault.asPayoutPinVault(), vault.asLocalEscrowVault(), api, cookies, baseUrlProvider, scope, config)
+        ): LiveTradeGraph = create(
+            vault.asPayoutPinVault(),
+            vault.asLocalEscrowVault(),
+            api,
+            cookies,
+            baseUrlProvider,
+            scope,
+            config,
+            chatVault = vault.asLiveChatVault(),
+        )
 
         /**
          * Wiring on the given vaults. The stream runs in [scope] (the app ViewModel's) and shares the server
          * URL ([baseUrlProvider]) and cookie jar; each room runs in a child of [scope]. [connector] replaces
          * the stream's Ktor connector (tests); when null, its HTTP client is made here and closed by [close].
+         * [chatVault] holds the chat identities, records and states (null: chat stays off); [chatClock]
+         * and [chatSeed] are this device's clock and a new identity seed (tests pin them).
          */
         fun create(
             pinVault: PayoutPinVault,
@@ -240,6 +253,9 @@ class LiveTradeGraph(
             config: LiveTradeConfig,
             connector: SseConnector? = null,
             walletFactory: () -> EscrowWalletEngine = { selectEscrowWalletEngine(WalletEngineMode.NATIVE_MONERO_JNI) },
+            chatVault: LiveChatVault? = null,
+            chatClock: () -> Long = System::currentTimeMillis,
+            chatSeed: () -> ByteArray = { ChatSodium.randomBytes(32) },
         ): LiveTradeGraph {
             val streamClient = if (connector == null) X2fEventStream.createHttpClient() else null
             val stream = X2fEventStream(connector ?: KtorSseConnector(streamClient!!, baseUrlProvider, cookies::cookieHeaderFor))
@@ -247,7 +263,7 @@ class LiveTradeGraph(
                 api = api,
                 events = stream.asLiveTradeEventSource(),
                 escrow = DeviceLiveTradeEscrowSource(LocalEscrowStore(escrowVault)),
-                chatCodec = UnavailableLiveChatCodec,
+                chatCodec = LiveTradeChatCodec.over(api.chat, chatVault, config.modSigningPublicHex, chatClock, chatSeed),
                 config = config,
                 payoutPins = PayoutPinStore(pinVault),
                 walletFactory = walletFactory,
