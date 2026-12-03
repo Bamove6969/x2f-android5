@@ -19,7 +19,11 @@ import io.ktor.http.headersOf
 import java.io.IOException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
@@ -27,6 +31,8 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,7 +45,7 @@ class X2fEventStreamTest {
     private data class Line(val text: String, val afterMs: Long = 0)
 
     private sealed interface Step {
-        data class Status(val code: Int, val retryAfterSeconds: Long? = null) : Step
+        data class Status(val code: Int, val retryAfterSeconds: Long? = null, val body: String? = null) : Step
         /** A 200 stream; ends with EOF, or hangs silently when [hang]. */
         data class Stream(val lines: List<Line>, val hang: Boolean = false) : Step
         data object Fail : Step
@@ -55,7 +61,10 @@ class X2fEventStreamTest {
             lastEventIds += lastEventId
             when (val step = queue.removeFirstOrNull() ?: Step.Fail) {
                 Step.Fail -> throw IOException("connection refused")
-                is Step.Status -> handler(SseResponse(step.code, step.retryAfterSeconds, SseLineSource { null }))
+                is Step.Status -> {
+                    val lines = step.body?.lines().orEmpty().iterator()
+                    handler(SseResponse(step.code, step.retryAfterSeconds, SseLineSource { if (lines.hasNext()) lines.next() else null }))
+                }
                 is Step.Stream -> {
                     val it = step.lines.iterator()
                     handler(
@@ -221,8 +230,30 @@ class X2fEventStreamTest {
         assertTrue(waits.size >= 6)
         waits.forEach { w ->
             val full = minOf(60_000L, 3_000L shl (w.attempt - 1).coerceAtMost(20))
-            assertTrue("attempt ${w.attempt}: ${w.delayMs}", w.delayMs in maxOf(3_000L, full / 2)..full)
+            // Below: never under retry. Above: the exponential delay, or retry + retry/2 when the
+            // jitter lands on the floor (always so for attempt 1).
+            assertTrue("attempt ${w.attempt}: ${w.delayMs}", w.delayMs in maxOf(3_000L, full / 2)..maxOf(full, 4_500L))
         }
+    }
+
+    @Test
+    fun firstRetryIsSpreadAboveRetryNeverBelow() = runTest {
+        // Many clients cut by one server restart: the first retry is retry + 0..retry/2, not all at 3 s.
+        val firstWaits = (1..200).map { seed ->
+            val connector = FakeConnector(this, listOf(Step.Stream(listOf(Line("retry: 3000"), Line("")))))
+            val s = X2fEventStream(connector, X2fEventStreamConfig(jitter = 0.5), random = kotlin.random.Random(seed), nowMs = { testScheduler.currentTime })
+            val out = mutableListOf<X2fStreamSignal>()
+            withTimeout(60_000) { s.connect().take(5).toList(out) } // Connecting, Connected, Resync, Waiting, Connecting
+            out.states().filterIsInstance<X2fStreamState.Waiting>().first().delayMs
+        }
+        assertTrue(firstWaits.all { it in 3_000L..4_500L })
+        assertTrue("jitter must spread the first retry: ${firstWaits.toSet().size}", firstWaits.toSet().size > 50)
+        // A Retry-After floor is spread above too, never below.
+        val busy = FakeConnector(this, listOf(Step.Status(429, retryAfterSeconds = 120)))
+        val s = X2fEventStream(busy, X2fEventStreamConfig(jitter = 0.5), random = kotlin.random.Random(1), nowMs = { testScheduler.currentTime })
+        val out = mutableListOf<X2fStreamSignal>()
+        withTimeout(60_000) { s.connect().take(2).toList(out) }
+        assertTrue((out.states()[1] as X2fStreamState.Waiting).delayMs in 120_000L..121_500L)
     }
 
     @Test
@@ -258,10 +289,83 @@ class X2fEventStreamTest {
         val connector = FakeConnector(this, listOf(Step.Fail, Step.Status(401)))
         val s = stream(connector)
         val out = mutableListOf<X2fStreamSignal>()
-        s.connect().toList(out) // completes on its own
-        assertEquals(X2fStreamState.LoggedOut, out.states().last())
+        // Completes on its own; bounded so a regression (retrying a 401) fails instead of running forever.
+        withTimeout(600_000) { s.connect().take(20).toList(out) }
+        assertEquals(X2fStreamState.LoggedOut(null), out.states().last())
         assertEquals(2, connector.connectTimes.size)
         assertTrue(out.resyncs().isEmpty())
+    }
+
+    @Test
+    fun unauthorizedCarriesErrorCodeForSessionProof() = runTest {
+        val connector = FakeConnector(this, listOf(Step.Status(401, body = """{"error":"session-proof-required"}""")))
+        val out = mutableListOf<X2fStreamSignal>()
+        withTimeout(60_000) { stream(connector).connect().take(20).toList(out) }
+        val last = out.states().last() as X2fStreamState.LoggedOut
+        assertEquals("session-proof-required", last.errorCode)
+        assertTrue(last.needsSessionProof)
+        assertEquals(1, connector.connectTimes.size)
+        assertFalse(X2fStreamState.LoggedOut("not-authenticated").needsSessionProof)
+    }
+
+    @Test
+    fun terminal403CodesStopAsBlocked() = runTest {
+        val codes = listOf(
+            "terms-required", "account-disabled", "banned", "second-method-required",
+            "recovery-session", "wrong-account-kind", "owner-only", "forbidden",
+        )
+        assertEquals(codes.toSet(), X2fStreamState.TERMINAL_403_CODES)
+        assertFalse("recovery-hold clears with time", "recovery-hold" in X2fStreamState.TERMINAL_403_CODES)
+        for (code in codes) {
+            val body = if (code == "banned") """{"kind":"site","reasonCode":"fraud","until":null,"error":"banned"}""" else """{"error":"$code"}"""
+            val connector = FakeConnector(this, listOf(Step.Status(403, body = body)))
+            val s = stream(connector)
+            val out = mutableListOf<X2fStreamSignal>()
+            withTimeout(600_000) { s.connect().take(20).toList(out) }
+            assertEquals(code, X2fStreamState.Blocked(403, code), out.states().last())
+            assertEquals(code, 1, connector.connectTimes.size)
+            assertTrue(out.states().none { it is X2fStreamState.Waiting })
+        }
+    }
+
+    @Test
+    fun blockedStateSurvivesJobCompletion() = runTest {
+        val connector = FakeConnector(this, listOf(Step.Status(403, body = """{"error":"terms-required"}""")))
+        val s = stream(connector)
+        val owner = kotlinx.coroutines.CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
+        val job = s.start(owner)
+        runCurrent()
+        assertTrue(job.isCompleted)
+        assertEquals(X2fStreamState.Blocked(403, "terms-required"), s.state.value)
+        s.stop()
+        assertEquals(X2fStreamState.Blocked(403, "terms-required"), s.state.value)
+        owner.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
+
+    @Test
+    fun other403sRetryAndWaitingCarriesStatusAndCode() = runTest {
+        val connector = FakeConnector(
+            this,
+            listOf(
+                Step.Status(403, body = """{"error":"recovery-hold","holdUntil":"2026-12-04T00:00:00.000Z"}"""),
+                Step.Status(503, body = "<html>gateway</html>"),
+                Step.Stream(emptyList(), hang = true),
+            ),
+        )
+        val out = collect(stream(connector), 60_000)
+        val waits = out.states().filterIsInstance<X2fStreamState.Waiting>()
+        assertEquals(listOf(403 to "recovery-hold", 503 to null), waits.map { it.httpStatus to it.errorCode })
+        assertTrue(waits.all { it.reason == X2fStreamState.Reason.HTTP_ERROR })
+        assertEquals(3, connector.connectTimes.size)
+    }
+
+    @Test
+    fun busyWaitingCarriesCode() = runTest {
+        val connector = FakeConnector(this, listOf(Step.Status(429, body = """{"error":"busy"}"""), Step.Stream(emptyList(), hang = true)))
+        val wait = collect(stream(connector), 40_000).states().filterIsInstance<X2fStreamState.Waiting>().single()
+        assertEquals(X2fStreamState.Reason.BUSY, wait.reason)
+        assertEquals(429, wait.httpStatus)
+        assertEquals("busy", wait.errorCode)
     }
 
     @Test
@@ -329,6 +433,73 @@ class X2fEventStreamTest {
         assertEquals(X2fStreamState.Idle, s.state.value)
         assertEquals(1, connector.connectTimes.size)
         collector.cancel()
+    }
+
+    @Test
+    fun stopThenStartDoesNotLeaveStateIdle() = runTest {
+        val connector = FakeConnector(this, List(40) { Step.Stream(emptyList(), hang = true) })
+        val s = stream(connector)
+        val parent = kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job])
+        // Queued dispatch: a cancelled job of this scope completes only on the next runCurrent().
+        val queued = kotlinx.coroutines.CoroutineScope(coroutineContext + parent)
+        // Eager dispatch: a job of this scope connects inside start(), before the old one has completed.
+        val eager = kotlinx.coroutines.CoroutineScope(coroutineContext + UnconfinedTestDispatcher(testScheduler) + parent)
+        repeat(10) { i ->
+            s.stop()
+            s.start(queued)
+            runCurrent()
+            assertEquals("round $i (queued)", X2fStreamState.Connected, s.state.value)
+            s.stop()
+            assertEquals(X2fStreamState.Idle, s.state.value)
+            s.start(eager)
+            assertEquals("round $i (eager, before old job completes)", X2fStreamState.Connected, s.state.value)
+            runCurrent() // the replaced job's completion runs now
+            assertEquals("round $i (eager, after old job completed)", X2fStreamState.Connected, s.state.value)
+        }
+        s.stop()
+        runCurrent()
+        assertEquals(X2fStreamState.Idle, s.state.value)
+        parent.cancel()
+    }
+
+    @Test
+    fun lateSubscriberStillGetsResync() = runTest {
+        val connector = FakeConnector(this, listOf(Step.Stream(emptyList(), hang = true)))
+        val s = stream(connector)
+        assertNull(s.resync.value)
+        val owner = kotlinx.coroutines.CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
+        s.start(owner)
+        runCurrent() // opened and emitted its Resync with nobody subscribed
+        assertEquals(X2fStreamState.Connected, s.state.value)
+        val late = withTimeout(1_000) { s.resync.first { it != null } }
+        assertNotNull(late)
+        assertFalse(late!!.reconnect)
+        assertEquals(1L, late.connection)
+        owner.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
+
+    @Test
+    fun resyncStateTakesEveryReconnect() = runTest {
+        val connector = FakeConnector(this, listOf(Step.Stream(emptyList()), Step.Stream(emptyList(), hang = true)))
+        val s = stream(connector)
+        val owner = kotlinx.coroutines.CoroutineScope(coroutineContext + kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job]))
+        s.start(owner)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(X2fStreamSignal.Resync(reconnect = true, connection = 2), s.resync.value)
+        owner.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
+
+    @Test
+    fun parserIsPerCollection() = runTest {
+        // The first collection learns `retry: 20000`; a later (or concurrent) collection must start
+        // from the configured 3 s, not inherit the other one's parser.
+        val connector = FakeConnector(this, listOf(Step.Stream(listOf(Line("retry: 20000"), Line("")))))
+        val s = stream(connector)
+        val first = collect(s, 1_000).states().filterIsInstance<X2fStreamState.Waiting>().single()
+        assertEquals(20_000L, first.delayMs)
+        val second = collect(s, 1_000).states().filterIsInstance<X2fStreamState.Waiting>().single()
+        assertEquals(3_000L, second.delayMs) // this connect failed (queue empty): initial retry
     }
 
     // ---- Ktor transport over MockEngine ----------------------------------------------------------
