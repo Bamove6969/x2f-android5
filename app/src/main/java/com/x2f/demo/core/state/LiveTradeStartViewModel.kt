@@ -142,7 +142,7 @@ sealed interface LiveTradeStartState {
 
     data class HandingOff(val summary: TradeStartSummary) : LiveTradeStartState
 
-    /** The escrow runtime refused or failed to start. Retry hands it over again. */
+    /** The escrow runtime refused or failed to start ([errorCode] is a fixed code, never the runtime's message). Retry hands it over again. */
     data class EscrowFailed(val summary: TradeStartSummary, val errorCode: String) : LiveTradeStartState
 
     /** Recorded, checked and handed to the escrow runtime: open the trade room. */
@@ -291,8 +291,10 @@ class LiveTradeStartViewModel(
             starter.start(r.code, r)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            _state.value = LiveTradeStartState.EscrowFailed(summary, e.message ?: "escrow-failed")
+        } catch (_: Exception) {
+            // A fixed code, never the starter's message: an escrow runtime's error may carry an address,
+            // a key or other secret text, and the state is shown on screen. Nothing is logged.
+            _state.value = LiveTradeStartState.EscrowFailed(summary, ESCROW_FAILED)
             return
         }
         _state.value = LiveTradeStartState.Started(summary)
@@ -303,6 +305,9 @@ class LiveTradeStartViewModel(
         const val ESCROW_RUNTIME_MISSING = "escrow-runtime-missing"
         const val BUILD_UNCONFIGURED = "build-unconfigured"
         const val NETWORK = "network"
+
+        /** [LiveTradeStartState.EscrowFailed]'s code whatever the starter threw (its message is never shown). */
+        const val ESCROW_FAILED = "escrow-failed"
 
         private val QUOTE_MOVED = setOf("price-changed", "lien-recovery-changed", "fee-owed-changed")
 
