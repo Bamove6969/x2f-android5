@@ -18,13 +18,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -42,53 +46,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.x2f.demo.core.catalog.FiatCurrency
+import com.x2f.demo.core.catalog.PaymentCatalog
 import com.x2f.demo.model.DemoFixtures
 import com.x2f.demo.model.DemoOffer
 import com.x2f.demo.model.TradeSide
 import com.x2f.demo.ui.theme.LocalX2fColors
 
 private const val ALL_METHODS = "All methods"
-
-private data class CurrencyOption(
-    val code: String,
-    val symbol: String,
-    val spotRate: Double,
-)
-
-private data class PaymentMethodOption(
-    val name: String,
-    val currencies: Set<String>,
-)
-
-private val CurrencyOptions = listOf(
-    CurrencyOption("CAD", "$", 248.40),
-    CurrencyOption("USD", "$", 181.20),
-    CurrencyOption("EUR", "€", 167.90),
-    CurrencyOption("GBP", "£", 143.50),
-    CurrencyOption("AUD", "A$", 274.60),
-)
-
-private val AllCurrencies = setOf("CAD", "USD", "EUR", "GBP", "AUD")
-
-private val PaymentMethodCatalog = listOf(
-    PaymentMethodOption("Interac e-Transfer", setOf("CAD")),
-    PaymentMethodOption("SEPA Instant", setOf("EUR")),
-    PaymentMethodOption("SEPA", setOf("EUR")),
-    PaymentMethodOption("Zelle", setOf("USD")),
-    PaymentMethodOption("Cash App", setOf("USD")),
-    PaymentMethodOption("Faster Payments", setOf("GBP")),
-    PaymentMethodOption("PayID / OSKO", setOf("AUD")),
-    PaymentMethodOption("Cash by mail", AllCurrencies),
-    PaymentMethodOption("Cash in person", AllCurrencies),
-    PaymentMethodOption("Wise", AllCurrencies),
-    PaymentMethodOption("Bank Wire", AllCurrencies),
-    PaymentMethodOption("Gift card", setOf("CAD", "USD", "GBP", "AUD")),
-)
 
 @Composable
 fun BrowseScreen(
@@ -101,15 +73,61 @@ fun BrowseScreen(
     var methodFilter by remember { mutableStateOf(ALL_METHODS) }
     var currencyExpanded by remember { mutableStateOf(false) }
     var methodExpanded by remember { mutableStateOf(false) }
+    var currencyQuery by remember { mutableStateOf("") }
+    var methodQuery by remember { mutableStateOf("") }
 
     val activeCurrency = remember(selectedCurrency) {
-        CurrencyOptions.first { it.code == selectedCurrency }
+        PaymentCatalog.currencyByCode(selectedCurrency)
     }
     val availableMethods = remember(selectedCurrency) {
-        PaymentMethodCatalog.filter { selectedCurrency in it.currencies }
+        PaymentCatalog.availableFor(selectedCurrency)
     }
     val unavailableMethods = remember(selectedCurrency) {
-        PaymentMethodCatalog.filter { selectedCurrency !in it.currencies }
+        PaymentCatalog.unavailableFor(selectedCurrency)
+    }
+    val filteredTopCurrencies = remember(currencyQuery) {
+        val q = currencyQuery.trim()
+        PaymentCatalog.currencies.filter { currency ->
+            currency.isTop && (
+                q.isEmpty() ||
+                    currency.code.contains(q, ignoreCase = true) ||
+                    currency.name.contains(q, ignoreCase = true)
+                )
+        }
+    }
+    val filteredGlobalCurrencies = remember(currencyQuery) {
+        val q = currencyQuery.trim()
+        PaymentCatalog.currencies.filter { currency ->
+            !currency.isTop && (
+                q.isEmpty() ||
+                    currency.code.contains(q, ignoreCase = true) ||
+                    currency.name.contains(q, ignoreCase = true)
+                )
+        }
+    }
+    val filteredAvailableMethods = remember(availableMethods, methodQuery) {
+        val q = methodQuery.trim()
+        if (q.isEmpty()) {
+            availableMethods
+        } else {
+            availableMethods.filter { method ->
+                method.label.contains(q, ignoreCase = true) ||
+                    method.code.contains(q, ignoreCase = true) ||
+                    method.category.label.contains(q, ignoreCase = true)
+            }
+        }
+    }
+    val filteredUnavailableMethods = remember(unavailableMethods, methodQuery) {
+        val q = methodQuery.trim()
+        if (q.isEmpty()) {
+            unavailableMethods
+        } else {
+            unavailableMethods.filter { method ->
+                method.label.contains(q, ignoreCase = true) ||
+                    method.code.contains(q, ignoreCase = true) ||
+                    method.category.label.contains(q, ignoreCase = true)
+            }
+        }
     }
     val filtered = remember(side, methodFilter) {
         DemoFixtures.offers.filter { offer ->
@@ -137,7 +155,7 @@ fun BrowseScreen(
                         color = x2f.ink,
                     )
                     Text(
-                        text = "1 XMR = ${activeCurrency.symbol}${"%.2f".format(activeCurrency.spotRate)} ${activeCurrency.code} spot",
+                        text = "1 XMR = ${activeCurrency.symbol}${"%.2f".format(activeCurrency.demoSpotXmr)} ${activeCurrency.code} spot",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp,
                         color = x2f.inkMuted,
@@ -237,62 +255,96 @@ fun BrowseScreen(
 
                     DropdownMenu(
                         expanded = currencyExpanded,
-                        onDismissRequest = { currencyExpanded = false },
+                        onDismissRequest = {
+                            currencyExpanded = false
+                            currencyQuery = ""
+                        },
                         containerColor = x2f.surfaceRaised,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .widthIn(min = 240.dp)
+                            .heightIn(max = 420.dp),
                     ) {
-                        CurrencyOptions.forEach { option ->
-                            val isSelected = option.code == selectedCurrency
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = option.code,
-                                            color = if (isSelected) x2f.moneroInk else x2f.ink,
-                                            fontSize = 14.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        )
-                                        Text(
-                                            text = "${option.symbol}${"%.2f".format(option.spotRate)}",
-                                            fontFamily = FontFamily.Monospace,
-                                            color = x2f.inkMuted,
-                                            fontSize = 12.sp,
-                                        )
-                                    }
-                                },
-                                trailingIcon = if (isSelected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Filled.Check,
-                                            contentDescription = null,
-                                            tint = x2f.monero,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                } else {
-                                    null
-                                },
-                                onClick = {
-                                    selectedCurrency = option.code
-                                    if (methodFilter != ALL_METHODS) {
-                                        val selectedMethodOption = PaymentMethodCatalog.firstOrNull {
-                                            it.name == methodFilter
+                        DropdownSearchField(
+                            query = currencyQuery,
+                            onQueryChange = { currencyQuery = it },
+                            placeholder = "Search currency…",
+                        )
+
+                        if (filteredTopCurrencies.isNotEmpty()) {
+                            Text(
+                                text = "TOP CURRENCIES",
+                                color = x2f.inkMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.6.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                            filteredTopCurrencies.forEach { option ->
+                                CurrencyDropdownItem(
+                                    option = option,
+                                    isSelected = option.code == selectedCurrency,
+                                    onClick = {
+                                        selectedCurrency = option.code
+                                        if (methodFilter != ALL_METHODS) {
+                                            val stillAvailable = PaymentCatalog
+                                                .availableFor(option.code)
+                                                .any { it.label == methodFilter }
+                                            if (!stillAvailable) {
+                                                methodFilter = ALL_METHODS
+                                            }
                                         }
-                                        if (selectedMethodOption == null || option.code !in selectedMethodOption.currencies) {
-                                            methodFilter = ALL_METHODS
+                                        currencyExpanded = false
+                                        currencyQuery = ""
+                                    },
+                                )
+                            }
+                        }
+
+                        if (filteredTopCurrencies.isNotEmpty() && filteredGlobalCurrencies.isNotEmpty()) {
+                            HorizontalDivider(
+                                color = x2f.line.copy(alpha = 0.25f),
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        }
+
+                        if (filteredGlobalCurrencies.isNotEmpty()) {
+                            Text(
+                                text = "ALL CURRENCIES (A–Z)",
+                                color = x2f.inkMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.6.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                            filteredGlobalCurrencies.forEach { option ->
+                                CurrencyDropdownItem(
+                                    option = option,
+                                    isSelected = option.code == selectedCurrency,
+                                    onClick = {
+                                        selectedCurrency = option.code
+                                        if (methodFilter != ALL_METHODS) {
+                                            val stillAvailable = PaymentCatalog
+                                                .availableFor(option.code)
+                                                .any { it.label == methodFilter }
+                                            if (!stillAvailable) {
+                                                methodFilter = ALL_METHODS
+                                            }
                                         }
-                                    }
-                                    currencyExpanded = false
-                                },
-                                modifier = if (isSelected) {
-                                    Modifier.background(x2f.monero.copy(alpha = 0.12f))
-                                } else {
-                                    Modifier
-                                },
+                                        currencyExpanded = false
+                                        currencyQuery = ""
+                                    },
+                                )
+                            }
+                        }
+
+                        if (filteredTopCurrencies.isEmpty() && filteredGlobalCurrencies.isEmpty()) {
+                            Text(
+                                text = "No matching currencies",
+                                color = x2f.inkMuted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             )
                         }
                     }
@@ -348,49 +400,64 @@ fun BrowseScreen(
 
                     DropdownMenu(
                         expanded = methodExpanded,
-                        onDismissRequest = { methodExpanded = false },
+                        onDismissRequest = {
+                            methodExpanded = false
+                            methodQuery = ""
+                        },
                         containerColor = x2f.surfaceRaised,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.35f)),
-                        modifier = Modifier.heightIn(max = 420.dp),
+                        modifier = Modifier
+                            .widthIn(min = 280.dp)
+                            .heightIn(max = 420.dp),
                     ) {
-                        // 1. All methods (always selectable)
-                        val allSelected = methodFilter == ALL_METHODS
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = ALL_METHODS,
-                                    color = if (allSelected) x2f.moneroInk else x2f.ink,
-                                    fontSize = 14.sp,
-                                    fontWeight = if (allSelected) FontWeight.Bold else FontWeight.Medium,
-                                )
-                            },
-                            trailingIcon = if (allSelected) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Filled.Check,
-                                        contentDescription = null,
-                                        tint = x2f.monero,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                methodFilter = ALL_METHODS
-                                methodExpanded = false
-                            },
-                            modifier = if (allSelected) {
-                                Modifier.background(x2f.monero.copy(alpha = 0.12f))
-                            } else {
-                                Modifier
-                            },
+                        DropdownSearchField(
+                            query = methodQuery,
+                            onQueryChange = { methodQuery = it },
+                            placeholder = "Search 124 methods…",
                         )
 
-                        // 2. Section header: AVAILABLE FOR $selectedCurrency
+                        // 1. All methods (always selectable when query matches or is empty)
+                        val trimmedQuery = methodQuery.trim()
+                        if (trimmedQuery.isEmpty() || ALL_METHODS.contains(trimmedQuery, ignoreCase = true)) {
+                            val allSelected = methodFilter == ALL_METHODS
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = ALL_METHODS,
+                                        color = if (allSelected) x2f.moneroInk else x2f.ink,
+                                        fontSize = 14.sp,
+                                        fontWeight = if (allSelected) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                },
+                                trailingIcon = if (allSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = null,
+                                            tint = x2f.monero,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    methodFilter = ALL_METHODS
+                                    methodExpanded = false
+                                    methodQuery = ""
+                                },
+                                modifier = if (allSelected) {
+                                    Modifier.background(x2f.monero.copy(alpha = 0.12f))
+                                } else {
+                                    Modifier
+                                },
+                            )
+                        }
+
+                        // 2. Section header: AVAILABLE FOR $selectedCurrency (N)
                         Text(
-                            text = "AVAILABLE FOR $selectedCurrency",
+                            text = "AVAILABLE FOR $selectedCurrency (${filteredAvailableMethods.size})",
                             color = x2f.escrow,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -399,15 +466,17 @@ fun BrowseScreen(
                         )
 
                         // 3. Available payment methods
-                        availableMethods.forEach { method ->
-                            val isSelected = methodFilter == method.name
+                        filteredAvailableMethods.forEach { method ->
+                            val isSelected = methodFilter == method.label
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = method.name,
+                                        text = method.label,
                                         color = if (isSelected) x2f.moneroInk else x2f.ink,
                                         fontSize = 14.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 },
                                 trailingIcon = if (isSelected) {
@@ -423,8 +492,9 @@ fun BrowseScreen(
                                     null
                                 },
                                 onClick = {
-                                    methodFilter = method.name
+                                    methodFilter = method.label
                                     methodExpanded = false
+                                    methodQuery = ""
                                 },
                                 modifier = if (isSelected) {
                                     Modifier.background(x2f.monero.copy(alpha = 0.12f))
@@ -435,31 +505,33 @@ fun BrowseScreen(
                         }
 
                         // 4. Divider + 5. Section header + 6. Unavailable payment methods
-                        if (unavailableMethods.isNotEmpty()) {
+                        if (filteredUnavailableMethods.isNotEmpty()) {
                             HorizontalDivider(
                                 color = x2f.line.copy(alpha = 0.25f),
                                 modifier = Modifier.padding(vertical = 4.dp),
                             )
                             Text(
-                                text = "UNAVAILABLE FOR $selectedCurrency",
+                                text = "UNAVAILABLE FOR $selectedCurrency (${filteredUnavailableMethods.size})",
                                 color = x2f.inkMuted.copy(alpha = 0.50f),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 0.6.sp,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                             )
-                            unavailableMethods.forEach { method ->
+                            filteredUnavailableMethods.forEach { method ->
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            text = method.name,
+                                            text = method.label,
                                             color = x2f.inkMuted.copy(alpha = 0.42f),
                                             fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     },
                                     trailingIcon = {
                                         Text(
-                                            text = method.currencies.joinToString(", "),
+                                            text = method.currencies?.sorted()?.joinToString(", ").orEmpty(),
                                             fontFamily = FontFamily.Monospace,
                                             color = x2f.inkMuted.copy(alpha = 0.42f),
                                             fontSize = 11.sp,
@@ -470,6 +542,15 @@ fun BrowseScreen(
                                 )
                             }
                         }
+
+                        if (filteredAvailableMethods.isEmpty() && filteredUnavailableMethods.isEmpty()) {
+                            Text(
+                                text = "No matching payment methods",
+                                color = x2f.inkMuted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -479,6 +560,128 @@ fun BrowseScreen(
             OfferCard(offer = offer, onSelect = { onSelectOffer(offer) })
         }
     }
+}
+
+@Composable
+private fun DropdownSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String,
+) {
+    val x2f = LocalX2fColors.current
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = x2f.surface,
+        border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Search,
+                contentDescription = null,
+                tint = x2f.inkMuted,
+                modifier = Modifier.size(16.dp),
+            )
+            Box(modifier = Modifier.weight(1f)) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = x2f.inkMuted.copy(alpha = 0.70f),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = x2f.ink,
+                        fontSize = 13.sp,
+                    ),
+                    cursorBrush = SolidColor(x2f.monero),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotEmpty()) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Clear search",
+                    tint = x2f.inkMuted,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .clickable { onQueryChange("") },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CurrencyDropdownItem(
+    option: FiatCurrency,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+) {
+    val x2f = LocalX2fColors.current
+    DropdownMenuItem(
+        text = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = option.code,
+                    color = if (isSelected) x2f.moneroInk else x2f.ink,
+                    fontSize = 14.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                )
+                Text(
+                    text = option.name,
+                    color = x2f.inkMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+        },
+        trailingIcon = if (isSelected) {
+            {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = x2f.monero,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        } else {
+            {
+                Text(
+                    text = option.symbol.trim(),
+                    fontFamily = FontFamily.Monospace,
+                    color = x2f.inkMuted,
+                    fontSize = 12.sp,
+                )
+            }
+        },
+        onClick = onClick,
+        modifier = if (isSelected) {
+            Modifier.background(x2f.monero.copy(alpha = 0.12f))
+        } else {
+            Modifier
+        },
+    )
 }
 
 @Composable
