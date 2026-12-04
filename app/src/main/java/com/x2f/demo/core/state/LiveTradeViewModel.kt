@@ -41,6 +41,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -517,6 +519,8 @@ class LiveTradeViewModel(
     private val disputeOpener: DisputeOpenCall = api.asDisputeOpenCall(),
     /** The seller's funding marks (web fund.ts, localStorage there; KeystoreVault through the graph here). */
     private val fundMarks: FundMarkStore = FundMarkStore(),
+    /** The trade marks (TradeLocalMarks.kt): the self-destruct purge and the "once per trade" warnings; null: neither. */
+    localMarks: TradeLocalMarks? = null,
     /** `GET /v1/trades/:code/dispute` and `POST /v1/trades/:code/appeal` for the dispute room ([disputeRoom]). */
     disputeCalls: DisputeRoomCalls = api.asDisputeRoomCalls(),
 ) : ViewModel() {
@@ -599,6 +603,25 @@ class LiveTradeViewModel(
      * room's earlier (wallet-direct) path never runs.
      */
     private val runMode = escrowRuns != null
+
+    /** Gap 10 (web SelfDestruct.tsx `useSelfDestruct`): fed every trade view this room shows; null without marks. */
+    val selfDestruct: TradeSelfDestruct? = localMarks?.let { marks ->
+        TradeSelfDestruct(normalizedCode, marks, this.scope).also { sd ->
+            this.scope.launch {
+                state.map { it.trade to roomIntegrityFailed(it) }.distinctUntilChanged().collect { (t, broken) -> if (t != null) sd.onView(t, broken) }
+            }
+        }
+    }
+
+    /** Gap 11 (web warned.ts, ReleaseWarning.tsx): the seller's release warning, once per trade; null without marks. */
+    val releaseWarnings: ReleaseWarnings? = localMarks?.let { ReleaseWarnings(it, normalizedCode) }
+
+    /** Web confirmSkip.ts `setConfirmUser` (the trade room sets it from the session): whose "Do not show again" ticks apply. */
+    private val marks = localMarks
+
+    fun setConfirmUser(name: String?) {
+        marks?.setConfirmUser(name)
+    }
 
     init {
         escrowRuns?.let { source ->

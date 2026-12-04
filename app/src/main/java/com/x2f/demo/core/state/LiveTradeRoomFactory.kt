@@ -247,6 +247,8 @@ class LiveTradeGraph(
     private val onStoreLoopExit: suspend () -> Unit = {},
     /** The seller's funding marks, one store for every room (KeystoreVault through the party vault in production). */
     private val fundMarks: FundMarkStore = FundMarkStore(),
+    /** The trade marks and their local purge (TradeLocalMarks.kt); null: none (no self-destruct purge, no warnings kept). */
+    val localMarks: TradeLocalMarks? = null,
 ) {
     private enum class StoreOutcome { Stored, Again, Refused }
 
@@ -463,6 +465,7 @@ class LiveTradeGraph(
             scope = scope,
             escrowRuns = runSource,
             fundMarks = fundMarks,
+            localMarks = localMarks,
         )
     }
 
@@ -527,6 +530,7 @@ class LiveTradeGraph(
             },
             chatVault = vault.asLiveChatVault(),
             partyVault = vault.asSignalsVault(),
+            marksVault = vault.asLocalMarksVault(),
         )
 
         /**
@@ -551,7 +555,10 @@ class LiveTradeGraph(
             chatSeed: () -> ByteArray = { ChatSodium.randomBytes(32) },
             partyVault: SignalsVault? = null,
             transports: EscrowTransportFactory? = null,
+            /** The trade marks' vault (null: no marks, no local purge). */
+            marksVault: LocalMarksVault? = null,
         ): LiveTradeGraph {
+            val chatCodec = LiveTradeChatCodec.over(api.chat, chatVault, config.modSigningPublicHex, chatClock, chatSeed)
             val wallet = lazy(walletFactory)
             val localStore = LocalEscrowStore(escrowVault) // one store (one lock) for the room and the runtime
             val pins = PayoutPinStore(pinVault)
@@ -571,6 +578,8 @@ class LiveTradeGraph(
                         feeWallets = config.feeWallets,
                         // escrowRunnable has a daemon; only an injected transport (tests) can run without one.
                         network = config.daemon?.network ?: MoneroNetwork.MAINNET,
+                        // Gap 9: the run registers the trade chat's identity through the graph's one chat codec.
+                        prepareChat = (chatCodec as? LiveTradeChatCodec)?.let { api.tradeChatPreparer(it) },
                     ),
                     scope,
                 )
@@ -580,13 +589,27 @@ class LiveTradeGraph(
             // Web RUNTIME_FAILED: a durable vault but no runtime (no relay, node proxy or network, or no pinned key or
             // X2F wallets in this build): every confirmed trade shows a stopped escrow, never no escrow at all.
             val failed = if (runtime == null && partyVault != null) FailedEscrowRuns(localStore) else null
+            // Web main.tsx `runConfirmedLocalPurge`: the trades whose self-destruct date passed while the app was closed.
+            val marks = marksVault?.let(::TradeLocalMarks)?.also { m ->
+                // The web's purge drops the funding marks (`x2f.fund.*`) with its other per-trade keys.
+                partyVault?.let { v -> m.registerLocalPurge("fund", fundMarksDeleter(v)) }
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        m.runConfirmedLocalPurge(api.asLocalPurgeConfirm())
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Kept: the next start or the trade room tries again.
+                    }
+                }
+            }
             val streamClient = if (connector == null) X2fEventStream.createHttpClient() else null
             val stream = X2fEventStream(connector ?: KtorSseConnector(streamClient!!, baseUrlProvider, cookies::cookieHeaderFor))
             return LiveTradeGraph(
                 api = api,
                 events = stream.asLiveTradeEventSource(),
                 escrow = DeviceLiveTradeEscrowSource(localStore),
-                chatCodec = LiveTradeChatCodec.over(api.chat, chatVault, config.modSigningPublicHex, chatClock, chatSeed),
+                chatCodec = chatCodec,
                 config = config,
                 payoutPins = pins,
                 walletFactory = { wallet.value },
@@ -600,6 +623,7 @@ class LiveTradeGraph(
                     stream.stop()
                     streamClient?.close()
                 },
+                localMarks = marks,
             )
         }
     }

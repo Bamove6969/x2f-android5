@@ -7,7 +7,10 @@ import com.x2f.demo.core.crypto.LogEntry
 import com.x2f.demo.core.crypto.canonicalRulingBytes
 import com.x2f.demo.core.crypto.computeEntryHash
 import com.x2f.demo.core.crypto.computePayoutPinHash
+import com.x2f.demo.core.crypto.isChecksummedMoneroStandardAddress
 import com.x2f.demo.core.crypto.isChecksummedMoneroSubaddress
+import com.x2f.demo.core.crypto.moneroAddressChecksum
+import com.x2f.demo.core.escrow.MoneroBase58
 import com.x2f.demo.core.crypto.isValidMoneroAddress
 import com.x2f.demo.core.escrow.MoneroNetwork
 import com.x2f.demo.core.crypto.verifyChain
@@ -182,6 +185,56 @@ class CryptoVerifiersTest {
         }
         assertFalse(isChecksummedMoneroSubaddress("", MoneroNetwork.MAINNET))
         assertFalse(isChecksummedMoneroSubaddress("8" + "B".repeat(94), MoneroNetwork.MAINNET))
+    }
+
+    @Test
+    fun aStandardAddressIsDecodedForItsNetworkTagAndChecksum() {
+        // apps/api/src/wallets/address.ts KNOWN_GOOD (validated with monero-ts) and monero-project test vectors.
+        val mainnet = listOf(
+            "45jbUykptBnFdRdx6S1dYkY8pjefaP2B58TAP6QkBiRXPeMWEJQaN2sjHgyThrvPehRjCgZsLLwhNTZQxLcuW1U97m3N3vS",
+            "44AFFq5kSiGBoZ4NMDwYtN18obc8AemS33DBLWs3H7otXft3XjrpDtQGv7SqSsaBYBb98uNbr2VBBEt7f2wfn3RVGQBEP3A",
+            "4AdUndXHHZ6cfufTMvppY6JwXNouMBzSkbLYfpAV5Usx3skxNgYeYTRj5UzqtReoS44qo9mtmXCqY45DJ852K5Jv2684Rge",
+            "48edfHu7V9Z84YzzMa6fUueoELZ9ZRXq9VetWzYGzKt52XU5xvqgzYnDK9URnRoJMk1j8nLwEVsaSWJ4fhdUyZijBGUicoD",
+        )
+        val stagenet = "53dxXP3XQ8XG2xyKwxE71xMz3twFhBZXXbgPpuhXe8SgQAaqqWhXfnQRv9mLjhiWrZWZbpm9iJtw3D9Z4geYNMVGLfbcDiA"
+        for (a in mainnet) {
+            assertTrue(a, isChecksummedMoneroStandardAddress(a, MoneroNetwork.MAINNET))
+            // Regtest (fakechain) shares the mainnet tag 18.
+            assertTrue(a, isChecksummedMoneroStandardAddress(a, MoneroNetwork.REGTEST))
+            assertFalse(a, isChecksummedMoneroStandardAddress(a, MoneroNetwork.STAGENET))
+        }
+        assertTrue(isChecksummedMoneroStandardAddress(stagenet, MoneroNetwork.STAGENET))
+        assertFalse(isChecksummedMoneroStandardAddress(stagenet, MoneroNetwork.MAINNET))
+        assertFalse(isChecksummedMoneroStandardAddress(stagenet, MoneroNetwork.REGTEST))
+        // The decoded tag byte is 18 for mainnet/regtest and 24 for stagenet.
+        assertEquals(18, MoneroBase58.decode(mainnet[0])!![0].toInt())
+        assertEquals(24, MoneroBase58.decode(stagenet)!![0].toInt())
+        // A subaddress (tags 42 / 36) is never a standard address, even of its own network.
+        assertFalse(isChecksummedMoneroStandardAddress("8Bdb75y2MhvbkvaBnG7vYP6DCNneLWcXqNmfPmyyDkavAUUgrHQEAhTNK3jEq69kGPDrd3i5inPivCwTvvA12eQ4SJk9iyy", MoneroNetwork.MAINNET))
+        assertFalse(isChecksummedMoneroStandardAddress("73LhUiix4DVFMcKhsPRG51QmCsv8dYYbL6GcQoLwEEFvPvkVvc7BhebfA4pnEFF9Lq66hwvLqBvpHjTcqvpJMHmmNjPPBqa", MoneroNetwork.STAGENET))
+        // A one-character typo that is still structurally valid (prefix, length, alphabet): the checksum refuses it.
+        for (a in mainnet + stagenet) {
+            val net = if (a == stagenet) MoneroNetwork.STAGENET else MoneroNetwork.MAINNET
+            for (i in listOf(1, 12, 40, 70, 88, 94)) {
+                val c = a[i]
+                val typo = a.substring(0, i) + (if (c == 'A') 'B' else 'A') + a.substring(i + 1)
+                assertTrue("structurally valid typo at $i", isValidMoneroAddress(typo, net))
+                assertFalse("typo at $i of $a", isChecksummedMoneroStandardAddress(typo, net))
+            }
+        }
+        // A body with a recomputed checksum but another tag, and a valid tag with a zeroed checksum.
+        val raw = MoneroBase58.decode(mainnet[0])!!
+        val retagged = raw.copyOf().also { it[0] = 24 }
+        System.arraycopy(moneroAddressChecksum(retagged.copyOf(65)), 0, retagged, 65, 4)
+        assertFalse(isChecksummedMoneroStandardAddress(MoneroBase58.encode(retagged), MoneroNetwork.MAINNET))
+        assertTrue(isChecksummedMoneroStandardAddress(MoneroBase58.encode(retagged), MoneroNetwork.STAGENET))
+        val zeroed = raw.copyOf().also { for (k in 65 until 69) it[k] = 0 }
+        assertFalse(isChecksummedMoneroStandardAddress(MoneroBase58.encode(zeroed), MoneroNetwork.MAINNET))
+        // Made-up fixtures and the wrong lengths.
+        assertFalse(isChecksummedMoneroStandardAddress("", MoneroNetwork.MAINNET))
+        assertFalse(isChecksummedMoneroStandardAddress("4" + "J".repeat(94), MoneroNetwork.MAINNET))
+        assertFalse(isChecksummedMoneroStandardAddress(mainnet[0] + "1", MoneroNetwork.MAINNET))
+        assertFalse(isChecksummedMoneroStandardAddress(mainnet[0].dropLast(1), MoneroNetwork.MAINNET))
     }
 
     @Test

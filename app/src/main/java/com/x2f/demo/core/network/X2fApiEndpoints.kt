@@ -1544,6 +1544,15 @@ data class MethodRowDto(val id: String, val name: String, val giftCard: Boolean?
 @Serializable
 data class MethodListsDto(val live: List<MethodRowDto> = emptyList(), val all: List<MethodRowDto> = emptyList())
 
+/** `GET /v1/news` (news/routes.ts `{ items, serverNow }`); only the server's clock is read here (the local purge). */
+class NewsApi internal constructor(private val t: X2fTransport) {
+    @Serializable
+    private data class NewsClockDto(val serverNow: String? = null)
+
+    /** The server's `serverNow`, or null when the answer carries none. */
+    suspend fun serverNow(): String? = t.get(seg("v1", "news"), NewsClockDto.serializer()).serverNow
+}
+
 /** The market, the catalog and the site: `/v1/price`, `/v1/methods`, `/v1/site`. */
 class MarketApi internal constructor(private val t: X2fTransport) {
     /** `GET /v1/price?currency` (503 `price-unavailable` while the feed is down). */
@@ -1915,6 +1924,7 @@ class X2fApiEndpoints(
     val alerts = AlertsApi(traderTransport, seg("v1"))
     val offers = OffersApi(traderTransport)
     val market = MarketApi(traderTransport)
+    val news = NewsApi(traderTransport)
     val sessionProof = SessionProofApi(traderTransport)
     val webauthn = WebAuthnApi(traderTransport)
     val account = AccountAuthApi(traderTransport)
