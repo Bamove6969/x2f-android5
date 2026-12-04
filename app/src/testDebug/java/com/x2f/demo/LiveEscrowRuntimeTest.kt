@@ -2398,6 +2398,38 @@ class LiveEscrowRuntimeTest {
     }
 
     @Test
+    fun aTapLandingAsASettleFinishesIsMarkedDoneNotOverwritten() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        fund()
+        mining()
+        until("prompt") { b.status.value.payoutToConfirm == buyerPayout }
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        b.act(EscrowRunAction.Paid(maxFiat))
+        state = "paid"
+        paidAt = iso
+        until("seller fixed the buyer's signed amount") { seller.record()?.acceptedAtomic == take.toString() }
+        // As the seller's settle finishes, another intent lands (web: in the same turn the settle resolves, as a tap
+        // could on Android between the party's answer and the mark).
+        val landed = IntentRecord("mutual-cancel", null, done = false, auto = false)
+        val once = java.util.concurrent.atomic.AtomicBoolean()
+        s.settleDoneGate = { if (once.compareAndSet(false, true)) mutateRun(s) { it.copy(intent = landed) } }
+        s.act(EscrowRunAction.Release)
+        settling = "release"
+        state = "settling"
+        until("the seller's settle finished", 30_000) { once.get() && seller.record()?.intent?.done == true }
+        s.settleDoneGate = null
+        // The intent marked done is the one there now (web `{ ...this.rec.intent, outcome, done: true }`), never the
+        // one read before the tap landed.
+        val i = seller.record()!!.intent!!
+        assertEquals("mutual-cancel", i.kind)
+        assertFalse(i.auto)
+        assertTrue(i.done)
+        assertNotNull(i.outcome)
+    }
+
+    @Test
     fun acceptingAMutualCancelIsSavedFirstAndBuiltOnlyOnceTheTradeSettlesAsOne() = bounded {
         val buyer = Device(ChatRole.BUYER)
         val seller = Device(ChatRole.SELLER)

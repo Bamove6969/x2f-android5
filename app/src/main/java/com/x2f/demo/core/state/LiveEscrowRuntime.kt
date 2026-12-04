@@ -609,6 +609,9 @@ class TradeEscrowRun internal constructor(
         throw failure
     }
 
+    /** Tests only: runs once a settle the party finished is about to be marked done (a tap may land here). */
+    @Volatile internal var settleDoneGate: (suspend () -> Unit)? = null
+
     /** Tests only: runs in [persistTap] before it takes [saveLock] (another save may run here). */
     @Volatile internal var tapSaveGate: (suspend () -> Unit)? = null
 
@@ -1500,6 +1503,7 @@ class TradeEscrowRun internal constructor(
         scope.launch {
             try {
                 pending.await()
+                settleDoneGate?.invoke()
                 // Read and changed in one step (web: one synchronous turn): a tap landing meanwhile is never overwritten.
                 mutate { r -> r.intent?.let { i -> r.copy(intent = i.copy(outcome = OutcomeRecord.of(o), done = true)) } ?: r }
                 persist()
