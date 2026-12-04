@@ -189,7 +189,8 @@ class LiveTradeViewModelTest {
         escrow: FakeEscrow = FakeEscrow(buyerFacts(pinned = true), releaseSet()),
         modKey: String = MOD_PUBLIC_HEX,
         pins: PayoutPinStore? = null,
-    ) = LiveTradeViewModel(CODE, api(), events, wallet, escrow, FakeCodec(), modKey, FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope)
+        clock: () -> Long = System::currentTimeMillis,
+    ) = LiveTradeViewModel(CODE, api(), events, wallet, escrow, FakeCodec(), modKey, FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, clockMs = clock)
 
     /** Taps "Yes, it's my wallet" on the prompt the UI state shows now (a placeholder when none shows). */
     private fun tapConfirm(vm: LiveTradeViewModel) = runBlocking { vm.confirmPayout(vm.state.value.payoutPromptToken ?: "no-prompt-shown") }
@@ -882,6 +883,66 @@ class LiveTradeViewModelTest {
         CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
         FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, escrowRuns = runs,
     )
+
+    // ----- opening a dispute (web DisputeScreen onOpen, rules.ts disputeEntry) ------------------------
+
+    private fun disputePosts() = synchronized(requests) {
+        requests.filter { it.url.encodedPath == "/v1/trades/$CODE/dispute" && it.method == HttpMethod.Post }.map { (it.body as TextContent).text }
+    }
+
+    /** A paid trade whose seller's confirm window ends [confirmBy] (the view's serverNow is 00:30). */
+    private fun paidView(role: String, confirmBy: String) =
+        tradeView(role = role, state = "paid").replace("\"takenAt\"", "\"paidAt\":\"2026-11-01T00:10:00.000Z\",\"confirmBy\":\"$confirmBy\",\"confirmWindowMin\":90,\"takenAt\"")
+
+    @Test
+    fun aDisputeIsOpenedOnlyWhenTheTradeAllowsOneAndWithThisSidesReasonAndANoteThatFits() {
+        tradeJson = tradeView(role = "buyer", state = "secured")
+        disputeJson = disputeWith("no-action")
+        val vm = vm()
+        loaded(vm)
+        // The buyer before "I've paid": the machine refuses it, so nothing is sent.
+        assertEquals(LiveActionResult.Refused("dispute-not-open"), runBlocking { vm.openDispute("paid", "") })
+        tradeJson = tradeView(role = "seller", state = "secured")
+        vm.refresh()
+        awaitState(vm, "seller view") { it.trade?.role == "seller" }
+        assertEquals(LiveActionResult.Refused("bad-reason"), runBlocking { vm.openDispute("escalated", "") })
+        assertEquals(LiveActionResult.Refused("note-too-long"), runBlocking { vm.openDispute("paid", "x".repeat(1001)) })
+        assertEquals(emptyList<String>(), disputePosts())
+        val reads = count("/v1/trades/$CODE")
+        assertEquals(LiveActionResult.Done, runBlocking { vm.openDispute("silent", "x".repeat(1000)) })
+        val body = Json.parseToJsonElement(disputePosts().single()).jsonObject
+        assertEquals("silent", body.getValue("reason").jsonPrimitive.content)
+        assertEquals(1000, body.getValue("note").jsonPrimitive.content.length)
+        assertEquals("i1", vm.state.value.openedDispute?.incidentId)
+        assertTrue("the trade is read again", count("/v1/trades/$CODE") > reads)
+    }
+
+    @Test
+    fun whetherADisputeMayOpenIsReadOnTheServersClockNotTheDevices() {
+        // The device's clock runs a day ahead; the server says the seller's window ends in ten minutes.
+        var device = java.time.Instant.parse("2026-11-02T00:30:00.000Z").toEpochMilli()
+        tradeJson = paidView("buyer", confirmBy = "2026-11-01T00:40:00.000Z")
+        disputeJson = disputeWith("no-action")
+        val vm = vm(clock = { device })
+        loaded(vm)
+        assertEquals(LiveActionResult.Refused("dispute-not-open"), runBlocking { vm.openDispute("paid", "") })
+        assertEquals(emptyList<String>(), disputePosts())
+        // Ten minutes later on the device (so on the server too): it opens.
+        device += 10 * 60_000L
+        assertEquals(LiveActionResult.Done, runBlocking { vm.openDispute("paid", "") })
+        assertEquals(1, disputePosts().size)
+    }
+
+    @Test
+    fun aRefusedOpenIsReportedAndTheTradeReadAgainOnAConflict() {
+        tradeJson = tradeView(role = "seller", state = "secured")
+        disputeJson = null // the mock answers 404 not-found
+        val vm = vm()
+        loaded(vm)
+        assertEquals(LiveActionResult.Failed("not-found"), runBlocking { vm.openDispute("paid", "") })
+        assertNull(vm.state.value.openedDispute)
+        assertEquals("not-found", vm.state.value.lastError)
+    }
 
     private fun disputeWith(outcome: String) = """{"incidentId":"i1","openedBy":"buyer","reason":"paid","openedAt":"t","afterRefund":true,"goalAt":"t","replyDueAt":"t","round":1,"status":"ruled","ruling":{"round":1,"outcome":"$outcome","reason":"r","moderatorName":"m","ruledAt":"t"},"serverNow":"t"}"""
 

@@ -41,6 +41,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
+import com.x2f.demo.core.state.DisputeOpenRules
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -547,12 +550,36 @@ private fun KeyRow(
 @Composable
 fun TradeRoomScreen(
     viewModel: LiveTradeViewModel,
-    /** Null hides "Open dispute" (the live room: disputes are not available on Android yet). */
-    onOpenDispute: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val ui = remember(state) { tradeRoomUiOf(state) }
+    val trade = state.trade
+    // The server's clock, read again every TICK_MS (web DisputeScreen / DisputeLocked) and on each new view.
+    var serverNow by remember { mutableStateOf(viewModel.serverNow()) }
+    LaunchedEffect(trade) {
+        while (true) {
+            serverNow = viewModel.serverNow()
+            delay(DisputeOpenRules.TICK_MS)
+        }
+    }
+    // The open form (web /trade/:code/dispute) is shown in the room's place, under the room's FLAG_SECURE route.
+    var disputing by rememberSaveable(state.tradeCode) { mutableStateOf(false) }
+    val now = serverNow
+    if (disputing && trade != null && now != null) {
+        BackHandler { disputing = false }
+        LiveDisputeOpenForm(
+            trade = trade,
+            nowMs = now,
+            escrowRun = state.escrowRun,
+            busy = state.busy != null,
+            onOpen = viewModel::openDispute,
+            onBack = { disputing = false },
+            modifier = modifier,
+        )
+        return
+    }
+    val entry = if (trade != null && now != null) DisputeOpenRules.entry(trade, now) else DisputeOpenRules.Entry.None
     TradeRoomLiveContent(
         ui = ui,
         onMarkPaid = viewModel::onMarkPaid,
@@ -560,8 +587,9 @@ fun TradeRoomScreen(
         onSendChat = { text, expectPrivate -> viewModel.onSendChat(text, expectPrivate) },
         onRefresh = viewModel::refresh,
         onConfirmPayout = viewModel::onConfirmPayout,
-        onOpenDispute = onOpenDispute,
+        onOpenDispute = { disputing = true },
         modifier = modifier,
+        dispute = if (trade != null && now != null) LiveDisputeSlot(trade, entry, now) else null,
         onDraftReturned = viewModel::onReturnedDraftTaken,
         onSendPaymentProof = viewModel::onSendPaymentProof,
     )
@@ -584,6 +612,8 @@ fun TradeRoomLiveContent(
     onDraftReturned: (token: Long) -> Unit = {},
     /** The payment-proof form's "Send proof" (tx ID, tx key, then the outcome). */
     onSendPaymentProof: (txHash: String, txKey: String, done: (PaymentProofResult) -> Unit) -> Unit = { _, _, _ -> },
+    /** The live room's dispute entry (web DisputeEntry): when set, it alone decides what the dispute button shows. */
+    dispute: LiveDisputeSlot? = null,
 ) {
     val x2f = LocalX2fColors.current
     Column(
@@ -847,7 +877,9 @@ fun TradeRoomLiveContent(
             OutlinedButton(onClick = onRefresh, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
                 Text("Refresh", color = x2f.ink, fontSize = 13.sp)
             }
-            if (onOpenDispute != null && !ui.closed && ui.state != null && ui.state != "disputed") {
+            if (dispute != null) {
+                if (onOpenDispute != null) LiveDisputeEntry(dispute.trade, dispute.entry, dispute.nowMs, onOpenDispute, Modifier.weight(1f))
+            } else if (onOpenDispute != null && !ui.closed && ui.state != null && ui.state != "disputed") {
                 OutlinedButton(
                     onClick = onOpenDispute,
                     modifier = Modifier.weight(1f),
@@ -862,6 +894,9 @@ fun TradeRoomLiveContent(
         LiveChatPanel(ui = ui, onSendChat = onSendChat, onDraftReturned = onDraftReturned)
     }
 }
+
+/** What the live room's dispute entry reads: the trade, its [DisputeOpenRules.Entry] and the server's time it was read at. */
+data class LiveDisputeSlot(val trade: TradeViewDto, val entry: DisputeOpenRules.Entry, val nowMs: Long)
 
 @Composable
 private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String, Boolean?) -> Unit, onDraftReturned: (Long) -> Unit) {
