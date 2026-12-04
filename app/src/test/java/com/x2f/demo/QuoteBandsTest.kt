@@ -50,6 +50,37 @@ class QuoteBandsTest {
     }
 
     @Test
+    fun tiers_eachBandAtThePriceTheQuoteLocks_withTheMethodsAdjust() {
+        // Review of #45 (M): a banded offer shows its tiers, lowest first, at tier.marginBps + adjustBps.
+        val banded = offer.copy(
+            marginBps = 999, adjustBps = 25, minTrades = 0,
+            tiers = listOf(
+                com.x2f.demo.core.state.QuoteTier(b(50_001), b(150_000), 100, 5),
+                com.x2f.demo.core.state.QuoteTier(b(5_000), b(50_000), 50, null),
+            ),
+        )
+        assertEquals(
+            listOf(Band("fiat", b(5_000), b(50_000), 75, 0), Band("fiat", b(50_001), b(150_000), 125, 5)),
+            com.x2f.demo.core.state.offerBands(banded),
+        )
+        for ((text, index) in listOf("412.50" to 0, "900" to 1)) {
+            val q = quote(banded, market, text, "fiat") as com.x2f.demo.core.state.Quote.Ok
+            val v = quoteBandsOf(banded, q, market, withMarkup = true)
+            assertEquals(2, v.rows.size)
+            assertTrue(text, v.rows[index].here)
+            assertFalse(text, v.rows[1 - index].here)
+            // The card's rate for the band holding the amount is the rate the quote locks.
+            assertEquals(text, com.x2f.demo.core.state.formatMinor(q.rate, "USD", 2), v.rows[index].rate)
+        }
+        assertEquals("5+ completed trades", quoteBandsOf(banded, null, market, true).rows[1].minTrades)
+        // No tiers: the offer's own range at its own price, as the quote prices it (no adjust there).
+        val plain = offer.copy(adjustBps = 25)
+        assertEquals(listOf(Band("fiat", b(5_000), b(150_000), 40, 3)), com.x2f.demo.core.state.offerBands(plain))
+        val q = quote(plain, market, "412.50", "fiat") as com.x2f.demo.core.state.Quote.Ok
+        assertEquals(com.x2f.demo.core.state.formatMinor(q.rate, "USD", 2), quoteBandsOf(plain, q, market, true).rows.single().rate)
+    }
+
+    @Test
     fun without_theMarketRate_andTheFreshnessLine() {
         val v = quoteBandsOf(offer.copy(minTrades = 0), null, market, withMarkup = false)
         val r = v.rows.single()
