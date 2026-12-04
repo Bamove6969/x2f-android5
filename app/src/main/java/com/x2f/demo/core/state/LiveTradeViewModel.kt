@@ -508,6 +508,8 @@ class LiveTradeViewModel(
     private val clockMs: () -> Long = System::currentTimeMillis,
     /** `POST /v1/trades/:code/dispute` (web dispute/api.ts `openDispute`). */
     private val disputeOpener: DisputeOpenCall = api.asDisputeOpenCall(),
+    /** `GET /v1/trades/:code/dispute` and `POST /v1/trades/:code/appeal` for the dispute room ([disputeRoom]). */
+    disputeCalls: DisputeRoomCalls = api.asDisputeRoomCalls(),
 ) : ViewModel() {
 
     private val code = tradeCode.trim()
@@ -518,10 +520,22 @@ class LiveTradeViewModel(
     val state: StateFlow<LiveTradeUiState> = _state.asStateFlow()
 
     private val loadLock = Mutex()
-    /** Serializes the seller's dispute reads (outside [loadLock]); declared before init starts any load. */
-    private val disputeLock = Mutex()
-    private var disputeReadFor: String? = null
-    private var disputeReadAt: Long? = null
+
+    /**
+     * The live dispute room, its ruling and the appeal (web DisputeSlot): the one reader of the dispute, read outside
+     * [loadLock], again with each trade view (at most once per [disputeReadMs] while the trade's dispute mark and
+     * state stay the same); declared before init starts any load.
+     */
+    val disputeRoom: LiveDisputeRoom = LiveDisputeRoom(
+        code = code,
+        calls = disputeCalls,
+        trade = { _state.value.trade },
+        serverNow = { serverNow() },
+        refresh = { reloadTradeOnly() },
+        ownAddressEnd = { role -> localFacts(role)?.ownPayoutAddress?.takeLast(4) },
+        minReadMs = disputeReadMs,
+        clockMs = clockMs,
+    )
     /** [sendPaymentProof] is running. */
     private val proofInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val chatLock = Mutex()
@@ -706,34 +720,16 @@ class LiveTradeViewModel(
     }
 
     /**
-     * The seller of a disputed trade (web DisputeScreen): the latest ruling's outcome, for the pay form only. Read
-     * outside [loadLock] (a slow dispute read never holds up the trade's own loads), at most once per
-     * [DISPUTE_READ_MS] while the trade's dispute mark and state stay the same; any change reads it at once.
+     * The dispute room reads the dispute for the trade view just applied ([LiveDisputeRoom.onTrade]); the seller of a
+     * trade with a dispute gets the latest ruling's outcome from it (web DisputeScreen), for the pay form only. A
+     * failed re-read keeps the last, as the web keeps its last view.
      */
-    private suspend fun loadDisputeOutcome() = disputeLock.withLock {
-        val trade = _state.value.trade ?: return@withLock
-        if (trade.role != ROLE_SELLER || (trade.dispute == null && trade.state != "disputed")) {
-            disputeReadFor = null
-            _state.update { it.copy(disputeOutcome = null) }
-            return@withLock
-        }
-        val mark = "${trade.state}|${trade.dispute}"
-        val t = clockMs()
-        val last = disputeReadAt
-        if (mark == disputeReadFor && last != null && t - last in 0 until disputeReadMs) return@withLock
-        val outcome = try {
-            api.disputes.get(code).ruling?.outcome.also {
-                disputeReadFor = mark
-                disputeReadAt = t
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            _state.value.disputeOutcome // kept on a failed re-read, as the web keeps its last view
-        }
+    private suspend fun loadDisputeOutcome() {
+        val trade = _state.value.trade ?: return
+        disputeRoom.onTrade(trade)
+        val outcome = if (trade.role == ROLE_SELLER && DisputeRoomRules.hasDispute(trade)) disputeRoom.state.value.dispute?.ruling?.outcome else null
         _state.update { it.copy(disputeOutcome = outcome) }
     }
-
 
     private suspend fun fetchTrade(): TradeViewDto? = try {
         api.trades.get(code)

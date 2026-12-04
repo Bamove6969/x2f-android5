@@ -944,6 +944,25 @@ class LiveTradeViewModelTest {
         assertEquals("not-found", vm.state.value.lastError)
     }
 
+    // ----- the dispute room (web DisputeSlot: the dispute read again with each trade view) -------------
+
+    @Test
+    fun theDisputeRoomReadsTheDisputeWithEachTradeViewAndNeverWithoutOne() {
+        tradeJson = tradeView(role = "buyer", state = "secured")
+        disputeJson = disputeWith("release-to-buyer")
+        val vm = vm()
+        loaded(vm)
+        assertTrue(vm.disputeRoom.state.value.read)
+        assertNull(vm.disputeRoom.state.value.dispute)
+        assertEquals(0, count("/v1/trades/$CODE/dispute"))
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        vm.refresh()
+        awaitTrue("the dispute read") { vm.disputeRoom.state.value.dispute?.incidentId == "i1" }
+        // The buyer's room has it; the seller's pay-form outcome is never set for a buyer.
+        assertNull(vm.state.value.disputeOutcome)
+        assertEquals(1, count("/v1/trades/$CODE/dispute"))
+    }
+
     private fun disputeWith(outcome: String) = """{"incidentId":"i1","openedBy":"buyer","reason":"paid","openedAt":"t","afterRefund":true,"goalAt":"t","replyDueAt":"t","round":1,"status":"ruled","ruling":{"round":1,"outcome":"$outcome","reason":"r","moderatorName":"m","ruledAt":"t"},"serverNow":"t"}"""
 
     @Test

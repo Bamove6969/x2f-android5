@@ -44,6 +44,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import com.x2f.demo.core.state.DisputeOpenRules
+import com.x2f.demo.core.state.DisputeRoomRules
+import com.x2f.demo.core.state.verifiedFactsOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -580,6 +582,19 @@ fun TradeRoomScreen(
         return
     }
     val entry = if (trade != null && now != null) DisputeOpenRules.entry(trade, now) else DisputeOpenRules.Entry.None
+    val disputeRoom by viewModel.disputeRoom.state.collectAsStateWithLifecycle()
+    // web DisputeSlot / FileAppeal: the dispute, its ruling (verified outcomes only) and the appeal, above the chat.
+    val disputeSection: (@Composable () -> Unit)? = trade?.takeIf { DisputeRoomRules.hasDispute(it) || it.appealUntil != null }?.let { t ->
+        {
+            LiveDisputeSection(
+                trade = t,
+                room = disputeRoom,
+                trust = { d -> DisputeRoomRules.rulingTrust(d, t.role, verifiedFactsOf(state, disputeRoom.ownAddressEnd)) },
+                serverNow = viewModel::serverNow,
+                onAppeal = viewModel.disputeRoom::appeal,
+            )
+        }
+    }
     TradeRoomLiveContent(
         ui = ui,
         onMarkPaid = viewModel::onMarkPaid,
@@ -590,6 +605,7 @@ fun TradeRoomScreen(
         onOpenDispute = { disputing = true },
         modifier = modifier,
         dispute = if (trade != null && now != null) LiveDisputeSlot(trade, entry, now) else null,
+        disputeSection = disputeSection,
         onDraftReturned = viewModel::onReturnedDraftTaken,
         onSendPaymentProof = viewModel::onSendPaymentProof,
     )
@@ -614,6 +630,8 @@ fun TradeRoomLiveContent(
     onSendPaymentProof: (txHash: String, txKey: String, done: (PaymentProofResult) -> Unit) -> Unit = { _, _, _ -> },
     /** The live room's dispute entry (web DisputeEntry): when set, it alone decides what the dispute button shows. */
     dispute: LiveDisputeSlot? = null,
+    /** The live room's dispute, ruling and appeal (web DisputeSlot), shown under the connection notice. */
+    disputeSection: (@Composable () -> Unit)? = null,
 ) {
     val x2f = LocalX2fColors.current
     Column(
@@ -659,6 +677,8 @@ fun TradeRoomLiveContent(
         ui.connectionNotice?.let { notice ->
             LiveNotice(text = notice, tint = if (ui.sessionBlocked) x2f.danger else x2f.caution)
         }
+
+        disputeSection?.invoke()
 
         ui.step?.let { current ->
             Surface(
