@@ -38,6 +38,8 @@ import com.x2f.demo.core.state.EscrowRunAction
 import com.x2f.demo.core.state.EscrowRunRecord
 import com.x2f.demo.core.state.EscrowRunStore
 import com.x2f.demo.core.state.IntentRecord
+import com.x2f.demo.core.state.OutcomeRecord
+import com.x2f.demo.core.state.PriorIntentRecord
 import com.x2f.demo.core.state.ReleasePriorRecord
 import com.x2f.demo.core.state.EscrowRunPhase
 import com.x2f.demo.core.state.EscrowRunRefused
@@ -285,7 +287,12 @@ class LiveEscrowRuntimeTest {
     }
 
     /** One phone: its vault and pins survive restarts (a new runtime over the same stores is a new process). */
-    private inner class Device(val role: ChatRole, val dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default, proofs: Boolean = false) {
+    private inner class Device(
+        val role: ChatRole,
+        val dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default,
+        proofs: Boolean = false,
+        val network: com.x2f.demo.core.escrow.MoneroNetwork = com.x2f.demo.core.escrow.MoneroNetwork.MAINNET,
+    ) {
         val vault = Vault()
         val pinVault = PayoutPinStoreTest.FakePinVault()
         val pins = PayoutPinStore(pinVault, Dispatchers.Unconfined) { now }
@@ -310,6 +317,7 @@ class LiveEscrowRuntimeTest {
                 transports = EscrowTransportFactory { channel, r, _, _ -> relay.open(channel, r).also { onOpen?.invoke(channel) } },
                 modSigningPublicHex = modKey.signPublic,
                 feeWallets = fees,
+                network = network,
                 pollMs = 40,
                 rulingPollMs = 40,
                 partyResendMs = 40,
@@ -427,11 +435,15 @@ class LiveEscrowRuntimeTest {
         }
     }
 
+    /** The moderator party of the last [setUp]. */
+    private var lastMod: Moderator? = null
+
     private suspend fun setUp(buyer: Device, seller: Device): Triple<TradeEscrowRun, TradeEscrowRun, Moderator> {
         val b = buyer.run()
         val s = seller.run()
         until("both registered") { registered.size == 2 }
         val mod = Moderator().also { it.start() }
+        lastMod = mod
         until("both ready (buyer ${b.status.value}, seller ${s.status.value}, mod ${mod.address != null})") {
             b.status.value.escrowAddress != null && s.status.value.escrowAddress != null
         }
@@ -464,6 +476,22 @@ class LiveEscrowRuntimeTest {
     }
 
     @Test
+    fun theEscrowAddressIsCheckedAgainstTheBuildsNetwork() = runBlocking {
+        // The staging wallets derive a mainnet address: a device built for stagenet refuses to commit it.
+        val buyer = Device(ChatRole.BUYER, network = com.x2f.demo.core.escrow.MoneroNetwork.STAGENET)
+        val seller = Device(ChatRole.SELLER)
+        val b = buyer.run()
+        val s = seller.run()
+        until("both registered") { registered.size == 2 }
+        Moderator().also { it.start() }
+        until("seller ready, buyer stopped (${b.status.value})") { s.status.value.escrowAddress != null && b.status.value.phase == EscrowRunPhase.ERROR }
+        assertEquals("escrow-failed", b.status.value.error)
+        assertEquals(null, b.status.value.escrowAddress)
+        assertEquals(null, LocalEscrowStore(buyer.vault).read(code))
+        assertEquals('4', s.status.value.escrowAddress!![0])
+    }
+
+    @Test
     fun releaseByAgreementPaysTheBuyerOnceItsPayoutIsPinned() = runBlocking {
         val buyer = Device(ChatRole.BUYER)
         val seller = Device(ChatRole.SELLER)
@@ -480,7 +508,7 @@ class LiveEscrowRuntimeTest {
         b.act(EscrowRunAction.Paid(maxFiat))
         state = "paid"
         paidAt = iso
-        until("seller fixed the buyer's signed amount") { s.status.value.amountAtomic == BigInteger.valueOf(take) }
+        until("seller fixed the buyer's signed amount") { seller.record()?.acceptedAtomic == take.toString() }
         s.act(EscrowRunAction.Release)
         settling = "release"
         state = "settling"
@@ -508,7 +536,7 @@ class LiveEscrowRuntimeTest {
         ledger.fund(BigInteger.valueOf(funds))
         ledger.mine(12)
         mining()
-        until("seller fixed the buyer's signed amount") { s.status.value.amountAtomic == BigInteger.valueOf(take) }
+        until("seller fixed the buyer's signed amount") { seller.record()?.acceptedAtomic == take.toString() }
         s.act(EscrowRunAction.Release)
         settling = "release"
         state = "settling"
@@ -601,7 +629,7 @@ class LiveEscrowRuntimeTest {
         b.act(EscrowRunAction.Paid(maxFiat))
         state = "paid"
         paidAt = iso
-        until("seller fixed the amount") { s0.status.value.amountAtomic == BigInteger.valueOf(take) }
+        until("seller fixed the amount") { seller.record()?.acceptedAtomic == take.toString() }
         s0.act(EscrowRunAction.Release)
         settling = "release"
         state = "settling"
@@ -675,7 +703,7 @@ class LiveEscrowRuntimeTest {
         b.act(EscrowRunAction.Paid(maxFiat))
         state = "paid"
         paidAt = iso
-        until("seller fixed the buyer's signed amount") { s.status.value.amountAtomic == BigInteger.valueOf(take) }
+        until("seller fixed the buyer's signed amount") { seller.record()?.acceptedAtomic == take.toString() }
         // The buyer's process stops before the funds unlock, and its pin is lost meanwhile.
         buyer.runtime.closeAll()
         synchronized(buyer.pinVault) { buyer.pinVault.entries.clear() }
@@ -707,7 +735,7 @@ class LiveEscrowRuntimeTest {
         b.act(EscrowRunAction.Paid(maxFiat))
         state = "paid"
         paidAt = iso
-        until("seller fixed the buyer's signed amount") { s0.status.value.amountAtomic == BigInteger.valueOf(take) }
+        until("seller fixed the buyer's signed amount") { seller.record()?.acceptedAtomic == take.toString() }
         // The seller's record says a release for another amount was handed over before.
         seller.runtime.closeAll()
         EscrowRunStore(seller.vault).save(seller.record()!!.copy(releaseBoundAtomic = (take + 1).toString()))
@@ -966,7 +994,7 @@ class LiveEscrowRuntimeTest {
         assertTrue(buyer.record()!!.securedSeen) // stored although the tap was refused
         delay(300)
         assertNull(seller.record()!!.paidPending)
-        assertNull(s.status.value.amountAtomic)
+        assertNull(seller.record()!!.acceptedAtomic)
         // The attested ones: the tap is taken.
         viewMethod = "sepa"
         b.act(EscrowRunAction.Paid(maxFiat))
@@ -1322,7 +1350,7 @@ class LiveEscrowRuntimeTest {
         b.act(EscrowRunAction.Paid(maxFiat))
         state = "paid"
         paidAt = iso
-        until("seller fixed the buyer's signed amount") { s.status.value.amountAtomic == BigInteger.valueOf(take) }
+        until("seller fixed the buyer's signed amount") { seller.record()?.acceptedAtomic == take.toString() }
         buyer.runtime.closeAll() // the buyer never co-signs: the seller's release stays open
         s.act(EscrowRunAction.Release)
         until("release intent saved") { seller.record()!!.intent?.outcome != null }
@@ -1375,7 +1403,7 @@ class LiveEscrowRuntimeTest {
         val seenAt = seller.record()!!.closedSeenAt!!
         clock = seenAt + keepMs - 60_000
         val again = seller.restart()
-        until("idle again") { again.status.value.phase == EscrowRunPhase.IDLE && posts.count { it == "seller GET /v1/trades/$code/attestation" } >= 2 }
+        until("idle again") { again.status.value.phase == EscrowRunPhase.IDLE && synchronized(posts) { posts.count { it == "seller GET /v1/trades/$code/attestation" } } >= 2 }
         delay(200)
         assertEquals(seenAt, seller.record()!!.closedSeenAt)
         assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
@@ -1672,6 +1700,168 @@ class LiveEscrowRuntimeTest {
         until("forgotten") { seller.record() == null }
     }
 
+    // ── parity follow-ups: the saved address, a landed earlier intent, a committed party, no cancel after paid ──
+
+    @Test
+    fun aRunWhosePartyNeverBecomesReadyAgainStillProvesTheCloseWithTheAddressItsPartySaved() = runBlocking {
+        settledExpected = true
+        val (seller, c) = closedByOthers()
+        settledStatement = settledFor(c)
+        seller.runtime.closeAll()
+        // The party saved its address, but never the others' ready (and the relay carries nothing from now on).
+        neverReadyAgain(seller)
+        lastMod!!.channel.stop() // the other two are gone: no ready ever comes again
+        val again = seller.restart()
+        ticking()
+        until("settled without the device (${again.status.value})") { seller.record()!!.settledWithoutDevice }
+        assertNull(again.status.value.escrowAddress) // its party never confirmed it in this run
+        assertEquals(EscrowRunPhase.SETTING_UP, again.status.value.phase) // web refresh(): not ready is setting-up
+        assertNull(again.status.value.error)
+    }
+
+    /** A release by agreement that landed: both devices done. */
+    private suspend fun releasedByAgreement(): Triple<Device, Device, Outcome> {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        fund()
+        val chain = mining()
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        b.act(EscrowRunAction.Paid(maxFiat))
+        state = "paid"
+        paidAt = iso
+        until("seller fixed the amount") { seller.record()?.acceptedAtomic == take.toString() }
+        s.act(EscrowRunAction.Release)
+        settling = "release"
+        state = "settling"
+        until("both done", 30_000) { b.status.value.phase == EscrowRunPhase.DONE && s.status.value.phase == EscrowRunPhase.DONE }
+        chain.cancel()
+        ledger.mine(2)
+        buyer.runtime.closeAll()
+        seller.runtime.closeAll()
+        state = "released"
+        settling = null
+        return Triple(buyer, seller, seller.record()!!.intent!!.outcome!!.toOutcome()!!)
+    }
+
+    @Test
+    fun theIntentARulingReplacedIsAskedTooAndItsLandedTxIsTheOwnSettle() = runBlocking {
+        val (_, seller, release) = releasedByAgreement()
+        // As saved when a ruling replaced the open release (the ruling's set never landed).
+        val ruling = OutcomeRecord.of(Outcome(disputePayouts(SettlementKind.DISPUTE_SELLER), ChatRole.MOD, ChatRole.SELLER))
+        val r = seller.record()!!
+        EscrowRunStore(seller.vault).save(
+            r.copy(
+                intent = IntentRecord("ruling", ruling, done = false, auto = true, prior = PriorIntentRecord("release", OutcomeRecord.of(release), done = false, auto = false)),
+                settleSeenAt = null,
+            ),
+        )
+        val s = seller.restart()
+        ticking()
+        until("the replaced release proven landed") { seller.record()!!.intent?.let { it.kind == "release" && it.done } == true }
+        assertEquals(OutcomeRecord.of(release), seller.record()!!.intent!!.outcome)
+        advance(graceMs * 2)
+        delay(600)
+        assertNull(s.status.value.error)
+        assertNotNull(seller.record()!!.settleSeenAt)
+    }
+
+    @Test
+    fun afterARefusedRebindThePriorReleaseIsAskedAndItsLandedTxIsTheOwnSettle() = runBlocking {
+        val (buyer, _, release) = releasedByAgreement()
+        // As saved when the party refused a rebound release: the prior (the one it was committed to) is the one that landed.
+        val rebound = OutcomeRecord.of(Outcome(release.to.map { if (it.address == buyerPayout) it.copy(amountAtomic = it.amountAtomic + BigInteger.ONE) else it }, ChatRole.SELLER, ChatRole.BUYER))
+        val r = buyer.record()!!
+        EscrowRunStore(buyer.vault).save(
+            r.copy(
+                intent = IntentRecord("release", rebound, done = false, auto = true),
+                releasePrior = ReleasePriorRecord(take.toString(), OutcomeRecord.of(release)),
+                releaseRebound = true,
+                releaseRebindRefused = true,
+                settleSeenAt = null,
+            ),
+        )
+        val b = buyer.restart()
+        ticking()
+        until("the prior release proven landed") { buyer.record()!!.intent?.done == true }
+        assertEquals(OutcomeRecord.of(release), buyer.record()!!.intent!!.outcome)
+        advance(graceMs * 2)
+        delay(600)
+        assertNull(b.status.value.error)
+    }
+
+    /** The buyer's standing co-sign at the take amount, then a seller that (doctored record) releases at it before paid: the buyer's party signs, committed. */
+    private suspend fun committedCosign(): Triple<Device, Device, TradeEscrowRun> {
+        val (buyer, seller, b) = standingCosign()
+        seller.runtime.closeAll()
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(acceptedAtomic = take.toString(), paidSeen = true))
+        val s = seller.restart()
+        until("seller ready again") { s.status.value.escrowAddress != null }
+        ledger.refuseSubmit = true // the seller cannot broadcast: the buyer signed, the release stays open
+        s.act(EscrowRunAction.Release)
+        until("both parties are on the seller's release") { s.status.value.phase == EscrowRunPhase.SIGNING && b.status.value.phase == EscrowRunPhase.SIGNING }
+        delay(2_000) // the build, the buyer's signature and the refused broadcast (40 ms steps)
+        delay(500)
+        return Triple(buyer, seller, b)
+    }
+
+    @Test
+    fun noRebindWhileTheBuyersPartyIsCommittedToTheReleaseItSigned() = runBlocking {
+        val (buyer, _, b) = committedCosign()
+        grow()
+        until("refused (${b.status.value}, ${buyer.record()!!.intent})") { b.status.value.refusal == "amount-changed" }
+        delay(400)
+        val r = buyer.record()!!
+        assertEquals(take.toString(), r.releaseBoundAtomic)
+        assertNull(r.releasePrior)
+        assertFalse(r.releaseRebound)
+        assertFalse(r.releaseRebindRefused)
+    }
+
+    @Test
+    fun aRebindSavedJustBeforeThePartyCommittedIsRefusedByThePartyAndShowsNoSum() = runBlocking {
+        val (buyer, _, _) = committedCosign()
+        buyer.runtime.closeAll()
+        grow()
+        // As saved by a rebind that raced the commit (I8: saved before the party gets the new outcome).
+        val r = buyer.record()!!
+        val at = r.intent!!.outcome!!
+        val rebound = OutcomeRecord.of(Outcome(payoutsFor(PayoutFacts(SettlementKind.RELEASE, grown, "seller", escrowPlan(grown, "seller").first, buyerPayout, sellerRefund, fees.feeWallet, fees.payrollWallet)).map { Payout(it.address, BigInteger.valueOf(it.amountAtomic), it.bearsNetworkFee) }, ChatRole.SELLER, ChatRole.BUYER))
+        EscrowRunStore(buyer.vault).save(
+            r.copy(
+                intent = r.intent.copy(outcome = rebound, done = false),
+                sizeAtomic = grown.toString(),
+                releasePrior = ReleasePriorRecord(take.toString(), at),
+                releaseBoundAtomic = grown.toString(),
+                releaseRebound = true,
+            ),
+        )
+        val b = buyer.restart()
+        until("the party refused the rebound release") { buyer.record()!!.releaseRebindRefused }
+        until("refused") { b.status.value.refusal == "amount-changed" }
+        assertNull(b.status.value.amountAtomic)
+        val tap = runCatching { b.act(EscrowRunAction.Paid(fiatCentsOf(BigInteger.valueOf(grown), rate))) }.exceptionOrNull()
+        assertTrue("no tap: $tap", tap is EscrowRunRefused)
+        assertNull(buyer.record()!!.acceptedAtomic)
+    }
+
+    @Test
+    fun theBuyersPaidTapDropsAnUnsettledCancel() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        setUp(buyer, seller)
+        fund()
+        buyer.runtime.closeAll()
+        EscrowRunStore(buyer.vault).save(buyer.record()!!.copy(intent = IntentRecord("buyer-cancel", null, done = false, auto = false)))
+        val b = buyer.restart()
+        until("ready again") { b.status.value.escrowAddress != null }
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        until("still the cancel") { buyer.record()!!.intent?.kind == "buyer-cancel" }
+        b.act(EscrowRunAction.Paid(maxFiat))
+        assertEquals(take.toString(), buyer.record()!!.acceptedAtomic)
+        assertFalse("the cancel is gone", buyer.record()!!.intent?.kind == "buyer-cancel")
+    }
+
     // ── the after-refund pay form's target (web loadAfterRefund, review p4t22 M2) ──
 
     private fun afterRefundFor(round: Int = 1, outcome: String = "seller-sends-xmr", amount: Long = take, payout: String = buyerPayout, key: ChatIdentity = modKey): JsonObject {
@@ -1740,6 +1930,167 @@ class LiveEscrowRuntimeTest {
         viewAmount = take + 1
         until("gone") { s.status.value.restitution == null }
         assertEquals(reads, afterRefundReads[ChatRole.SELLER]?.get() ?: 0)
+    }
+
+    // ── #44 review follow-ups: the untaken rebind's amount and tap, a committed party, a late deposit, the pay form ──
+
+    /** [d]'s saved party state loses the others' ready, so its party never becomes ready in a later run. */
+    private fun neverReadyAgain(d: Device) {
+        val key = com.x2f.demo.core.escrow.PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow")
+        val wire = Json.parseToJsonElement(d.vault.values.getValue(key)).jsonObject
+        val received = wire.getValue("received").jsonObject
+        assertNotNull(received["msig.ready:0"])
+        d.vault.values[key] = canonicalJson(JsonObject(wire + ("received" to JsonObject(received - "msig.ready:0"))))
+    }
+
+    /** The party [run] runs (read only: what it last took from settle()). */
+    private fun partyOf(run: TradeEscrowRun): com.x2f.demo.core.escrow.EscrowParty? {
+        val f = TradeEscrowRun::class.java.getDeclaredField("channel").apply { isAccessible = true }
+        return (f.get(run) as? EscrowPartyChannel)?.party
+    }
+
+    private fun releaseAt(amount: Long) = OutcomeRecord.of(
+        Outcome(
+            payoutsFor(PayoutFacts(SettlementKind.RELEASE, amount, "seller", escrowPlan(amount, "seller").first, buyerPayout, sellerRefund, fees.feeWallet, fees.payrollWallet))
+                .map { Payout(it.address, BigInteger.valueOf(it.amountAtomic), it.bearsNetworkFee) },
+            ChatRole.SELLER,
+            ChatRole.BUYER,
+        ),
+    )
+
+    /**
+     * A rebind to [grown] as saved before the party took the rebound release (I8), over a buyer party that never becomes
+     * ready again (the seller and the moderator are gone): no tick gets past the address check, so nothing takes the
+     * prior or hands it back but the rebind's own paths. The API shows the grown amount. With [committed], the buyer's
+     * party already signed the seller's release at the take amount.
+     */
+    private suspend fun untakenRebind(committed: Boolean): Pair<Device, TradeEscrowRun> {
+        val (buyer, seller, _) = if (committed) committedCosign() else standingCosign()
+        buyer.runtime.closeAll()
+        seller.runtime.closeAll()
+        lastMod!!.channel.stop()
+        grow()
+        val r = buyer.record()!!
+        EscrowRunStore(buyer.vault).save(
+            r.copy(
+                intent = r.intent!!.copy(outcome = releaseAt(grown), done = false),
+                sizeAtomic = grown.toString(),
+                releasePrior = ReleasePriorRecord(take.toString(), r.intent.outcome!!),
+                releaseBoundAtomic = grown.toString(),
+                releaseRebound = true,
+            ),
+        )
+        neverReadyAgain(buyer)
+        return buyer to buyer.restart()
+    }
+
+    @Test
+    fun anUntakenRebindShowsThePriorAmountAndTakesATapOnlyThereBindingTheReleaseBackToIt() = runBlocking {
+        val (buyer, b) = untakenRebind(committed = false)
+        until("an amount shows (${b.status.value})") { b.status.value.amountAtomic != null }
+        delay(300)
+        // Web emit(): this device's own accepted amount, the bound before the untaken rebind (A), never the API's (B).
+        assertEquals(BigInteger.valueOf(take), b.status.value.amountAtomic)
+        assertEquals(maxFiat, b.status.value.fiatCents)
+        assertNotNull(buyer.record()!!.releasePrior) // still untaken
+        // "I've paid" at B is refused: the party may still build the release at A.
+        val atB = runCatching { b.act(EscrowRunAction.Paid(fiatCentsOf(BigInteger.valueOf(grown), rate))) }.exceptionOrNull()
+        assertEquals("amount-changed", (atB as? EscrowRunRefused)?.reason)
+        assertNull(buyer.record()!!.acceptedAtomic)
+        assertEquals(grown.toString(), buyer.record()!!.releaseBoundAtomic)
+        // The API shows A again: the tap there is taken, and it binds the release back to A.
+        viewAmount = take
+        b.act(EscrowRunAction.Paid(maxFiat))
+        val r = buyer.record()!!
+        assertEquals(take.toString(), r.acceptedAtomic)
+        assertEquals(take.toString(), r.releaseBoundAtomic)
+    }
+
+    @Test
+    fun aRebindThePartyRefusedHandsThePriorBackAtOnceNotAtSomeLaterTick() = runBlocking {
+        val (buyer, b) = untakenRebind(committed = true)
+        val prior = buyer.record()!!.releasePrior!!.outcome.toOutcome()!!
+        until("the party refused the rebound release") { buyer.record()!!.releaseRebindRefused }
+        // No tick of this run gets there (its party is never ready): only the refusal itself hands the prior back.
+        until("the prior is back with the party") { partyOf(b)?.acceptedOutcome() == prior }
+        assertNull(b.status.value.amountAtomic)
+    }
+
+    @Test
+    fun afterARebindTheBuyersTapIsRefusedWhileItsPartyIsCommitted() = runBlocking {
+        val (buyer, _, _) = committedCosign()
+        buyer.runtime.closeAll()
+        // As saved after a rebind the party took (no prior left); the party then signed the seller's release.
+        EscrowRunStore(buyer.vault).save(buyer.record()!!.copy(releaseRebound = true))
+        val b = buyer.restart()
+        until("ready again") { b.status.value.escrowAddress != null }
+        delay(300)
+        val tap = runCatching { b.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
+        assertEquals("amount-changed", (tap as? EscrowRunRefused)?.reason)
+        assertNull(buyer.record()!!.acceptedAtomic)
+    }
+
+    @Test
+    fun aClosedTradesRefusedRebindHandsThePriorBackFromTheTick() = runBlocking {
+        val (buyer, _, _) = committedCosign()
+        buyer.runtime.closeAll()
+        // As saved after the party refused a rebound release; then the API shows the trade released (the release the
+        // party signed is still open: the seller could not broadcast it).
+        val r = buyer.record()!!
+        val at = r.intent!!.outcome!!
+        EscrowRunStore(buyer.vault).save(
+            r.copy(
+                intent = r.intent.copy(outcome = releaseAt(take + 1), done = false),
+                releasePrior = ReleasePriorRecord(take.toString(), at),
+                releaseRebound = true,
+                releaseRebindRefused = true,
+            ),
+        )
+        state = "released"
+        settling = null
+        val b = buyer.restart()
+        until("ready again") { b.status.value.escrowAddress != null }
+        // Web tick: a closed trade's tick goes on past afterClose, so the prior goes back to the party there too.
+        until("the prior is back with the party") { partyOf(b)?.acceptedOutcome() == at.toOutcome() }
+        assertNull(b.status.value.error)
+    }
+
+    @Test
+    fun aDepositThatComesAfterTheCloseKeepsEveryStorePastTheThirtyDays() = runBlocking {
+        val (seller, c) = closedByOthers() // legacy: settled without the device
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        until("closed seen") { seller.record()?.closedSeenAt != null }
+        val seenAt = seller.record()!!.closedSeenAt!!
+        // Coins sent to the escrow after the close (a late or mistaken deposit): it no longer reads empty.
+        ledger.fund(BigInteger.valueOf(funds))
+        ledger.mine(12)
+        until("the late deposit read") { (c.run.status.value.receivedAtomic ?: BigInteger.ZERO).signum() > 0 }
+        clock = seenAt + keepMs + 60_000
+        delay(800)
+        assertNotNull(seller.record())
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        assertTrue(storesOf(seller).any { it.startsWith("escrow_party_v1_") })
+        assertTrue(seller.engine.live.get() > 0)
+    }
+
+    @Test
+    fun aPayFormTargetGoesWhenThisSellersAcceptedAmountMovesToAnotherInRangeAmount() = runBlocking {
+        dealMaxFiat = fiatCentsOf(BigInteger.valueOf(grown), rate)
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (_, s, _) = setUp(buyer, seller)
+        fund()
+        grow(show = false)
+        until("the seller's own size grew") { seller.record()!!.sizeAtomic == grown.toString() }
+        state = "refunded"
+        afterRefundStatement = afterRefundFor()
+        until("target") { s.status.value.restitution != null }
+        // Web emit(): the seller's status amount is its own accepted amount (the API's, within [take, its own size]).
+        assertEquals(BigInteger.valueOf(take), s.status.value.amountAtomic)
+        // Still within this seller's own range, but no longer the amount the statement was verified for: the form goes.
+        viewAmount = grown
+        until("gone") { s.status.value.restitution == null }
+        assertEquals(BigInteger.valueOf(grown), s.status.value.amountAtomic)
     }
 
     private fun signedRuling(escrow: String, winner: String, to: List<Payout>, key: ChatIdentity): JsonObject {

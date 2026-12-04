@@ -250,8 +250,11 @@ class NativeMultisigSession internal constructor(
     private val network: MoneroNetwork,
     /** The monerod the settlement calls use; null refuses them (`unsupported`) before any native call. */
     private val daemonUri: String? = null,
-    /** PEM CA bundle for an https [daemonUri] (see [MoneroNativeBridge.walletConnect]); null: OpenSSL's defaults. */
-    private val daemonCaFile: String? = null,
+    /**
+     * The PEM CA bundle for an https [daemonUri] (see [MoneroNativeBridge.walletConnect]), asked for at connect, on the
+     * wallet lane; a null answer refuses the connect (`daemon-unavailable`, asked again next time). Null: none passed.
+     */
+    private val daemonCaFile: (() -> String?)? = null,
     /** How long [close] waits for the native wallet thread (real time; the close still runs after it). */
     private val closeWaitMs: Long = NATIVE_CLOSE_WAIT_MS,
 ) : MultisigSession, MultisigChainProofs {
@@ -358,13 +361,46 @@ class NativeMultisigSession internal constructor(
         if (!info.isTwoOfThree) bad("not a $MULTISIG_THRESHOLD-of-$MULTISIG_TOTAL_SIGNERS multisig wallet")
     }
 
-    /** Gives the wallet its daemon once (wallets stay offline through setup). No daemon configured: `unsupported`. */
+    /**
+     * Gives the wallet its daemon once (wallets stay offline through setup), on the lane. No daemon configured:
+     * `unsupported`. The CA bundle for an https daemon is made here ([daemonCaFile]); none: `daemon-unavailable`
+     * and nothing connected (the next call asks again). Then the daemon's own network (`get_info`, which the node
+     * proxy allows) must be [network] ([checkDaemonNetwork]); until it is, the wallet counts as not connected, so
+     * every daemon read asks again and nothing is read from, built on or sent to a daemon of another network; a
+     * refused (or unread) check also takes the wallet off that daemon natively ([MoneroNativeBridge.walletDisconnect]).
+     */
     private fun connect() {
         if (connected) return
         val uri = daemonUri ?: throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, NATIVE_NO_DAEMON)
         if (!isDaemonAddress(uri)) throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, "the configured Monero daemon address is refused")
-        ok(bridge.walletConnect(walletId, uri, daemonCaFile), 0)
+        val ca = daemonCaFile?.let { make ->
+            make() ?: throw EscrowEngineException(EscrowEngineException.DAEMON_UNAVAILABLE, "no CA bundle for the https Monero daemon")
+        }
+        ok(bridge.walletConnect(walletId, uri, ca), 0)
+        try {
+            checkDaemonNetwork()
+        } catch (e: Exception) {
+            // Refused or unread: the wallet is taken off that daemon natively (best effort; the refusal stands either
+            // way and `connected` stays false, so the next call connects and checks again).
+            bridge.walletDisconnect(walletId)
+            throw e
+        }
         connected = true
+    }
+
+    /**
+     * monerod `get_info` (JNI contract v5, [MoneroNativeBridge.daemonInfo]): its `nettype` and its `mainnet` /
+     * `testnet` / `stagenet` flags must all name [network] ([daemonNetworkMatches]). A daemon that cannot be read is
+     * `daemon-unavailable` (asked again); one on another network is `unsupported` (a build or proxy misconfiguration:
+     * no retry makes it right).
+     */
+    private fun checkDaemonNetwork() {
+        val f = ok(bridge.daemonInfo(walletId), 4)
+        if (f[0].isEmpty() || f[0].length > 16 || !f[0].all { it in 'a'..'z' }) malformed("daemon info: nettype")
+        if (f.drop(1).any { it != "0" && it != "1" }) malformed("daemon info: network flags")
+        if (!daemonNetworkMatches(network, f[0], f[1] == "1", f[2] == "1", f[3] == "1")) {
+            throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, "the Monero daemon is not on ${network.name.lowercase(java.util.Locale.ROOT)}")
+        }
     }
 
     private class LocalBalance(val balance: BigInteger, val unlocked: BigInteger, val outputs: Int, val height: Long)
@@ -790,6 +826,18 @@ internal fun isLoopbackV4(host: String): Boolean {
 
 private val DAEMON_ADDRESS = Regex("^(https?)://([A-Za-z0-9.\\-]+)(:[0-9]{1,5})?/?$")
 private val CANONICAL_OCTET = Regex("^(0|[1-9][0-9]{0,2})$")
+
+/**
+ * Whether a daemon's `get_info` answer ([nettype] and its three flags) is [network]'s, every part of it: monerod
+ * reports `mainnet`, `stagenet`, `testnet` or `fakechain` (regtest) and sets exactly the matching flag (none for
+ * fakechain). [MoneroNetwork.REGTEST] wallets (host tests only) take a `fakechain` daemon.
+ */
+internal fun daemonNetworkMatches(network: MoneroNetwork, nettype: String, mainnet: Boolean, testnet: Boolean, stagenet: Boolean): Boolean =
+    when (network) {
+        MoneroNetwork.MAINNET -> nettype == "mainnet" && mainnet && !testnet && !stagenet
+        MoneroNetwork.STAGENET -> nettype == "stagenet" && stagenet && !mainnet && !testnet
+        MoneroNetwork.REGTEST -> nettype == "fakechain" && !mainnet && !testnet && !stagenet
+    }
 
 /** A primary (not sub-, not integrated) address of [network]: 95 base58 chars decoding to tag + 2 keys + checksum. */
 internal fun isPrimaryAddress(address: String, network: MoneroNetwork): Boolean {

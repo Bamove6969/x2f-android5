@@ -127,7 +127,7 @@ class NativeTxProofSessionTest {
             override fun describeMultisigTxSet(tradeCode: String, unsignedTxHex: String) = error("unused")
             override fun signMultisigTxHex(tradeCode: String, escrowAddress: String, txSet: CheckedTxSet) = error("unused")
         }
-        for (r in listOf(v3.outgoingTransfers("w"), v3.txKey("w", "c".repeat(64)), v3.checkTxKey("w", "c".repeat(64), other, listOf(a)))) {
+        for (r in listOf(v3.outgoingTransfers("w"), v3.txKey("w", "c".repeat(64)), v3.checkTxKey("w", "c".repeat(64), other, listOf(a)), v3.daemonInfo("w"))) {
             assertEquals(NATIVE_ERR_NOT_BUILT, (r as NativeCallResult.Err).code)
         }
         assertEquals("native-error:$NATIVE_ERR_TX_NOT_FOUND", (nativeSessionError(NATIVE_ERR_TX_NOT_FOUND, "") as NativeMoneroException).code)
