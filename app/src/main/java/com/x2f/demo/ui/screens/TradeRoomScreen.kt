@@ -599,6 +599,15 @@ fun TradeRoomScreen(
         return
     }
     val entry = if (trade != null && now != null) DisputeOpenRules.entry(trade, now) else DisputeOpenRules.Entry.None
+    // The cancel's server clock (web serverClock), ticking as BuyerWaitFund's useTick(5_000).
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5_000)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val cancelUi = remember(state, nowMs) { cancelUiOf(state, nowMs + state.cancel.serverOffsetMs) }
     TradeRoomLiveContent(
         selfDestructNotice = if (broken) null else trade?.let(::selfDestructText),
         // Keyed on [warningsPassed]: a new hook (and a recomposition) whenever the loaded marks change.
@@ -639,6 +648,15 @@ fun TradeRoomScreen(
         },
         onFundStarted = viewModel::onFundStarted,
         onCancelTrade = viewModel::onCancelTrade,
+        cancel = cancelUi,
+        cancelActions = TradeRoomCancelActions(
+            onBuyerCancel = viewModel::onBuyerCancel,
+            onAccept = viewModel::onAcceptCancel,
+            onDecline = viewModel::onDeclineCancel,
+            onRetry = viewModel::onRetryCancel,
+            onWithdraw = viewModel::onWithdrawCancel,
+            onConfirm = viewModel::onConfirmCancel,
+        ),
     )
 }
 
@@ -671,6 +689,9 @@ fun TradeRoomLiveContent(
     onFundStarted: () -> Unit = {},
     /** The seller's cancel on the funding card (walk-away or propose-cancel). */
     onCancelTrade: () -> Unit = {},
+    /** The buyer's cancel and the mutual cancel (TradeRoomCancel.kt); null shows none. */
+    cancel: TradeRoomCancelUi? = null,
+    cancelActions: TradeRoomCancelActions = TradeRoomCancelActions(),
 ) {
     val x2f = LocalX2fColors.current
     Column(
@@ -934,6 +955,8 @@ fun TradeRoomLiveContent(
                 }
             }
         }
+
+        cancel?.takeIf { it.visible }?.let { TradeRoomCancelSection(it, cancelActions) }
 
         if (ui.showMarkPaid) {
             OutlinedButton(
