@@ -69,7 +69,10 @@ fun LiveQuoteScreen(
     vm: LiveQuoteViewModel,
     signedIn: Boolean,
     onTrade: (com.x2f.demo.core.state.TakeQuote?) -> Unit,
-    /** Add a wallet (web `/wallets?add=1`); null where this build has no live Add a wallet: the screen says where to add one. */
+    /**
+     * Add a new address (web NewAddressSheet.tsx, the account's own owner only: Quote.tsx `canAddAddress`);
+     * null for a team member: the screen says where wallets are added.
+     */
     onAddWallet: (() -> Unit)?,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -172,6 +175,8 @@ fun LiveQuoteScreen(
                 is QuoteLoad.Ready -> if (w.value.isNotEmpty()) X2fCard {
                     Text(copy.walletLegend, color = x2f.ink, fontWeight = FontWeight.SemiBold)
                     Text(copy.walletQuestion, color = x2f.inkMuted, fontSize = 13.sp)
+                    // WalletPicker.tsx: the rule for adding an address, under the question.
+                    Text(com.x2f.demo.core.state.addressRuleText(canAddHere = onAddWallet != null), color = x2f.inkMuted, fontSize = 12.sp)
                     v.usable.forEach { wallet ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -207,7 +212,7 @@ fun LiveQuoteScreen(
                             fontSize = 12.sp,
                         )
                     }
-                    if (onAddWallet != null) TextButton(onClick = onAddWallet) { Text("Add another wallet", color = x2f.moneroInk) }
+                    if (onAddWallet != null) TextButton(onClick = onAddWallet) { Text(com.x2f.demo.core.state.NewAddressCopy.OPEN, color = x2f.moneroInk) }
                 }
             }
             // A listed wallet that is a swap of an address typed on this device was dropped (Quote.tsx).
