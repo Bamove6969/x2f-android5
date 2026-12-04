@@ -140,6 +140,8 @@ data class TradeRoomUi(
     val instructionsWarning: String? = null,
     /** The seller's payment-proof form (web TxProofForm), only while [LiveTradeUiState.paymentProofDue]; null otherwise. */
     val paymentProof: TradeRoomPaymentProofUi? = null,
+    /** The seller's funding card (web TradeFund), or null; while it shows, it alone may show the escrow address. */
+    val sellerFund: SellerFundUi? = null,
 )
 
 /**
@@ -227,6 +229,7 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         if (sessionBlocked && r is TradeRoomReleaseUi.Ready) TradeRoomReleaseUi.Blocked("session", releaseBlockText("session")) else r
     }
     val showMarkPaid = trade?.role == ROLE_BUYER && trade.state == "secured"
+    val sellerFund = sellerFundUiOf(s)
     return TradeRoomUi(
         code = trade?.code ?: s.tradeCode,
         loading = s.loading && trade == null,
@@ -260,7 +263,9 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         chatPrivateMode = s.chatPrivateMode && s.chatProblem == null,
         chatSystemLine = if (s.chatSystemCalled && s.chatProblem == null) SYSTEM_CALLED else null,
         returnedDraft = s.returnedDraft,
-        escrowParty = escrowUiOf(s.escrowRun),
+        // Web TradeFund: the seller's escrow address shows only in the funding card, and never again once funded.
+        escrowParty = escrowUiOf(s.escrowRun)?.let { if (sellerFund != null) it.copy(address = null) else it },
+        sellerFund = sellerFund,
         // Owner Q12 (web paySecured): the payment details only once the escrow is secured or paid, as the server says.
         paymentInstructions = s.escrowRun?.takeIf { !it.instructionsMismatch && paySecured(trade?.state) }?.paymentInstructions,
         instructionsWarning = if (s.escrowRun?.instructionsMismatch == true) {
@@ -453,6 +458,7 @@ private fun busyLabelOf(a: LiveTradeAction): String = when (a) {
     LiveTradeAction.SEND_CHAT -> "Sending…"
     LiveTradeAction.RELEASE -> "Signing on this device…"
     LiveTradeAction.CONFIRM_PAYOUT -> "Pinning your payout address on this device…"
+    LiveTradeAction.CANCEL -> "Cancelling…"
 }
 
 private fun errorTextOf(code: String): String = when (code) {
@@ -461,6 +467,8 @@ private fun errorTextOf(code: String): String = when (code) {
     "payout-not-saved" -> "Not saved on this device. Try again."
     "payout-changed" -> "The payout address changed since it was shown. Check it again."
     "mode-changed" -> MODE_CHANGED_TEXT
+    "cancel-too-late" -> CANCEL_TOO_LATE_TEXT
+    "cannot-cancel" -> CANCEL_TOO_LATE_TEXT
     "instructions-mismatch", "view-mismatch" -> INSTRUCTIONS_MISMATCH_TEXT
     else -> code
 }

@@ -553,6 +553,7 @@ fun TradeRoomScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val ui = remember(state) { tradeRoomUiOf(state) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     TradeRoomLiveContent(
         ui = ui,
         onMarkPaid = viewModel::onMarkPaid,
@@ -564,6 +565,20 @@ fun TradeRoomScreen(
         modifier = modifier,
         onDraftReturned = viewModel::onReturnedDraftTaken,
         onSendPaymentProof = viewModel::onSendPaymentProof,
+        onOpenWallet = { uri ->
+            // Once per trade on this device (fund.ts mark `opened`); the link is the one the card built from the
+            // verified address and amount. No wallet app: the QR code and address show (the mark is set).
+            if (viewModel.claimWalletOpen()) {
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri))
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            }
+        },
+        onFundStarted = viewModel::onFundStarted,
+        onCancelTrade = viewModel::onCancelTrade,
     )
 }
 
@@ -584,6 +599,12 @@ fun TradeRoomLiveContent(
     onDraftReturned: (token: Long) -> Unit = {},
     /** The payment-proof form's "Send proof" (tx ID, tx key, then the outcome). */
     onSendPaymentProof: (txHash: String, txKey: String, done: (PaymentProofResult) -> Unit) -> Unit = { _, _, _ -> },
+    /** The seller's hold completed with this `monero:` link. */
+    onOpenWallet: (uri: String) -> Unit = {},
+    /** The seller copied the escrow address or amount (`fund-started`). */
+    onFundStarted: () -> Unit = {},
+    /** The seller's cancel on the funding card (walk-away or propose-cancel). */
+    onCancelTrade: () -> Unit = {},
 ) {
     val x2f = LocalX2fColors.current
     Column(
@@ -716,6 +737,9 @@ fun TradeRoomLiveContent(
                 }
             }
         }
+
+        // Web TradeFund: the seller's funding, from this device's verified escrow address and funding only.
+        ui.sellerFund?.let { fund -> key(ui.code) { SellerFundCard(fund, onOpenWallet, onFundStarted, onCancelTrade) } }
 
         // Payment details only from this device's own check against the attestation, never from the trade view.
         ui.instructionsWarning?.let { LiveNotice(text = it, tint = x2f.danger) }
@@ -1118,7 +1142,7 @@ private fun PrivateMarker() {
 
 /** Press-and-hold signing: [onConfirmed] fires once a full hold completes while [enabled]. */
 @Composable
-private fun HoldToSignButton(label: String, enabled: Boolean, onConfirmed: () -> Unit) {
+internal fun HoldToSignButton(label: String, enabled: Boolean, onConfirmed: () -> Unit, stepMs: Long = 35L) {
     val x2f = LocalX2fColors.current
     // HoldToSignState (TradeRoomLiveModel.kt): only an unbroken hold that stayed enabled confirms.
     var hold by remember { mutableStateOf(HoldToSignState()) }
@@ -1132,7 +1156,7 @@ private fun HoldToSignButton(label: String, enabled: Boolean, onConfirmed: () ->
         if (hold.holding && enabled) {
             val steps = 30
             for (i in 1..steps) {
-                delay(35L)
+                delay(stepMs)
                 progress = i / steps.toFloat()
             }
             val (next, confirm) = hold.countdownFinished(currentEnabled)
@@ -1189,7 +1213,7 @@ private fun HoldToSignButton(label: String, enabled: Boolean, onConfirmed: () ->
 }
 
 @Composable
-private fun LiveStatusCard(title: String, headline: String, detail: String, tint: Color) {
+internal fun LiveStatusCard(title: String, headline: String, detail: String, tint: Color) {
     val x2f = LocalX2fColors.current
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -1206,7 +1230,7 @@ private fun LiveStatusCard(title: String, headline: String, detail: String, tint
 }
 
 @Composable
-private fun LiveNotice(text: String, tint: Color) {
+internal fun LiveNotice(text: String, tint: Color) {
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = tint.copy(alpha = 0.13f),

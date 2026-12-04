@@ -40,6 +40,12 @@ data class X2fColors(
     val privateBg: Color,
     val team: Color,
     val isNight: Boolean,
+    /**
+     * The funding QR code's light and dark modules (web trade.css `.x2f-fund-qr__light` / `__dark`): black on white in
+     * both themes, so every wallet scanner reads it.
+     */
+    val qrLight: Color = Color(0xFFFFFFFF),
+    val qrDark: Color = Color(0xFF000000),
 )
 
 val X2fNightColors = X2fColors(
