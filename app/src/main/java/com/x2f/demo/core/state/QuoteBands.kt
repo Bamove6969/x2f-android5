@@ -10,15 +10,25 @@ import java.time.ZoneOffset
  * browse/offerAmounts.ts (xmrBound, xmrRangeText, APPROX), packages/trade offerRange.ts (rangeInBoth,
  * displayRate) and ui/margin.ts (marginParts). Pure; every figure a BigInteger.
  *
- * The API sends one range and one price per offer (bands.ts `offerBands`), so the card shows one band:
- * the offer's own range at its own price, in the unit the poster set. The rest handles several.
+ * The bands are the offer's J-16 tiers (lowest first), each at the price the quote locks in it
+ * (`tier.marginBps + adjustBps`, as LiveQuoteModel.kt `inTier`); an offer with no tiers shows one band, its
+ * own range at its own price (`marginBps`, as `quoteInRange`). Review of #45 (M): the card had shown one band
+ * at `marginBps` even for a banded offer, so it could show a rate the quote never locks. The web's
+ * bands.ts `offerBands` has the same gap (filed separately).
  */
 
 /** One band (bands.ts `Band`): [from] to [to] both included, in the band's unit's minor units. */
 data class Band(val unit: String, val from: BigInteger, val to: BigInteger, val marginBps: Int, val minTrades: Int)
 
-/** bands.ts `offerBands`: the offer's one band. */
+/**
+ * The offer's bands, lowest first: its tiers at the price the quote locks in each (`tier.marginBps +
+ * adjustBps`, the tier's own completed-trades rule), else its one range at `marginBps`.
+ */
 fun offerBands(o: QuoteOffer): List<Band> {
+    if (o.tiers.isNotEmpty()) {
+        return o.tiers.sortedWith(compareBy<QuoteTier> { it.min }.thenBy { it.max })
+            .map { t -> Band(o.amountUnit, t.min, t.max, t.marginBps + o.adjustBps, t.minTrades ?: 0) }
+    }
     val r = quoteRange(o)
     return listOf(Band(r.unit, r.min, r.max, o.marginBps, o.minTrades))
 }

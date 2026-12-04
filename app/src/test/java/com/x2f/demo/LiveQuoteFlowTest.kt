@@ -1159,6 +1159,66 @@ class LiveQuoteFlowTest {
     }
 
     @Test
+    fun signIn_twoQuotesInTheStack_returnsToTheTopOne() {
+        // Review of #45 (nit, mutant R12): lastIndexOf, not indexOf.
+        val quote = com.x2f.demo.model.DemoRoute.LIVE_QUOTE
+        val browse = com.x2f.demo.model.DemoRoute.BROWSE
+        val start = com.x2f.demo.model.DemoRoute.LIVE_TRADE_START
+        val login = com.x2f.demo.model.DemoRoute.LOGIN
+        assertEquals(
+            listOf(browse, quote, start, quote),
+            com.x2f.demo.core.state.backStackAfterSignIn(listOf(browse, quote, start, quote, login)),
+        )
+    }
+
+    @Test
+    fun sendAway_inTheAppsScope_stillHandsOnWhenTheQuoteIsClosedFirst() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val takes = object : com.x2f.demo.core.state.PendingTakes {
+            override suspend fun remember(p: com.x2f.demo.core.state.PendingTake, now: Long): String? {
+                gate.await()
+                return "nonce-1"
+            }
+            override suspend fun claim(p: com.x2f.demo.core.state.PendingTake, resumeNonce: String, now: Long) = false
+        }
+        val quoteScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Unconfined)
+        val appScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Unconfined)
+        val vm = vm(FakeApi(), signedIn = false, scope = quoteScope, pendingTakes = takes)
+        vm.setText("412.50")
+        val sent = mutableListOf<QuoteDraft>()
+        vm.sendAway(appScope) { sent += it }
+        vm.close()
+        gate.complete(Unit)
+        assertEquals("nonce-1", sent.single().resume)
+        assertEquals("412.50", sent.single().text)
+        // In the quote's own scope (the default), a closed quote sends nothing on: why the app passes its own.
+        val gate2 = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val takes2 = object : com.x2f.demo.core.state.PendingTakes {
+            override suspend fun remember(p: com.x2f.demo.core.state.PendingTake, now: Long): String? = gate2.await().let { "n" }
+            override suspend fun claim(p: com.x2f.demo.core.state.PendingTake, resumeNonce: String, now: Long) = false
+        }
+        val vm2 = vm(FakeApi(), signedIn = false, scope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Unconfined), pendingTakes = takes2)
+        val sent2 = mutableListOf<QuoteDraft>()
+        vm2.sendAway { sent2 += it }
+        vm2.close()
+        gate2.complete(Unit)
+        assertTrue(sent2.isEmpty())
+    }
+
+    @Test
+    fun draft_keepsBackAcrossARecreation_asStringsOnly() {
+        val d = QuoteDraft(OFFER, "412.50", "fiat", W1, "n1", blockedPoster = true, back = true)
+        val fields = com.x2f.demo.core.state.quoteDraftFields(d)
+        assertEquals(d, com.x2f.demo.core.state.quoteDraftOf(fields))
+        assertEquals(d.copy(back = false), com.x2f.demo.core.state.quoteDraftOf(fields.take(6)))
+        assertFalse(fields.any { it == ADDRESS })
+        val vm = vm(FakeApi(), draft = d.copy(resume = null))
+        assertTrue(vm.state.value.back)
+        assertTrue(vm.draft().back)
+        assertFalse(vm(FakeApi(), draft = d.copy(resume = null, back = false)).state.value.back)
+    }
+
+    @Test
     fun signIn_returnsToTheQuoteItLeft_elseBrowse() {
         val r = com.x2f.demo.model.DemoRoute.entries
         val quote = com.x2f.demo.model.DemoRoute.LIVE_QUOTE

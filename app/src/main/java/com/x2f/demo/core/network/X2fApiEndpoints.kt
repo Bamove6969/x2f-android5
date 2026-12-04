@@ -1555,7 +1555,6 @@ class MarketApi internal constructor(private val t: X2fTransport) {
     suspend fun site(): JsonElement = t.get(seg("v1", "site"), JsonElement.serializer())
 }
 
-/** Trader liens: `/v1/account/liens/...`. */
 /**
  * The trader-to-trader block (web screens/settings/blockApi.ts, Plan 3 Task 37), by the PUBLIC Trade Tag:
  * `POST /v1/account/blocks {tradeTag}` and `PUT /v1/account/blocks/:tradeTag/note {note}` (S-093).
@@ -1604,6 +1603,7 @@ class ReviewsApi internal constructor(private val t: X2fTransport) {
     suspend fun skip(code: String) = t.sendUnit(HttpMethod.Post, seg("v1", "trades", code, "review", "skip"), JsonObject(emptyMap()))
 }
 
+/** Trader liens: `/v1/account/liens/...`. */
 class LiensApi internal constructor(private val t: X2fTransport) {
     /** `GET /v1/account/liens`. */
     suspend fun list(): AccountLiensDto = t.get(seg("v1", "account", "liens"), AccountLiensDto.serializer())

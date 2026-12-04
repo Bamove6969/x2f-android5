@@ -82,7 +82,17 @@ data class QuoteDraft(
     val picked: String?,
     val resume: String? = null,
     val blockedPoster: Boolean = false,
+    /** quoteKept.ts `back`: "You're back" stays across a recreation. */
+    val back: Boolean = false,
 )
+
+/** [QuoteDraft] as the Bundle keeps it (MainActivity's saver): strings only, no address. */
+fun quoteDraftFields(d: QuoteDraft): List<String> =
+    listOf(d.offerId, d.text, d.unit, d.picked.orEmpty(), d.resume.orEmpty(), if (d.blockedPoster) "1" else "", if (d.back) "1" else "")
+
+/** The draft back from [quoteDraftFields] (an older, shorter list reads its missing fields as unset). */
+fun quoteDraftOf(f: List<String>): QuoteDraft =
+    QuoteDraft(f[0], f[1], f[2], f[3].ifEmpty { null }, f.getOrNull(4)?.ifEmpty { null }, f.getOrNull(5) == "1", f.getOrNull(6) == "1")
 
 /** Quote.tsx `tapped`: the rate and the fiat total the Trade tap was at. */
 data class Tapped(val centsPerXmr: BigInteger, val fiatCents: BigInteger)
@@ -292,13 +302,14 @@ class LiveQuoteViewModel(
                 picked = d.picked,
                 resume = d.resume,
                 blockedPoster = d.blockedPoster,
+                back = d.back,
             )
         },
     )
     val state: StateFlow<LiveQuoteState> = _state.asStateFlow()
 
     /** What to keep across a recreation now. */
-    fun draft(s: LiveQuoteState = _state.value): QuoteDraft = QuoteDraft(offerId, s.text, s.unit, s.picked, s.resume, s.blockedPoster)
+    fun draft(s: LiveQuoteState = _state.value): QuoteDraft = QuoteDraft(offerId, s.text, s.unit, s.picked, s.resume, s.blockedPoster, s.back)
 
     private var previewJob: Job? = null
 
@@ -445,13 +456,15 @@ class LiveQuoteViewModel(
      * Trade signed out, a 401 from the take, or Add a wallet with no usable wallet (Quote.tsx `resumeHref`):
      * records the pending take for this offer and amount, and hands [onSent] the draft carrying its nonce
      * (null nonce when it could not be stored: the quote then comes back filled in, waiting for a tap). This
-     * quote never reads the nonce it recorded itself.
+     * quote never reads the nonce it recorded itself. [writer]: where the write and [onSent] run (default: this quote's scope).
      */
-    fun sendAway(onSent: (QuoteDraft) -> Unit) {
+    fun sendAway(writer: CoroutineScope? = null, onSent: (QuoteDraft) -> Unit) {
         resumed = true
         val s = _state.value
         val pending = PendingTake(offerId, s.unit, s.text)
-        scope.launch {
+        // Review of #45 (L): the write and the hand-off run in [writer] (the app's scope) when given, so the tap
+        // still sends the person on if this quote is closed or made again meanwhile.
+        (writer ?: scope).launch {
             val n = try {
                 pendingTakes.remember(pending, now())
             } catch (e: CancellationException) {

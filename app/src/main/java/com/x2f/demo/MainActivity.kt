@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -208,6 +209,8 @@ import com.x2f.demo.core.state.LiveTradeStartPane
 import com.x2f.demo.core.state.LiveTradeStartState
 import com.x2f.demo.core.state.LiveSessionKey
 import com.x2f.demo.core.state.QuoteDraft
+import com.x2f.demo.core.state.quoteDraftFields
+import com.x2f.demo.core.state.quoteDraftOf
 import com.x2f.demo.core.state.liveQuoteActive
 import com.x2f.demo.core.state.liveQuoteTargetKept
 import com.x2f.demo.core.state.liveAccountOf
@@ -401,7 +404,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
             then()
             return
         }
-        vm.sendAway { d ->
+        vm.sendAway(appViewModel.viewModelScope) { d ->
             liveQuoteDraft = d
             then()
         }
@@ -430,7 +433,10 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
         val target = liveTradeStartRedirectOf(s)?.let(::liveRouteOf) ?: return@LaunchedEffect
         // useTake.tsx: a 401 goes to log in with the quote's resumeHref (a pending take), as Trade signed out.
         if (target == DemoRoute.LOGIN) {
-            sendQuoteAway { replaceBackStack(backStackAfterRedirect(backStack.toList(), target)) }
+            // Review of #45 (L): the write may land after the person has left the start; only then is log in skipped.
+            sendQuoteAway {
+                if (backStack.lastOrNull() == DemoRoute.LIVE_TRADE_START) replaceBackStack(backStackAfterRedirect(backStack.toList(), target))
+            }
         } else {
             replaceBackStack(backStackAfterRedirect(backStack.toList(), target))
         }
@@ -1345,6 +1351,6 @@ private val LIVE_QUOTE_TARGET_SAVER = Saver<LiveQuoteTarget?, List<String>>(
 
 /** The live quote's typed amount, unit and picked wallet (and the offer they belong to), for rememberSaveable. */
 private val QUOTE_DRAFT_SAVER = Saver<QuoteDraft?, List<String>>(
-    save = { d -> d?.let { listOf(it.offerId, it.text, it.unit, it.picked.orEmpty(), it.resume.orEmpty(), if (it.blockedPoster) "1" else "") } },
-    restore = { QuoteDraft(it[0], it[1], it[2], it[3].ifEmpty { null }, it.getOrNull(4)?.ifEmpty { null }, it.getOrNull(5) == "1") },
+    save = { d -> d?.let { quoteDraftFields(it) } },
+    restore = { quoteDraftOf(it) },
 )
