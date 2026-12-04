@@ -527,8 +527,8 @@ class LiveQuoteViewModel(
 
     /** What was typed. */
     fun setText(text: String) {
-        // A new amount clears the last refusal (and closes a rate-first sheet still open).
-        if (_state.value.error != null) setError(null)
+        // Quote.tsx `setText`: the last refusal stays shown until the next take, and a rate-first sheet still
+        // open stays open (its rating re-checks the quote against the tap, [rateFirstCleared]).
         _state.update { it.copy(text = text) }
         previewIfNeeded()
     }
@@ -567,7 +567,16 @@ class LiveQuoteViewModel(
     fun tapTrade(): TakeQuote? {
         val v = view()
         v.ok?.let { ok -> _state.update { it.copy(tapped = Tapped(ok.rate, ok.fiatCents)) } }
+        // useTake.tsx `take`: a take that goes clears the last refusal (its own answer may bring a new one).
+        if (v.takeQuote != null && _state.value.error != null) setError(null)
         return v.takeQuote
+    }
+
+    /** The quote shows exactly the rate and total the Trade tap was at (Quote.tsx onRateFirstCleared `same`). */
+    private fun atTapped(v: LiveQuoteView): Boolean {
+        val ok = v.ok ?: return false
+        val tapped = _state.value.tapped ?: return false
+        return ok.rate == tapped.centsPerXmr && ok.fiatCents == tapped.fiatCents
     }
 
     private var errorSerial = 0
@@ -616,10 +625,7 @@ class LiveQuoteViewModel(
             RateFirstCleared.Rated -> Unit
         }
         val v = view()
-        val tapped = _state.value.tapped
-        val ok = v.ok
-        val same = ok != null && tapped != null && ok.rate == tapped.centsPerXmr && ok.fiatCents == tapped.fiatCents
-        if (!same) {
+        if (!atTapped(v)) {
             setError(TakeError(++errorSerial, null, moved = true))
             return
         }
@@ -631,10 +637,19 @@ class LiveQuoteViewModel(
         _state.update { it.copy(retake = true) }
     }
 
-    /** The screen takes the retake once: the take at the quote now (re-checked), or null. */
+    /**
+     * The screen takes the retake once: the take at the quote now, or null. The web takes in the same call as
+     * the check ([rateFirstCleared]); here the screen takes a frame later, and [tapTrade] would record the tap at
+     * whatever the quote shows then. So the quote is checked against the tap again (post-merge review of #50): a
+     * quote moved in between shows the moved-price line and takes nothing.
+     */
     fun consumeRetake(): TakeQuote? {
         if (!_state.value.retake) return null
         _state.update { it.copy(retake = false) }
+        if (!atTapped(view())) {
+            setError(TakeError(++errorSerial, null, moved = true))
+            return null
+        }
         return tapTrade()
     }
 
