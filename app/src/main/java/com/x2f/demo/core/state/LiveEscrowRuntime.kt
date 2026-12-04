@@ -1094,6 +1094,8 @@ class TradeEscrowRun internal constructor(
                         }
                         changed = true
                         if (recheck) {
+                            // Saved before it is shown, as the alarm is: a recovery on screen is one the record holds.
+                            persist()
                             // Q3: a proof that passed within the recheck window clears the alarm; the record keeps when.
                             alarm = false
                             _status.update { it.copy(phase = EscrowRunPhase.SETTLED_WITHOUT_DEVICE, error = null, retryable = false) }
