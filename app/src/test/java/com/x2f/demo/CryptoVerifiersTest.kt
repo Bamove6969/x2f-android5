@@ -7,7 +7,9 @@ import com.x2f.demo.core.crypto.LogEntry
 import com.x2f.demo.core.crypto.canonicalRulingBytes
 import com.x2f.demo.core.crypto.computeEntryHash
 import com.x2f.demo.core.crypto.computePayoutPinHash
+import com.x2f.demo.core.crypto.isChecksummedMoneroSubaddress
 import com.x2f.demo.core.crypto.isValidMoneroAddress
+import com.x2f.demo.core.escrow.MoneroNetwork
 import com.x2f.demo.core.crypto.verifyChain
 import com.x2f.demo.core.security.PayoutOutput
 import java.security.KeyPairGenerator
@@ -153,6 +155,34 @@ class CryptoVerifiersTest {
     }
 
     // --- Monero Address Validation ---
+
+    @Test
+    fun aSubaddressIsDecodedForItsNetworkTagAndChecksum() {
+        // monero v0.18.5.1 tests/functional_tests: wallet.py (fakechain = mainnet format) and validate_address.py (stagenet).
+        val mainnetSub = "8Bdb75y2MhvbkvaBnG7vYP6DCNneLWcXqNmfPmyyDkavAUUgrHQEAhTNK3jEq69kGPDrd3i5inPivCwTvvA12eQ4SJk9iyy"
+        val stagenetSub = "73LhUiix4DVFMcKhsPRG51QmCsv8dYYbL6GcQoLwEEFvPvkVvc7BhebfA4pnEFF9Lq66hwvLqBvpHjTcqvpJMHmmNjPPBqa"
+        val stagenetSub2 = "7A1Hr63MfgUa8pkWxueD5xBqhQczkusYiCMYMnJGcGmuQxa7aDBxN1G7iCuLCNB3VPeb2TW7U9FdxB27xKkWKfJ8VhUZthF"
+        val mainnetStandard = "44AFFq5kSiGBoZ4NMDwYtN18obc8AemS33DBLWs3H7otXft3XjrpDtQGv7SqSsaBYBb98uNbr2VBBEt7f2wfn3RVGQBEP3A"
+        assertTrue(isChecksummedMoneroSubaddress(mainnetSub, MoneroNetwork.MAINNET))
+        assertTrue(isChecksummedMoneroSubaddress(mainnetSub, MoneroNetwork.REGTEST))
+        assertTrue(isChecksummedMoneroSubaddress(stagenetSub, MoneroNetwork.STAGENET))
+        assertTrue(isChecksummedMoneroSubaddress(stagenetSub2, MoneroNetwork.STAGENET))
+        // The staff payout screen's mainnet sample is a real subaddress.
+        assertTrue(isChecksummedMoneroSubaddress("888tNkZrPN6JsEgekjMnABU4TBzc2Dt29EPAvkRxbANsAnjyPbb3iQ1YBRk1UXcdRsiKc9dhwMVgN5S9cQUiyoogDavup3H", MoneroNetwork.MAINNET))
+        // Another network's subaddress, or a standard address, is not a subaddress of this network.
+        assertFalse(isChecksummedMoneroSubaddress(stagenetSub, MoneroNetwork.MAINNET))
+        assertFalse(isChecksummedMoneroSubaddress(mainnetSub, MoneroNetwork.STAGENET))
+        assertFalse(isChecksummedMoneroSubaddress(mainnetStandard, MoneroNetwork.MAINNET))
+        // Structurally valid (prefix, length, alphabet) but a typo: the checksum refuses it.
+        for (i in listOf(1, 40, 94)) {
+            val c = mainnetSub[i]
+            val typo = mainnetSub.substring(0, i) + (if (c == 'A') 'B' else 'A') + mainnetSub.substring(i + 1)
+            assertTrue(isValidMoneroAddress(typo, MoneroNetwork.MAINNET))
+            assertFalse("typo at $i", isChecksummedMoneroSubaddress(typo, MoneroNetwork.MAINNET))
+        }
+        assertFalse(isChecksummedMoneroSubaddress("", MoneroNetwork.MAINNET))
+        assertFalse(isChecksummedMoneroSubaddress("8" + "B".repeat(94), MoneroNetwork.MAINNET))
+    }
 
     @Test
     fun isValidMoneroAddressAcceptsStandardSubaddressAndIntegrated() {
