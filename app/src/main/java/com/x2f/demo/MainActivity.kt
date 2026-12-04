@@ -906,8 +906,6 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 is TradeRoomPane.Live -> key(pane.tradeCode) {
                                     TradeRoomScreen(
                                         viewModel = remember(pane.tradeCode) { appViewModel.liveTrade.roomFor(pane.tradeCode) },
-                                        // Disputes are not available on Android yet: no button, never the demo room.
-                                        onOpenDispute = null,
                                     )
                                 }
                                 TradeRoomPane.PickATrade, TradeRoomPane.UnconfiguredBuild -> LiveTradeRoomPlaceholder(pane)

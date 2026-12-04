@@ -122,6 +122,9 @@ class LiveChatFlowTest {
     @Volatile private var mySignPublicOverride: String? = null
     @Volatile private var disputeOpen = false
 
+    /** `GET /v1/trades/:code`. */
+    @Volatile private var tradeView = TRADE_VIEW
+
     /** The view answers `mySignPublic: null` even once an identity is registered. */
     @Volatile private var hideMySignPublic = false
 
@@ -198,7 +201,20 @@ class LiveChatFlowTest {
             fun err(s: HttpStatusCode, code: String) = respond("""{"error":"$code"}""", s, json)
             val get = req.method == HttpMethod.Get
             when {
-                path == "/v1/trades/$TRADE" -> respond(TRADE_VIEW, HttpStatusCode.OK, json)
+                path == "/v1/trades/$TRADE" -> respond(tradeView, HttpStatusCode.OK, json)
+                path == "/v1/trades/$TRADE/dispute" && !get -> {
+                    // disputes/routes.ts: a keyed chat needs the disputer's grant of its key, checked against the
+                    // attested identity and the key record the API holds.
+                    val b = Json.parseToJsonElement(body!!).jsonObject
+                    val grant = b["grant"]?.takeUnless { it is JsonNull }
+                    if (grant == null) {
+                        err(HttpStatusCode.BadRequest, "grant-required")
+                    } else {
+                        val g = runCatching { ChatPrivateLanes.verifyChatGrant(grant, channel, participants()) }.getOrNull()
+                        val held = keyRecord?.getValue("tkh")?.jsonPrimitive?.content
+                        if (g == null || g.by != ChatRole.BUYER || g.tkh != held) err(HttpStatusCode.BadRequest, "bad-grant") else respond(OPENED_DISPUTE, HttpStatusCode.Created, json)
+                    }
+                }
                 path == "/v1/trades/$TRADE/ruling-statement" -> respond("", HttpStatusCode.NoContent)
                 path.startsWith("/v1/chats/$chat") && (
                     purge == "all" ||
@@ -512,6 +528,48 @@ class LiveChatFlowTest {
         assertFalse(chatVault.map.containsKey("x2f.chat.identity.v1.$chat"))
         assertEquals(LiveActionResult.Refused(LiveChatProblem.OTHER_DEVICE), send(vm, "hello"))
         noChatTraffic()
+    }
+
+    // ----- opening a dispute (web dispute/api.ts openDispute: the grant-required retry) --------------
+
+    @Test
+    fun openingADispute_onAKeyedChat_isSentAgainOnceWithThisTradersSignedGrantOfTheChatKey() {
+        tradeView = PAID_VIEW
+        val vm = room()
+        loaded(vm)
+        await(vm, "ready") { vm.state.value.chatProblem == null && keyRecord != null }
+        val r = runBlocking { vm.openDispute("paid", "I paid at 10:02") }
+        assertEquals(LiveActionResult.Done, r)
+        val sent = posted("/v1/trades/$TRADE/dispute").map { Json.parseToJsonElement(it).jsonObject }
+        assertEquals(2, sent.size)
+        assertNull(sent[0]["grant"]?.takeUnless { it is JsonNull })
+        assertEquals("paid", sent[1].getValue("reason").jsonPrimitive.content)
+        assertEquals("I paid at 10:02", sent[1].getValue("note").jsonPrimitive.content)
+        // The grant: signed by the attested buyer identity, of the key the chat uses, opened only by the moderator.
+        val g = ChatPrivateLanes.verifyChatGrant(sent[1].getValue("grant"), channel, participants())
+        assertEquals(ChatRole.BUYER, g.by)
+        assertEquals(keyRecord!!.getValue("tkh").jsonPrimitive.content, g.tkh)
+        // The attested moderator opens the wrap with its own box secret, and finds the very key the chat uses
+        // (the one the seller reads from the key record); the seller's box secret does not open it.
+        val wrap = sent[1].getValue("grant").jsonObject["wrap"]
+        val modTk = ChatProtocolV2.unwrapChatKey(mod, wrap, g.tkh)
+        val chatTk = ChatProtocolV2.chatKeyOf(keyRecord!!, channel, ChatRole.SELLER, seller, participants())
+        assertTrue(modTk.contentEquals(chatTk))
+        assertEquals(g.tkh, ChatProtocolV2.chatKeyHash(modTk))
+        assertTrue(runCatching { ChatProtocolV2.unwrapChatKey(seller, wrap, g.tkh) }.isFailure)
+        assertEquals("ABCDEFGHJ", vm.state.value.openedDispute?.incidentId)
+    }
+
+    @Test
+    fun openingADispute_beforeTheChatHasASession_makesNoGrantAndSendsNothingMore() {
+        tradeView = PAID_VIEW
+        attestMode = "pending"
+        val vm = room()
+        loaded(vm)
+        val r = runBlocking { vm.openDispute("paid", "") }
+        assertEquals(LiveActionResult.Failed("grant-required"), r)
+        assertEquals(1, posted("/v1/trades/$TRADE/dispute").size)
+        assertNull(vm.state.value.openedDispute)
     }
 
     // ----- key record ----------------------------------------------------------------------------
@@ -1396,6 +1454,17 @@ class LiveChatFlowTest {
 
     private companion object {
         const val TRADE = "WXYZ-2345-6789-ABCD"
+        /** The buyer's paid trade, the seller's confirm window over by the server's time: a dispute may be opened. */
+        val PAID_VIEW = """{"code":"$TRADE","role":"buyer","poster":"seller","state":"paid",
+            "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"interac","amountAtomic":"1000",
+            "fiatCents":"12345","lockedRate":{"currency":"CAD","centsPerXmr":"20000"},"maxFiatCents":"12345",
+            "receivedAtomic":"1000","takenAt":"2026-11-30T20:00:00.000Z","paidAt":"2026-11-30T22:00:00.000Z",
+            "confirmBy":"2026-11-30T23:30:00.000Z","confirmWindowMin":90,"serverNow":"2026-12-01T00:00:00.000Z"}"""
+
+        val OPENED_DISPUTE = """{"incidentId":"ABCDEFGHJ","openedBy":"buyer","reason":"paid","openedAt":"2026-12-01T00:00:01.000Z",
+            "goalAt":"2026-12-02T00:00:01.000Z","replyDueAt":"2026-12-01T12:00:01.000Z","round":1,"status":"open",
+            "serverNow":"2026-12-01T00:00:01.000Z"}"""
+
         val TRADE_VIEW = """{"code":"$TRADE","role":"buyer","poster":"seller","state":"secured",
             "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"interac","amountAtomic":"1000",
             "fiatCents":"12345","lockedRate":{"currency":"CAD","centsPerXmr":"20000"},"maxFiatCents":"12345",

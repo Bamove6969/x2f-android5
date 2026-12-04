@@ -8,6 +8,7 @@ import com.x2f.demo.core.crypto.JcaEd25519RulingVerifier
 import com.x2f.demo.core.escrow.EscrowWalletEngine
 import com.x2f.demo.core.escrow.SignTxResult
 import com.x2f.demo.core.network.ChatEnvelopeDto
+import com.x2f.demo.core.network.DisputeViewDto
 import com.x2f.demo.core.network.RulingStatementEnvelopeDto
 import com.x2f.demo.core.network.TradeEventRequest
 import com.x2f.demo.core.network.TradeViewDto
@@ -160,7 +161,17 @@ interface LiveChatCodec {
      * device holds for it (identity, record, state, receipts). Default: a codec that holds nothing.
      */
     suspend fun purged(chat: String) {}
+
+    /**
+     * web engine.ts `grant` (design build task 6): this trader's signed grant of [chat]'s key to the attested
+     * moderator, for the dispute request the API answered 400 `grant-required`. Throws while this device holds no
+     * session for the chat (web `not-ready`). Default: a codec with no chat key makes none.
+     */
+    suspend fun grant(chat: String, disputeAt: String): JsonObject = throw LiveChatUnavailableException(GRANT_NOT_READY)
 }
+
+/** [LiveChatCodec.grant]'s refusal while the chat has no session (web ChatSendFailed `not-ready`). */
+const val GRANT_NOT_READY = "not-ready"
 
 /**
  * What a chat read may show (web engine.ts snapshot): [modMayPost] is the API's `disputeOpen` (a
@@ -296,7 +307,7 @@ data class LiveChatMessage(
     val mode: Boolean? = null,
 )
 
-enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE, CONFIRM_PAYOUT, CANCEL }
+enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE, CONFIRM_PAYOUT, CANCEL, OPEN_DISPUTE }
 
 /** The escrow run as the room shows it ([EscrowRunStatus] without the buyer's payout address). */
 data class EscrowRunView(
@@ -403,6 +414,8 @@ data class LiveTradeUiState(
     val disputeOutcome: String? = null,
     /** A payment proof is being sent from this view model: the form stays busy (also when it is shown again mid-send). */
     val paymentProofSending: Boolean = false,
+    /** The dispute this room opened ([LiveTradeViewModel.openDispute]'s answer), until the trade view shows it. */
+    val openedDispute: DisputeViewDto? = null,
     /** fund.ts mark `opened`: the seller's hold opened the wallet for this trade on this device (once per trade). */
     val fundOpened: Boolean = false,
     /** fund.ts mark `funded`: confirmed coins covered the funding once, so the address is never shown again. */
@@ -498,8 +511,10 @@ class LiveTradeViewModel(
     private val proofSender: PaymentProofSender = api.asPaymentProofSender(),
     /** How often the seller's dispute outcome is read again while the trade's dispute mark and state stay the same. */
     private val disputeReadMs: Long = DISPUTE_READ_MS,
-    /** The clock of that interval. */
+    /** The clock of that interval, and the device clock under the server's ([serverNow]). */
     private val clockMs: () -> Long = System::currentTimeMillis,
+    /** `POST /v1/trades/:code/dispute` (web dispute/api.ts `openDispute`). */
+    private val disputeOpener: DisputeOpenCall = api.asDisputeOpenCall(),
     /** The seller's funding marks (web fund.ts, localStorage there; KeystoreVault through the graph here). */
     private val fundMarks: FundMarkStore = FundMarkStore(),
 ) : ViewModel() {
@@ -557,6 +572,12 @@ class LiveTradeViewModel(
 
     /** Web TradeFund `fundSent`: `fund-started` is being, or was, posted from this room (reset when it failed). */
     private val fundSent = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** The server's clock, anchored at the last trade view read (web useServerClock); null before one. */
+    @Volatile private var serverClock: ServerClock? = null
+
+    /** The server's time now (ms), as the last trade view anchored it; null before a view was read. */
+    fun serverNow(): Long? = serverClock?.now()
 
     /**
      * With [escrowRuns] (live mode), the run is the only way this room acts on the escrow: until [EscrowRunSource.open]
@@ -690,6 +711,8 @@ class LiveTradeViewModel(
     }
 
     private suspend fun applyTradeLocked(trade: TradeViewDto) {
+        // web useServerClock: a new `serverNow` re-anchors the clock deadlines are read against.
+        ServerClock.of(trade.serverNow, clockMs)?.let { serverClock = it }
         _state.update { it.copy(trade = trade) }
         updateEscrowView(trade)
     }
@@ -1089,6 +1112,47 @@ class LiveTradeViewModel(
     private fun sameTrade(other: String): Boolean = (normalizeTradeCode(other) ?: other.trim().uppercase()) == normalizedCode
 
     // ----- Actions --------------------------------------------------------------------------
+
+    /** The open form's "Open dispute": runs [openDispute] in the view model's scope, so it completes whatever the screen does. */
+    fun onOpenDispute(reason: String, note: String, done: (LiveActionResult) -> Unit) {
+        scope.launch { done(openDispute(reason, note)) }
+    }
+
+    /**
+     * Opens a dispute (web DisputeScreen `onOpen` over dispute/api.ts `openDispute`): only while the trade allows one
+     * now by the server's clock ([DisputeOpenRules.entry]), with one of this side's reasons and a note of at most
+     * [DisputeOpenRules.NOTE_MAX] characters. A 400 `grant-required` is answered once with this trader's signed grant
+     * of the chat key to the attested moderator, made on this device ([LiveChatCodec.grant]). Then the trade is read
+     * again. Nothing is sent while another action runs.
+     */
+    suspend fun openDispute(reason: String, note: String): LiveActionResult = action(LiveTradeAction.OPEN_DISPUTE) {
+        val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
+        val now = serverNow() ?: return@action LiveActionResult.Refused("not-loaded")
+        if (DisputeOpenRules.entry(trade, now) != DisputeOpenRules.Entry.Open) return@action LiveActionResult.Refused("dispute-not-open")
+        if (DisputeOpenRules.reasonsFor(trade.role).none { it.first == reason }) return@action LiveActionResult.Refused("bad-reason")
+        if (note.length > DisputeOpenRules.NOTE_MAX) return@action LiveActionResult.Refused("note-too-long")
+        val opened = try {
+            openDispute(
+                call = disputeOpener,
+                code = code,
+                reason = reason,
+                note = note,
+                chatOf = { chatLock.withLock { chatIdLocked() } },
+                grant = chatCodec::grant,
+                disputeAt = { isoMsOf(clockMs()) },
+            )
+        } catch (e: X2fApiException) {
+            fail(e)
+            if (e.status == 409) reloadTradeOnly()
+            return@action LiveActionResult.Failed(e.error.code)
+        } catch (e: DisputeOpenRefused) {
+            _state.update { it.copy(lastError = e.code) }
+            return@action LiveActionResult.Failed(e.code)
+        }
+        _state.update { it.copy(openedDispute = opened, lastError = null) }
+        reloadTradeOnly()
+        LiveActionResult.Done
+    }
 
     /**
      * The buyer's "I've paid" (web PaidFlowSheet.tsx): sends `{ type: "mark-paid", fiatCents }` with
