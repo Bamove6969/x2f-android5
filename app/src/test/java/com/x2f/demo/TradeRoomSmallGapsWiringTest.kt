@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -89,6 +90,7 @@ class TradeRoomSmallGapsWiringTest {
     private fun vm(marks: TradeLocalMarks?, runs: EscrowRunSource? = null) = LiveTradeViewModel(
         code, api(), Events, selectEscrowWalletEngine(WalletEngineMode.NATIVE_MONERO_JNI), DeviceLiveTradeEscrowSource(LocalEscrowStore(EscrowVault())),
         UnavailableLiveChatCodec, "11".repeat(32), FeeWallets("fee", "payroll"), scope = scope, escrowRuns = runs, localMarks = marks,
+        escrowOpenRetryMs = 10,
     )
 
     /** A run source whose run for the trade reports [status]; a null [status]: the device holds no run for it. */
@@ -100,6 +102,62 @@ class TradeRoomSmallGapsWiringTest {
             }
         }
         override fun close(code: String) = Unit
+    }
+
+    /** A run source whose open fails [failures] times (then answers like [then]); counts the asks. */
+    private class FailingRuns(val failures: Int, val then: EscrowRunSource) : EscrowRunSource {
+        val asks = java.util.concurrent.atomic.AtomicInteger()
+        override suspend fun open(code: String): EscrowRunHandle? =
+            if (asks.incrementAndGet() <= failures) throw IllegalStateException("store unavailable") else then.open(code)
+        override fun close(code: String) = Unit
+    }
+
+    @Test fun anOpenThatKeepsFailingPurgesNothing() = runBlocking {
+        val (vault, marks) = markedVault()
+        val runs = FailingRuns(Int.MAX_VALUE, Runs(null))
+        val vm = vm(marks, runs)
+        withTimeout(10_000) { while (vm.state.value.trade == null || runs.asks.get() < 5) delay(10) }
+        delay(300)
+        assertFalse(vm.selfDestruct!!.gone.value) // a failed open is no verdict
+        assertTrue(vault.entries.keys.any { it.contains("warned") })
+    }
+
+    @Test fun anOpenThatFailsThenAnswersIsAskedAgain() = runBlocking {
+        val (vault, marks) = markedVault()
+        val runs = FailingRuns(3, Runs(null))
+        val vm = vm(marks, runs)
+        withTimeout(10_000) { while (vm.selfDestruct?.gone?.value != true) delay(10) }
+        assertEquals(4, runs.asks.get())
+        assertFalse(vault.entries.keys.any { it.contains("warned") })
+    }
+
+    @Test fun anErrorBeforeVerifyingPurgesNothing() = runBlocking {
+        val status = MutableStateFlow(EscrowRunStatus(phase = EscrowRunPhase.REGISTERING, role = "seller"))
+        val (vault, marks) = markedVault()
+        val vm = vm(marks, Runs(status))
+        withTimeout(10_000) { while (vm.state.value.trade == null || vm.state.value.escrowRun == null) delay(10) }
+        status.value = EscrowRunStatus(phase = EscrowRunPhase.ERROR, error = "escrow-failed", retryable = true, role = "seller")
+        withTimeout(10_000) { while (vm.state.value.escrowRun?.phase != EscrowRunPhase.ERROR) delay(10) }
+        delay(300)
+        assertFalse(vm.selfDestruct!!.gone.value)
+        assertTrue(vault.entries.keys.any { it.contains("warned") })
+    }
+
+    @Test fun anErrorAfterVerifyingIsAVerdict() = runBlocking {
+        // While setting up, the run's address differs from the view's: the room is broken (no purge) until the error
+        // clears it, so whatever purges, purges on the error alone.
+        funding = ""","funding":{"sellerFundsAtomic":"1","escrowAddress":"8Theirs"}"""
+        val status = MutableStateFlow(EscrowRunStatus(phase = EscrowRunPhase.VERIFYING, role = "seller"))
+        val (vault, marks) = markedVault()
+        val vm = vm(marks, Runs(status))
+        withTimeout(10_000) { while (vm.state.value.trade == null || vm.state.value.escrowRun == null) delay(10) }
+        status.value = EscrowRunStatus(phase = EscrowRunPhase.SETTING_UP, role = "seller", escrowAddress = "8Mine")
+        withTimeout(10_000) { while (vm.state.value.escrowRun?.phase != EscrowRunPhase.SETTING_UP) delay(10) }
+        delay(300)
+        assertFalse(vm.selfDestruct!!.gone.value)
+        status.value = EscrowRunStatus(phase = EscrowRunPhase.ERROR, error = "escrow-failed", retryable = true, role = "seller")
+        withTimeout(10_000) { while (vm.selfDestruct?.gone?.value != true) delay(10) }
+        assertFalse(vault.entries.keys.any { it.contains("warned") })
     }
 
     private fun markedVault(): Pair<TradeLocalMarksTest.FakeMarksVault, TradeLocalMarks> {
