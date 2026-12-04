@@ -92,6 +92,9 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
     /** The payout addresses typed on this device (Keystore vault), checked against the API's wallet list by the live quote. */
     val walletRecords: WalletRecordStore by lazy { WalletRecordStore(vault.asWalletRecordVault(), liveTrade.payoutPins) }
 
+    /** The quote's single-use pending take (PendingTake.kt), in the Keystore vault so it survives process death. */
+    val pendingTakes: PendingTakes by lazy { VaultPendingTakes(vault.asPendingTakeVault()) }
+
     fun updateServerUrl(url: String) {
         // Only the text and the saved setting change here; cookies are cleared by [activeBaseUrl] when a
         // request actually goes to a different host.

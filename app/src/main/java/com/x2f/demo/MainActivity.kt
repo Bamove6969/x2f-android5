@@ -182,6 +182,11 @@ import com.x2f.demo.ui.screens.LiveTradeStartPlaceholder
 import com.x2f.demo.ui.screens.LiveTradeStartScreen
 import com.x2f.demo.ui.screens.LiveOffersScreen
 import com.x2f.demo.ui.screens.LiveQuoteScreen
+import com.x2f.demo.ui.screens.AddWalletScreen
+import com.x2f.demo.ui.screens.rememberAddWalletViewModel
+import com.x2f.demo.core.state.liveAddWalletOffered
+import com.x2f.demo.core.state.quoteDraftPicking
+import com.x2f.demo.core.state.liveAddWalletShown
 import com.x2f.demo.core.state.LiveOffersQuery
 import com.x2f.demo.core.state.LiveQuoteTarget
 import com.x2f.demo.core.state.LiveQuoteViewModel
@@ -204,6 +209,8 @@ import com.x2f.demo.core.state.LiveTradeStartViewModel
 import com.x2f.demo.core.state.TakeQuote
 import com.x2f.demo.core.state.backStackAfterHandoff
 import com.x2f.demo.core.state.backStackAfterRedirect
+import com.x2f.demo.core.state.backStackAfterSignIn
+import com.x2f.demo.core.state.LiveAccount
 import com.x2f.demo.core.state.liveRouteOf
 import com.x2f.demo.core.state.liveTradeStartBackOf
 import com.x2f.demo.core.state.liveTradeStartEntryOf
@@ -287,6 +294,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     var liveQuoteTarget by rememberSaveable(stateSaver = LIVE_QUOTE_TARGET_SAVER) { mutableStateOf<LiveQuoteTarget?>(null) }
     // What was typed and picked on the quote, kept across a recreation and a trip to the room and back.
     var liveQuoteDraft by rememberSaveable(stateSaver = QUOTE_DRAFT_SAVER) { mutableStateOf<QuoteDraft?>(null) }
+    // Each opening of Add a new address is a new form (AddWalletViewModel.open); a rotation keeps the one on screen.
+    var addWalletSession by rememberSaveable { mutableStateOf(0) }
     // The target lives while the quote is in the back stack; its view model (price and site loops) only while
     // the quote or its trade start is on top (liveQuoteActive), so nothing polls behind the room or My Trades.
     val liveQuoteKept = liveQuoteTargetKept(backStack)
@@ -309,6 +318,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                 records = appViewModel.walletRecords,
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
                 draft = liveQuoteDraft,
+                pendingTakes = appViewModel.pendingTakes,
             )
         }
     }
@@ -374,6 +384,22 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
         vm?.take(quote)
     }
 
+    /**
+     * The person is sent away from the live quote (to log in, or to Add a wallet with none usable): the quote
+     * records its pending take first (Quote.tsx `resumeHref`), its nonce goes into the saved draft, then [then].
+     */
+    fun sendQuoteAway(then: () -> Unit) {
+        val vm = liveQuoteVm
+        if (vm == null) {
+            then()
+            return
+        }
+        vm.sendAway { d ->
+            liveQuoteDraft = d
+            then()
+        }
+    }
+
     /** The start handed over to the room: the room shows [code]; the stack changes only if the start is on top. */
     fun handOffToRoom(code: String) {
         liveTradeCode = code
@@ -395,7 +421,12 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
         }
         if (backStack.lastOrNull() != DemoRoute.LIVE_TRADE_START) return@LaunchedEffect
         val target = liveTradeStartRedirectOf(s)?.let(::liveRouteOf) ?: return@LaunchedEffect
-        replaceBackStack(backStackAfterRedirect(backStack.toList(), target))
+        // useTake.tsx: a 401 goes to log in with the quote's resumeHref (a pending take), as Trade signed out.
+        if (target == DemoRoute.LOGIN) {
+            sendQuoteAway { replaceBackStack(backStackAfterRedirect(backStack.toList(), target)) }
+        } else {
+            replaceBackStack(backStackAfterRedirect(backStack.toList(), target))
+        }
     }
 
     /** Back on the start screen: to the quote before any trade, held while the take is in flight, else My Trades. */
@@ -444,7 +475,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     }
     LaunchedEffect(liveAuthState.phase, appState.liveMode) {
         if (appState.liveMode && liveAuthState.phase is LiveAuthPhase.SignedIn && currentRoute.section == DemoSection.ONBOARDING) {
-            navigateRoot(DemoRoute.BROWSE)
+            // Setup's returnTo: back to the live quote the person left to log in (its pending take resumes there).
+            replaceBackStack(backStackAfterSignIn(backStack.toList()))
         }
     }
     // Back on a secure screen while its secret is shown: the TOTP enrolment is cancelled in place; the
@@ -567,6 +599,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 currentRoute == DemoRoute.OFFER_QUOTE ||
                                 currentRoute == DemoRoute.LIVE_TRADE_START ||
                                 currentRoute == DemoRoute.LIVE_QUOTE ||
+                                currentRoute == DemoRoute.LIVE_ADD_WALLET ||
                                 currentRoute == DemoRoute.TRADER_PROFILE ||
                                 currentRoute == DemoRoute.FLEX_OFFER_QUOTE
                             BottomTab.TRADES -> currentRoute == DemoRoute.MY_TRADES ||
@@ -732,17 +765,47 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                     // The live quote is takeable once signed in, so signed out Trade goes to log in
                                     // first (web: /setup?returnTo=<the quote>); signed in, only a TakeQuote opens the start.
                                     if (!signedIn) {
-                                        navigate(DemoRoute.LOGIN)
+                                        sendQuoteAway { navigate(DemoRoute.LOGIN) }
                                     } else when (val e = liveTradeStartEntryOf(appState.liveMode, signedIn, tq)) {
                                         is LiveTradeStartEntry.Open -> openLiveTradeStart(e.quote)
                                         LiveTradeStartEntry.LogIn, LiveTradeStartEntry.NoLiveQuote, LiveTradeStartEntry.DemoEscrow -> Unit
                                     }
                                 },
-                                // Android has no live Add a wallet yet: the screen says to add one on the website.
-                                onAddWallet = null,
+                                // Quote.tsx `canAddAddress`: the account's own owner (a known team member is not offered it;
+                                // the API decides either way). Opens Add a new address; the quote picks a wallet that works now.
+                                onAddWallet = if (signedIn && liveAddWalletOffered(liveAuthState.phase)) {
+                                    { resume ->
+                                        val open = {
+                                            addWalletSession += 1
+                                            navigate(DemoRoute.LIVE_ADD_WALLET)
+                                        }
+                                        if (resume) sendQuoteAway(open) else open()
+                                    }
+                                } else {
+                                    null
+                                },
                                 onBack = { popBack() },
+                                myTradeTag = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag,
                             )
                         }
+                    }
+                    DemoRoute.LIVE_ADD_WALLET -> if (!liveAddWalletShown(appState.liveMode, signedIn, liveQuoteTarget != null)) {
+                        // Only from a live quote, signed in (the screen directory, a stale back stack: nothing to add to).
+                        LiveTradeStartPlaceholder(onBack = { popBack() })
+                    } else {
+                        val vm = rememberAddWalletViewModel(appViewModel.endpoints, appViewModel.walletRecords)
+                        LaunchedEffect(addWalletSession) { vm.open(addWalletSession) }
+                        AddWalletScreen(
+                            vm = vm,
+                            session = addWalletSession,
+                            onUsable = { id ->
+                                // Back on the quote (a new view model reads the list again), this wallet picked for the trade.
+                                liveQuoteDraft = quoteDraftPicking(liveQuoteDraft, liveQuoteTarget, id)
+                                popBack()
+                            },
+                            onWaits = { popBack() },
+                            onBack = { popBack() },
+                        )
                     }
                     DemoRoute.LIVE_TRADE_START -> {
                         val vm = tradeStartVm
@@ -753,7 +816,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 state = tradeStartState ?: vm.state.value,
                                 onRetry = { vm.retry() },
                                 onRequote = { liveTradeStartBack() },
-                                onLogIn = { replaceBackStack(backStackAfterRedirect(backStack.toList(), DemoRoute.LOGIN)) },
+                                onLogIn = { sendQuoteAway { replaceBackStack(backStackAfterRedirect(backStack.toList(), DemoRoute.LOGIN)) } },
                                 onOpenRoom = { code -> handOffToRoom(code) },
                                 onBack = { liveTradeStartBack() },
                             )
@@ -1163,6 +1226,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                             .fillMaxWidth()
                                             .clickable {
                                                 showDirectory = false
+                                                // Each opening of Add a new address is a new form (never an earlier one's wallet).
+                                                if (route == DemoRoute.LIVE_ADD_WALLET) addWalletSession += 1
                                                 navigate(route)
                                             },
                                     ) {
@@ -1250,6 +1315,6 @@ private val LIVE_QUOTE_TARGET_SAVER = Saver<LiveQuoteTarget?, List<String>>(
 
 /** The live quote's typed amount, unit and picked wallet (and the offer they belong to), for rememberSaveable. */
 private val QUOTE_DRAFT_SAVER = Saver<QuoteDraft?, List<String>>(
-    save = { d -> d?.let { listOf(it.offerId, it.text, it.unit, it.picked.orEmpty()) } },
-    restore = { QuoteDraft(it[0], it[1], it[2], it[3].ifEmpty { null }) },
+    save = { d -> d?.let { listOf(it.offerId, it.text, it.unit, it.picked.orEmpty(), it.resume.orEmpty(), if (it.blockedPoster) "1" else "") } },
+    restore = { QuoteDraft(it[0], it[1], it[2], it[3].ifEmpty { null }, it.getOrNull(4)?.ifEmpty { null }, it.getOrNull(5) == "1") },
 )

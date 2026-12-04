@@ -32,6 +32,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.x2f.demo.core.state.ADDRESS_SWAPPED
+import com.x2f.demo.core.state.BLOCK_NOTE_MAX
+import com.x2f.demo.core.state.BlockCopy
+import com.x2f.demo.core.state.BlockUi
+import com.x2f.demo.core.state.MarketNow
+import com.x2f.demo.core.state.QUOTE_BACK_LINE
+import com.x2f.demo.core.state.Quote
+import com.x2f.demo.core.state.QuoteBandsCopy
+import com.x2f.demo.core.state.QuoteOffer
+import com.x2f.demo.core.state.blockOffered
+import com.x2f.demo.core.state.quoteBandsOf
 import com.x2f.demo.core.state.GiftCardTerms
 import com.x2f.demo.core.state.LiveQuoteViewModel
 import com.x2f.demo.core.state.QuoteLoad
@@ -69,9 +79,14 @@ fun LiveQuoteScreen(
     vm: LiveQuoteViewModel,
     signedIn: Boolean,
     onTrade: (com.x2f.demo.core.state.TakeQuote?) -> Unit,
-    /** Add a wallet (web `/wallets?add=1`); null where this build has no live Add a wallet: the screen says where to add one. */
-    onAddWallet: (() -> Unit)?,
+    /**
+     * Add a new address (web NewAddressSheet.tsx, the account's own owner only: Quote.tsx `canAddAddress`);
+     * null for a team member: the screen says where wallets are added.
+     */
+    onAddWallet: ((resume: Boolean) -> Unit)?,
     onBack: () -> Unit,
+    /** The signed-in trader's own Trade Tag (Block is offered for anyone else's offer), or null. */
+    myTradeTag: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val x2f = LocalX2fColorsCurrent()
@@ -172,6 +187,8 @@ fun LiveQuoteScreen(
                 is QuoteLoad.Ready -> if (w.value.isNotEmpty()) X2fCard {
                     Text(copy.walletLegend, color = x2f.ink, fontWeight = FontWeight.SemiBold)
                     Text(copy.walletQuestion, color = x2f.inkMuted, fontSize = 13.sp)
+                    // WalletPicker.tsx: the rule for adding an address, under the question.
+                    Text(com.x2f.demo.core.state.addressRuleText(canAddHere = onAddWallet != null), color = x2f.inkMuted, fontSize = 12.sp)
                     v.usable.forEach { wallet ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -207,7 +224,7 @@ fun LiveQuoteScreen(
                             fontSize = 12.sp,
                         )
                     }
-                    if (onAddWallet != null) TextButton(onClick = onAddWallet) { Text("Add another wallet", color = x2f.moneroInk) }
+                    if (onAddWallet != null) TextButton(onClick = { onAddWallet(false) }) { Text(com.x2f.demo.core.state.NewAddressCopy.OPEN, color = x2f.moneroInk) }
                 }
             }
             // A listed wallet that is a swap of an address typed on this device was dropped (Quote.tsx).
@@ -256,6 +273,7 @@ fun LiveQuoteScreen(
             ok?.usdCents?.let { X2fFactRow("In US dollars", "About ${formatMinor(it, "USD", 2)} USD", mono = true) }
         }
         LiveQuoteNotes(v, copy.adSide)
+        LiveQuoteBands(offer, v.quote, (s.market as? QuoteLoad.Ready)?.value)
         X2fNoticeBanner("Before you trade", copy.footnote(offer.posterTag), x2f.escrow)
 
         if (v.giftCard) {
@@ -274,6 +292,10 @@ fun LiveQuoteScreen(
             }
         }
 
+        if (blockOffered(signedIn, myTradeTag, offer.posterTag)) {
+            LiveQuoteBlock(offer.posterTag, s.block, onAsk = vm::askBlock, onCancel = vm::cancelBlock, onBlock = vm::block)
+        }
+
         if (s.site.tradingPaused) {
             X2fNoticeBanner(
                 "Trading is stopped",
@@ -281,9 +303,11 @@ fun LiveQuoteScreen(
                 x2f.caution,
             )
         }
+        if (v.backLine) Text(QUOTE_BACK_LINE, color = x2f.ink, fontSize = 13.sp)
         s.refusal?.let { Text(it, color = x2f.danger, fontSize = 13.sp) }
         if (v.noWallet && onAddWallet != null) {
-            X2fPrimaryButton("Add a wallet", onClick = onAddWallet, modifier = Modifier.fillMaxWidth())
+            // Quote.tsx: Add a wallet with no usable wallet records the pending take (addWalletHref(true)).
+            X2fPrimaryButton("Add a wallet", onClick = { onAddWallet(true) }, modifier = Modifier.fillMaxWidth())
         } else if (v.noWallet) {
             X2fNoticeBanner("Add a wallet", "You have no wallet that can be picked yet. Add one in Your wallets on the X2F website, then come back.", x2f.caution)
         } else {
@@ -328,6 +352,101 @@ private fun LiveQuoteNotes(v: com.x2f.demo.core.state.LiveQuoteView, adSide: Str
                 "trade is refunded. Until it is paid, part of each of your trades goes to it. Tapping Trade agrees to this."
         }
         X2fNoticeBanner("Owed from an earlier trade", body, x2f.escrow)
+    }
+}
+
+/** QuoteBands.tsx: "This offer's bands", with the With markup / Without view. */
+@Composable
+private fun LiveQuoteBands(offer: QuoteOffer, q: Quote?, market: MarketNow?) {
+    val x2f = LocalX2fColorsCurrent()
+    var withMarkup by rememberSaveable { mutableStateOf(true) }
+    val b = quoteBandsOf(offer, q, market, withMarkup)
+    X2fCard {
+        Text(QuoteBandsCopy.TITLE, color = x2f.ink, fontWeight = FontWeight.SemiBold)
+        Text(QuoteBandsCopy.SUB, color = x2f.inkMuted, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(true to QuoteBandsCopy.WITH, false to QuoteBandsCopy.WITHOUT).forEach { (on, label) ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { withMarkup = on }) {
+                    RadioButton(
+                        selected = withMarkup == on,
+                        onClick = { withMarkup = on },
+                        colors = RadioButtonDefaults.colors(selectedColor = x2f.monero, unselectedColor = x2f.inkMuted),
+                    )
+                    Text(label, color = x2f.ink, fontSize = 13.sp)
+                }
+            }
+        }
+        b.rows.forEach { r ->
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(r.label, color = x2f.ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    if (r.here) Text("  ${QuoteBandsCopy.HERE}", color = x2f.moneroInk, fontSize = 12.sp)
+                    Text("", modifier = Modifier.weight(1f))
+                    r.rate?.let { Text("$it / XMR", color = x2f.ink, fontSize = 13.sp, fontFamily = FontFamily.Monospace) }
+                }
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text("${r.range} ${r.rangeUnit}", color = x2f.ink, fontSize = 13.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+                    val m = r.margin
+                    Text(
+                        if (m == null) QuoteBandsCopy.MARKET_RATE else listOfNotNull(m.first, m.second).joinToString(" "),
+                        color = x2f.inkMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+                r.other?.let { (text, unit) -> Text("$text $unit", color = x2f.inkMuted, fontSize = 12.sp, fontFamily = FontFamily.Monospace) }
+                r.minTrades?.let { Text(it, color = x2f.inkMuted, fontSize = 12.sp) }
+            }
+        }
+        b.clips.forEach { Text(QuoteBandsCopy.clip(it), color = x2f.inkMuted, fontSize = 12.sp) }
+        b.updated?.let { Text(QuoteBandsCopy.updated(it), color = x2f.inkMuted, fontSize = 12.sp) }
+    }
+}
+
+/** BlockAction.tsx on the quote: asks once (with an optional private note), then blocks. */
+@Composable
+private fun LiveQuoteBlock(name: String, ui: BlockUi, onAsk: () -> Unit, onCancel: () -> Unit, onBlock: (String) -> Unit) {
+    val x2f = LocalX2fColorsCurrent()
+    var note by rememberSaveable { mutableStateOf("") }
+    when (ui) {
+        is BlockUi.Done -> {
+            Text(BlockCopy.done(name) + if (ui.noteFailed) " ${BlockCopy.NOTE_FAILED}" else "", color = x2f.ink, fontSize = 13.sp)
+            return
+        }
+        BlockUi.Asking, BlockUi.Busy -> X2fCard {
+            val busy = ui == BlockUi.Busy
+            Text(BlockCopy.confirmTitle(name), color = x2f.ink, fontWeight = FontWeight.SemiBold)
+            Text(BlockCopy.confirmLead(name), color = x2f.ink, fontSize = 13.sp)
+            BlockCopy.cant.forEach { Text("• $it", color = x2f.ink, fontSize = 13.sp) }
+            Text(BlockCopy.SILENT, color = x2f.inkMuted, fontSize = 13.sp)
+            Text(BlockCopy.OPEN_TRADES, color = x2f.inkMuted, fontSize = 13.sp)
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it.take(BLOCK_NOTE_MAX) },
+                label = { Text(BlockCopy.NOTE_LABEL) },
+                placeholder = { Text(BlockCopy.NOTE_PLACEHOLDER) },
+                enabled = !busy,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = x2f.ink,
+                    unfocusedTextColor = x2f.ink,
+                    focusedBorderColor = x2f.monero,
+                    unfocusedBorderColor = x2f.line,
+                    cursorColor = x2f.monero,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(BlockCopy.LATER, color = x2f.inkMuted, fontSize = 12.sp)
+            TextButton(onClick = { onBlock(note) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text(BlockCopy.action(name), color = x2f.danger)
+            }
+            TextButton(onClick = { note = ""; onCancel() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text(BlockCopy.CANCEL, color = x2f.inkMuted)
+            }
+        }
+        BlockUi.Idle, BlockUi.Refused, BlockUi.Failed -> {
+            if (ui == BlockUi.Refused) Text(BlockCopy.CANNOT_BLOCK, color = x2f.danger, fontSize = 13.sp)
+            if (ui == BlockUi.Failed) Text(BlockCopy.failed(name), color = x2f.danger, fontSize = 13.sp)
+            TextButton(onClick = onAsk) { Text(BlockCopy.action(name), color = x2f.inkMuted) }
+        }
     }
 }
 

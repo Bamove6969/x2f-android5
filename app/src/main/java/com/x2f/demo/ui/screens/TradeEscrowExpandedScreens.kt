@@ -1068,7 +1068,7 @@ fun AppealNoticeScreen(
             X2fFactRow(label = "Reviewer", value = "Senior mod (reassigned)", valueColor = x2f.mod)
             X2fFactRow(label = "Dispute window", value = "72h after trade closes", mono = true)
             X2fFactRow(label = "Appeal window", value = "72h after dispute closes (cutoff)", mono = true)
-            X2fFactRow(label = "Retention", value = "Sanitized · auto-deleted at 90d (or sooner)")
+            X2fFactRow(label = "Retention", value = "Deleted 90d after close (or +90d after lien clears); training removable anytime")
             X2fFactRow(label = "Escrow status", value = "Frozen until ruling", valueColor = x2f.caution)
             X2fFactRow(label = "Finality", value = "Round 2 ruling is binding")
         }

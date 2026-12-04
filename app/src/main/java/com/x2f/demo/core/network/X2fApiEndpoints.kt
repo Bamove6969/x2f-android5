@@ -779,15 +779,15 @@ data class WalletDto(
     val inUseByTrade: String? = null,
 )
 
-/** `GET /v1/wallets/rule`. */
+/**
+ * `GET /v1/wallets/rule` (apps/api wallets/routes.ts `WalletRule`): `{ firstWallet, strongMethods }` only
+ * (owner, 26 Nov 2026: no passwords and no waits any more).
+ */
 @Serializable
 data class WalletRuleDto(
     val firstWallet: Boolean,
     /** pgp, passkey, security-key. */
     val strongMethods: List<String> = emptyList(),
-    /** none, immediate, waits. */
-    val password: String,
-    val waitHours: Int,
 )
 
 /** One wallet to add. [label] 1-40 characters; [oneTime] absent means saved for future trades. */
@@ -807,7 +807,11 @@ data class AddWalletRequest(
     val address: String,
     val oneTime: Boolean? = null,
     val confirmToken: String? = null,
-)
+) {
+    /** Never prints the address or the confirm token. */
+    override fun toString(): String =
+        "AddWalletRequest(app=$app, oneTime=$oneTime, address=<redacted>, confirmToken=${if (confirmToken == null) "null" else "<redacted>"})"
+}
 
 /** `POST /v1/wallets` body for a batch under one confirm. */
 @Serializable
@@ -1552,6 +1556,24 @@ class MarketApi internal constructor(private val t: X2fTransport) {
 }
 
 /** Trader liens: `/v1/account/liens/...`. */
+/**
+ * The trader-to-trader block (web screens/settings/blockApi.ts, Plan 3 Task 37), by the PUBLIC Trade Tag:
+ * `POST /v1/account/blocks {tradeTag}` and `PUT /v1/account/blocks/:tradeTag/note {note}` (S-093).
+ */
+class BlocksApi internal constructor(private val t: X2fTransport) {
+    /** `POST /v1/account/blocks`: 400 for yourself, 404 for a closed account. */
+    suspend fun block(tradeTag: String) =
+        t.sendUnit(HttpMethod.Post, seg("v1", "account", "blocks"), JsonObject(mapOf("tradeTag" to JsonPrimitive(tradeTag))))
+
+    /** `PUT /v1/account/blocks/:tradeTag/note`: sets my private note; blank text is sent as null (clears it). */
+    suspend fun setNote(tradeTag: String, text: String) =
+        t.sendUnit(
+            HttpMethod.Put,
+            seg("v1", "account", "blocks", tradeTag, "note"),
+            JsonObject(mapOf("note" to if (text.isBlank()) kotlinx.serialization.json.JsonNull else JsonPrimitive(text))),
+        )
+}
+
 class LiensApi internal constructor(private val t: X2fTransport) {
     /** `GET /v1/account/liens`. */
     suspend fun list(): AccountLiensDto = t.get(seg("v1", "account", "liens"), AccountLiensDto.serializer())
@@ -1856,6 +1878,7 @@ class X2fApiEndpoints(
     val disputes = DisputesApi(traderTransport)
     val wallets = WalletsApi(traderTransport)
     val liens = LiensApi(traderTransport)
+    val blocks = BlocksApi(traderTransport)
     val alerts = AlertsApi(traderTransport, seg("v1"))
     val offers = OffersApi(traderTransport)
     val market = MarketApi(traderTransport)
