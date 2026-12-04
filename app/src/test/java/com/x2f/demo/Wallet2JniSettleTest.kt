@@ -3,6 +3,7 @@ package com.x2f.demo
 import com.x2f.demo.core.escrow.EscrowEngineException
 import com.x2f.demo.core.escrow.JniMoneroNativeBridge
 import com.x2f.demo.core.escrow.MoneroNetwork
+import com.x2f.demo.core.escrow.MultisigChainProofs
 import com.x2f.demo.core.escrow.MultisigSession
 import com.x2f.demo.core.escrow.NativeLoadState
 import com.x2f.demo.core.escrow.NativeMoneroException
@@ -16,6 +17,10 @@ import com.x2f.demo.core.escrow.NativeCallResult
 import com.x2f.demo.core.escrow.NativeMultisigSession
 import com.x2f.demo.core.escrow.TxSetCheckResult
 import com.x2f.demo.core.escrow.TxSetDescription
+import com.x2f.demo.core.escrow.TxKeyPayment
+import com.x2f.demo.core.escrow.TxKeyPaysFound
+import com.x2f.demo.core.escrow.TxKeyPaysNone
+import com.x2f.demo.core.escrow.TxKeyPaysUnavailable
 import com.x2f.demo.core.escrow.TxStatus
 import com.x2f.demo.core.security.PayoutOutput
 import java.math.BigInteger
@@ -25,6 +30,7 @@ import java.net.URL
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -202,6 +208,30 @@ class Wallet2JniSettleTest {
             // The payees' own wallets see what the release paid them.
             val paidPayee = payee.first().let { it.sync(); it.incoming().single().amountAtomic }
             assertEquals(half - built.feeAtomic!!, paidPayee)
+
+            // JNI v4, tx-key proofs on real wallet2: the builder's key (or the one the submitter's wallet stored)
+            // proves what each payee received, through check_tx_key_helper over the daemon's copy of the tx.
+            val sp = seller as MultisigChainProofs
+            val bp = buyer as MultisigChainProofs
+            val stored = bp.txKey(signed.txHash)
+            // Both must hold it: the builder's from create_transactions_2, the submitter's from commit_tx.
+            assertNotNull("the builder kept no tx key", built.txKey)
+            assertEquals(built.txKey, stored)
+            val key = built.txKey!!
+            val paid = sp.txKeyPays(signed.txHash, key, listOf(payeeAddress, otherAddress), built.feeAtomic)
+            assertEquals(TxKeyPaysFound(TxKeyPayment(false, listOf(half - built.feeAtomic!!, balance - half), built.feeAtomic!!)), paid)
+            // Without the saved fee, the tx's own rct fee from the daemon.
+            assertEquals(built.feeAtomic, (sp.txKeyPays(signed.txHash, key, listOf(payeeAddress)) as TxKeyPaysFound).payment.feeAtomic)
+            // Another key (the scalar 1) receives nothing; an unknown tx is asked again.
+            val one = "01" + "00".repeat(31)
+            assertEquals(listOf(BigInteger.ZERO, BigInteger.ZERO), (sp.txKeyPays(signed.txHash, one, listOf(payeeAddress, otherAddress)) as TxKeyPaysFound).payment.received)
+            assertEquals(TxKeyPaysUnavailable, sp.txKeyPays("1".repeat(64), key, listOf(payeeAddress)))
+            // A key off shape never reaches wallet2 (it would abort on an unreduced scalar).
+            assertEquals(TxKeyPaysNone, sp.txKeyPays(signed.txHash, "f".repeat(64), listOf(payeeAddress)))
+            val height = sp.txHeight(signed.txHash)
+            assertTrue(height != null && height > 0)
+            assertTrue(sp.chainHeight() > height!!)
+            assertTrue(bp.outgoing().any { it.txHash == signed.txHash && it.height == height && it.spentAtomic == balance })
             // The same signed set again (the party resubmits until the tx is in a block): never another tx.
             runCatching { buyer.submit(signed.signedHex) }.onSuccess { assertEquals(signed.txHash, it) }
             assertEquals(TxStatus.BLOCK, buyer.txStatus(signed.txHash))

@@ -45,7 +45,14 @@ import kotlin.coroutines.cancellation.CancellationException
  *                    it to the checked destinations first) + save_multisig_tx                     [signMultisigTxHex]
  *  - submit        = load_multisig_tx + commit_tx                                                 [submitMultisigTxHex]
  *  - txStatus      = monerod /gettransactions; spentBy = a confirmed outgoing tx of this wallet   [fetch, getTxs]
- * The MultisigChainProofs reads (tx keys, proofs) are not implemented natively: see the cpp README.
+ *
+ * Chain proofs (MultisigChainProofs, contract v4; monero-ts calls of the web's MoneroMultisigSession in brackets):
+ *  - chainHeight   = get_blockchain_current_height() (local, via walletBalance)                  [getHeight]
+ *  - outgoing      = get_payments_out + pending get_unconfirmed_payments_out of account 0         [getTxs isOutgoing]
+ *  - txKey         = get_tx_key (main + additional keys; a secret, kept only in the party state)  [getTxKey]
+ *  - txKeyPays     = monerod /gettransactions of the hash + check_tx_key_helper per address        [checkTxKey]
+ *  - txHeight      = the txStatus read's block height                                             [txPlaceOf]
+ *  - proveTx       = null (moderator only: Android never moderates; see proveTx)
  */
 
 /** The Monero network a native wallet is made for: wallet2 `network_type` and the primary address tag. */
@@ -223,6 +230,7 @@ internal fun nativeSessionError(code: String, message: String): Exception {
 private val KNOWN_NATIVE_ERRORS = setOf(
     NATIVE_ERR_NOT_BUILT, NATIVE_ERR_WALLET_NOT_OPEN, NATIVE_ERR_BAD_ARGUMENT, NATIVE_ERR_WALLET,
     NATIVE_ERR_LINK, NATIVE_ERR_EXCEPTION, NATIVE_ERR_MALFORMED, NATIVE_ERR_BAD_MULTISIG_INFO, NATIVE_ERR_TX_REJECTED,
+    NATIVE_ERR_TX_NOT_FOUND,
 )
 
 /** [nativeSessionError]'s code for a native error code outside the contract. */
@@ -246,7 +254,7 @@ class NativeMultisigSession internal constructor(
     private val daemonCaFile: String? = null,
     /** How long [close] waits for the native wallet thread (real time; the close still runs after it). */
     private val closeWaitMs: Long = NATIVE_CLOSE_WAIT_MS,
-) : MultisigSession {
+) : MultisigSession, MultisigChainProofs {
 
     private data class Info(val isMultisig: Boolean, val ready: Boolean, val threshold: Int, val total: Int) {
         val isTwoOfThree: Boolean get() = threshold == MULTISIG_THRESHOLD && total == MULTISIG_TOTAL_SIGNERS
@@ -359,7 +367,7 @@ class NativeMultisigSession internal constructor(
         connected = true
     }
 
-    private class LocalBalance(val balance: BigInteger, val unlocked: BigInteger, val outputs: Int)
+    private class LocalBalance(val balance: BigInteger, val unlocked: BigInteger, val outputs: Int, val height: Long)
 
     private fun localBalance(): LocalBalance {
         val f = ok(bridge.walletBalance(walletId), 4)
@@ -367,8 +375,8 @@ class NativeMultisigSession internal constructor(
         val unlocked = dec(f[1])
         if (unlocked > balance) malformed("unlocked balance above the balance")
         val outputs = dec(f[2]).takeIf { it <= BigInteger.valueOf(1_000_000) }?.toInt() ?: malformed("output count")
-        dec(f[3])
-        return LocalBalance(balance, unlocked, outputs)
+        val height = dec(f[3]).toLongOrMalformed()
+        return LocalBalance(balance, unlocked, outputs, height)
     }
 
     /** web sweepableBalance: the whole escrow, refused while any of it is locked (a release is a full sweep). */
@@ -562,18 +570,21 @@ class NativeMultisigSession internal constructor(
         txHash
     }
 
+    /** monero.ts txPlaceOf on the lane: where the daemon has [txHash], with the block height for BLOCK. */
+    private fun place(txHash: String): Pair<TxStatus, Long?> {
+        connect()
+        val (status, height) = ok(bridge.txStatus(walletId, txHash), 2)
+        return when (status) {
+            "none" -> if (height.isEmpty()) TxStatus.NONE to null else malformed("tx status: height")
+            "pool" -> if (height.isEmpty()) TxStatus.POOL to null else malformed("tx status: height")
+            "block" -> dec(height).let { if (it.signum() > 0) TxStatus.BLOCK to it.toLongOrMalformed() else malformed("tx status: height") }
+            else -> malformed("tx status")
+        }
+    }
+
     override suspend fun txStatus(txHash: String): TxStatus {
         if (!ReleaseMath.TX_HASH.matches(txHash)) return TxStatus.NONE
-        return lane {
-            connect()
-            val (status, height) = ok(bridge.txStatus(walletId, txHash), 2)
-            when (status) {
-                "none" -> if (height.isEmpty()) TxStatus.NONE else malformed("tx status: height")
-                "pool" -> if (height.isEmpty()) TxStatus.POOL else malformed("tx status: height")
-                "block" -> if (dec(height).signum() > 0) TxStatus.BLOCK else malformed("tx status: height")
-                else -> malformed("tx status")
-            }
-        }
+        return lane { place(txHash).first }
     }
 
     override suspend fun txSeen(txHash: String): Boolean = txStatus(txHash) == TxStatus.BLOCK
@@ -592,6 +603,93 @@ class NativeMultisigSession internal constructor(
             }
         }
     }
+
+    // ── chain proofs (JNI contract v4, MultisigChainProofs) ───────────────────────────────────────────────────
+    // engine.ts's optional reads. A tx key is a secret: it crosses JNI only as the argument or answer of these calls,
+    // is never part of an error message, and the party keeps it only in its KeystoreVault-sealed state.
+
+    /** The wallet's own chain height as of its last refresh (local, as monero-ts getHeight). */
+    override suspend fun chainHeight(): Long = lane {
+        requireReady()
+        localBalance().height
+    }
+
+    /** engine.ts outgoing(): every tx this wallet records as spending the escrow (pool ones with no height). */
+    override suspend fun outgoing(): List<Outgoing> = lane {
+        requireReady()
+        val f = when (val r = bridge.outgoingTransfers(walletId)) {
+            is NativeCallResult.Err -> throw nativeSessionError(r.code, r.message)
+            is NativeCallResult.Ok -> r.fields
+        }
+        val n = f.firstOrNull()?.takeIf { it.length in 1..4 && it.all(Char::isDigit) }?.toInt() ?: malformed("outgoing: count")
+        if (f.size != 1 + 4 * n) malformed("outgoing: field count")
+        (0 until n).map { i ->
+            val (hash, height, spent, fee) = f.subList(1 + 4 * i, 5 + 4 * i)
+            if (!ReleaseMath.TX_HASH.matches(hash)) malformed("outgoing: tx hash")
+            val h = if (height.isEmpty()) null else dec(height).toLongOrMalformed().also { if (it <= 0) malformed("outgoing: height") }
+            Outgoing(hash, h, dec(spent), if (fee.isEmpty()) null else dec(fee))
+        }
+    }
+
+    /**
+     * engine.ts txKey(): the secret key wallet2 stores for a tx this wallet submitted, or null. As the web, any failure
+     * is null (the party then sends no key), and so is an answer that is not a [ReleaseMath.isTxKey].
+     */
+    override suspend fun txKey(txHash: String): String? {
+        if (!ReleaseMath.TX_HASH.matches(txHash)) return null
+        return lane {
+            try {
+                requireReady()
+                val r = bridge.txKey(walletId, txHash)
+                if (r !is NativeCallResult.Ok || r.fields.size != 1) return@lane null
+                r.fields[0].takeIf { ReleaseMath.isTxKey(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    /**
+     * engine.ts txKeyPays(): with [txKey], what each address received, whether the tx is in the pool, and its fee
+     * ([knownFeeAtomic] when given, else the tx's own rct fee from the daemon's copy). Fails closed: a hash, key
+     * (every chunk a reduced non-zero scalar) or address list off shape is [TxKeyPaysNone] before any native call;
+     * a daemon that could not be read, or that does not have the tx, is [TxKeyPaysUnavailable]; every other native
+     * refusal (a key or address that does not fit, any other error) is [TxKeyPaysNone]. Only an answer of exactly the contract's shape is ever a payment.
+     */
+    override suspend fun txKeyPays(txHash: String, txKey: String, addresses: List<String>, knownFeeAtomic: BigInteger?): TxKeyPaysResult {
+        if (!ReleaseMath.TX_HASH.matches(txHash) || !ReleaseMath.isTxKey(txKey)) return TxKeyPaysNone
+        if (addresses.isEmpty() || addresses.size > MAX_OUTPUTS || !addresses.all(::isAddressText)) return TxKeyPaysNone
+        if (knownFeeAtomic != null && (knownFeeAtomic.signum() < 0 || knownFeeAtomic.bitLength() > 64)) return TxKeyPaysNone
+        return lane {
+            connect()
+            val f = when (val r = bridge.checkTxKey(walletId, txHash, txKey, addresses)) {
+                // As the web: wallet2's check_tx_key fails "Failed to get transaction from daemon" both for a daemon that
+                // cannot be read and for a tx it does not have (yet): unavailable, asked again, never counted as proven.
+                is NativeCallResult.Err -> return@lane if (r.code in TX_KEY_UNAVAILABLE) TxKeyPaysUnavailable else TxKeyPaysNone
+                is NativeCallResult.Ok -> r.fields
+            }
+            if (f.size != 2 + addresses.size) malformed("check tx key: field count")
+            val inPool = when (f[0]) { "0" -> false; "1" -> true; else -> malformed("check tx key: pool flag") }
+            val fee = dec(f[1])
+            val received = f.drop(2).map(::dec)
+            TxKeyPaysFound(TxKeyPayment(inPool, received, knownFeeAtomic ?: fee))
+        }
+    }
+
+    /** engine.ts txHeight(): the block height of a tx in a block, null in the pool or unknown. */
+    override suspend fun txHeight(txHash: String): Long? {
+        if (!ReleaseMath.TX_HASH.matches(txHash)) return null
+        return lane { place(txHash).second }
+    }
+
+    /**
+     * engine.ts proveTx() is the moderator's (EscrowParty.proveSweep, the moderation watcher): its `spendsEscrow`
+     * needs each input's ring read from the daemon against this wallet's key images. An Android party is always a
+     * trader, never the moderator, so this is not ported: null proves nothing (proveSweep is false, fail closed).
+     */
+    override suspend fun proveTx(txHash: String, txKey: String, addresses: List<String>): TxProof? = null
 
     private fun dec(value: String): BigInteger {
         if (value.isEmpty() || value.length > 20 || !value.all { it in '0'..'9' } || (value.length > 1 && value[0] == '0')) malformed("not a decimal amount")
@@ -636,8 +734,17 @@ const val MAX_TX_SET_HEX = 4 * 1024 * 1024
 /** Largest multisig info (export_multisig), in hex chars (C++ kMaxMultisigInfoHex). */
 const val MAX_MULTISIG_INFO_HEX = 2 * 1024 * 1024
 
+/** The native refusals of a tx-key check that mean "ask again" (web: 'unavailable'). */
+private val TX_KEY_UNAVAILABLE = setOf(NATIVE_ERR_DAEMON_UNAVAILABLE, NATIVE_ERR_TX_NOT_FOUND)
+
 private const val MAX_OUTPUTS = 16
 private const val MAX_ADDRESS_CHARS = 120
+
+private const val BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+/** An address argument as the sign gate bounds addresses: 1..120 base58 chars (wallet2 parses it for the network). */
+internal fun isAddressText(address: String): Boolean =
+    address.length in 1..MAX_ADDRESS_CHARS && address.all { it in BASE58_ALPHABET }
 
 /** wallet2 MULTISIG_UNSIGNED_TX_PREFIX ("Monero multisig unsigned tx set\u0001"; signed sets carry it too), as hex. */
 internal val TX_SET_MAGIC_HEX = "Monero multisig unsigned tx set\u0001".toByteArray(Charsets.US_ASCII).toLowerHex()

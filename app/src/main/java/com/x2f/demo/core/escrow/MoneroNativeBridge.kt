@@ -51,6 +51,9 @@ sealed interface NativeCallResult {
  * | [feeEstimate] | `fee`, `normalFee` (`""` when absent), `quantizationMask` (v3, monerod `get_fee_estimate`) |
  * | [txStatus] | `none` / `pool` / `block`, `height` (`""` unless block) (v3, monerod `/gettransactions`) |
  * | [spentBy] | `0` / `1` (v3, a confirmed outgoing tx of this wallet) |
+ * | [outgoingTransfers] | `count`, then `txHash`, `height` (`""` in the pool), `spentAtomic`, `feeAtomic` (`""` when unknown) per tx (v4) |
+ * | [txKey] | `txKeyHex` (v4, wallet2 `get_tx_key`: main key + additional keys, `""` when this wallet stores none) |
+ * | [checkTxKey] | `inPool` (`0`/`1`), `feeAtomic`, then `received` per address in order (v4, wallet2 `check_tx_key_helper` over the daemon's copy of the tx) |
  *
  * Contract v2: the first argument of the multisig calls (`tradeCode` in the v1 names) is the id of a wallet
  * opened with [walletCreate] or [walletOpen]; the native side holds that wallet and its password in memory until
@@ -178,6 +181,26 @@ interface MoneroNativeBridge {
 
     /** Local: whether this wallet records [txHash] as a confirmed tx that spent its outputs. */
     fun spentBy(walletId: String, txHash: String): NativeCallResult = v3Missing()
+
+    // ── contract v4: tx-key proofs ([MultisigChainProofs] on [NativeMultisigSession]) ─────────────────────
+    // The defaults refuse, so a bridge written against v3 can never fake a proof.
+
+    /** Local: every tx of account 0 this wallet records as outgoing (`get_payments_out` + pending pool ones). */
+    fun outgoingTransfers(walletId: String): NativeCallResult = v4Missing()
+
+    /**
+     * Local: wallet2 `get_tx_key` of [txHash] (a SECRET: the caller keeps it only in the party state, never logs it).
+     * `""` when the wallet stores no key for it.
+     */
+    fun txKey(walletId: String, txHash: String): NativeCallResult = v4Missing()
+
+    /**
+     * What [txHash] pays each of [addresses] with the tx secret key [txKeyHex] (main key, then one additional key per
+     * output when the tx has them): monerod `/gettransactions` of that hash (parsed, its hash checked), then wallet2
+     * `check_tx_key_helper` per address. `TX_NOT_FOUND` when the daemon names the tx missed, `DAEMON_UNAVAILABLE`
+     * when it cannot be read, `BAD_ARGUMENT` for a key, address or additional-key count that does not fit.
+     */
+    fun checkTxKey(walletId: String, txHash: String, txKeyHex: String, addresses: List<String>): NativeCallResult = v4Missing()
 }
 
 private fun v2Missing(): NativeCallResult =
@@ -185,6 +208,9 @@ private fun v2Missing(): NativeCallResult =
 
 private fun v3Missing(): NativeCallResult =
     NativeCallResult.Err(NATIVE_ERR_NOT_BUILT, "bridge implements JNI contract v2 or older (no settlement calls)")
+
+private fun v4Missing(): NativeCallResult =
+    NativeCallResult.Err(NATIVE_ERR_NOT_BUILT, "bridge implements JNI contract v3 or older (no tx-key proofs)")
 
 /** Network fee bound X2F applies to every escrow tx (`MAX_NETWORK_FEE`, 0.01 XMR). */
 const val MAX_NETWORK_FEE_ATOMIC = 10_000_000_000L
@@ -327,6 +353,9 @@ const val NATIVE_ERR_SIGN_REFUSED = "SIGN_REFUSED"
 /** v3: the daemon rejected the broadcast tx. */
 const val NATIVE_ERR_TX_REJECTED = "TX_REJECTED"
 
+/** v4: the daemon names the tx a tx-key check asked for as missed (it does not have it). */
+const val NATIVE_ERR_TX_NOT_FOUND = "TX_NOT_FOUND"
+
 /**
  * The load state for a library that reports [nativeVersion]: only [JniMoneroNativeBridge.CONTRACT_VERSION] loads.
  * A library of another contract version is refused whole (never called), however compatible some symbols look.
@@ -379,9 +408,9 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
 
     /**
      * Must equal `X2F_MONERO_CONTRACT_VERSION` in `x2f_monero_jni.cpp`. v2 added the multisig session calls, v3 the
-     * settlement calls (and real describe / sign).
+     * settlement calls (and real describe / sign), v4 the tx-key proof reads (outgoing, get_tx_key, check_tx_key).
      */
-    const val CONTRACT_VERSION = 3
+    const val CONTRACT_VERSION = 4
 
     private val state: NativeLoadState by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { load() }
 
@@ -469,6 +498,13 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
     override fun txStatus(walletId: String, txHash: String): NativeCallResult = call { nativeTxStatus(walletId, txHash) }
 
     override fun spentBy(walletId: String, txHash: String): NativeCallResult = call { nativeSpentBy(walletId, txHash) }
+
+    override fun outgoingTransfers(walletId: String): NativeCallResult = call { nativeOutgoingTransfers(walletId) }
+
+    override fun txKey(walletId: String, txHash: String): NativeCallResult = call { nativeTxKey(walletId, txHash) }
+
+    override fun checkTxKey(walletId: String, txHash: String, txKeyHex: String, addresses: List<String>): NativeCallResult =
+        call { nativeCheckTxKey(walletId, txHash, txKeyHex, addresses.toTypedArray()) }
 
     private fun load(): NativeLoadState = try {
         System.loadLibrary(LIBRARY_NAME)
@@ -580,6 +616,15 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
 
     @JvmStatic
     private external fun nativeSpentBy(walletId: String, txHash: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeOutgoingTransfers(walletId: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeTxKey(walletId: String, txHash: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeCheckTxKey(walletId: String, txHash: String, txKeyHex: String, addresses: Array<String>): Array<String?>?
 
     @JvmStatic
     private external fun nativeSignMultisigTxHex(
