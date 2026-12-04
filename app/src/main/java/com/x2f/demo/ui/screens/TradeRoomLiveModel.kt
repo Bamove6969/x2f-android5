@@ -147,7 +147,7 @@ data class TradeRoomUi(
  * (the attested buyer payout and this device's own amount, under a statement verified on this device). Shown only in
  * the live room (TRADE_ROOM, in SENSITIVE_ROUTES). [toString] shows neither.
  */
-data class TradeRoomPaymentProofUi(val address: String, val amountXmr: String) {
+data class TradeRoomPaymentProofUi(val address: String, val amountXmr: String, val sending: Boolean = false) {
     override fun toString(): String = "TradeRoomPaymentProofUi(<redacted>)"
 }
 
@@ -173,7 +173,7 @@ internal fun escrowUiOf(v: com.x2f.demo.core.state.EscrowRunView?): TradeRoomEsc
         com.x2f.demo.core.state.EscrowRunPhase.READY -> "Escrow ready"
         com.x2f.demo.core.state.EscrowRunPhase.SIGNING -> if (v.handedOff) "Signed: waiting for the network" else "Signing the settlement"
         com.x2f.demo.core.state.EscrowRunPhase.DONE -> "Settled from this device"
-        com.x2f.demo.core.state.EscrowRunPhase.SETTLED_WITHOUT_DEVICE -> "Settled: proven on this device"
+        com.x2f.demo.core.state.EscrowRunPhase.SETTLED_WITHOUT_DEVICE -> "Settled without this device"
         com.x2f.demo.core.state.EscrowRunPhase.ERROR -> "Escrow stopped"
     }
     val detail = when {
@@ -263,7 +263,7 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
             null
         },
         paymentProof = s.escrowRun?.restitution?.takeIf { s.paymentProofDue }?.let {
-            TradeRoomPaymentProofUi(it.address, com.x2f.demo.core.state.formatXmrExact(it.amountAtomic))
+            TradeRoomPaymentProofUi(it.address, com.x2f.demo.core.state.formatXmrExact(it.amountAtomic), s.paymentProofSending)
         },
     )
 }
