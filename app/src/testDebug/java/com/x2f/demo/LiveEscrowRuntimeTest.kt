@@ -2208,6 +2208,28 @@ class LiveEscrowRuntimeTest {
     }
 
     @Test
+    fun aSaveQueuedBehindAFailedBuildRefundSaveNeverStoresTheRefundTap() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (_, s, _) = setUp(buyer, seller)
+        fund()
+        // The API took the seller's cancel: the run may already hold its own (auto) intent; the tap is the seller's.
+        state = "settling"
+        settling = "auto-refund"
+        fun noTap() = assertFalse(seller.record()!!.intent?.let { it.kind == "auto-refund" && !it.auto } ?: false)
+        noTap()
+        val failure = queuedSaveBehindAFailedTap(seller, s, "\"kind\":\"auto-refund\",\"auto\":false", EscrowRunAction.BuildRefund)
+        assertEquals("not-saved", (failure as? EscrowRunRefused)?.reason)
+        noTap()
+        delay(400)
+        noTap()
+        // Once the disk is back, the same tap is saved as the seller's.
+        s.act(EscrowRunAction.BuildRefund)
+        assertEquals("auto-refund", seller.record()!!.intent!!.kind)
+        assertFalse(seller.record()!!.intent!!.auto)
+    }
+
+    @Test
     fun acceptingAMutualCancelIsSavedFirstAndBuiltOnlyOnceTheTradeSettlesAsOne() = bounded {
         val buyer = Device(ChatRole.BUYER)
         val seller = Device(ChatRole.SELLER)

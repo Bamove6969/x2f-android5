@@ -2009,14 +2009,15 @@ class TradeEscrowRun internal constructor(
                 loadView()
                 val v = view ?: throw EscrowRunRefused("not-loaded")
                 val kind = SellerRefundRuntime.buildRefundKind(v) ?: throw EscrowRunRefused("wrong-state")
-                val before = current()
-                mutate { it.copy(intent = IntentRecord(kind, null, done = false, auto = false)) }
+                val before = current().intent
+                val tap = IntentRecord(kind, null, done = false, auto = false)
+                mutate { it.copy(intent = tap) }
                 try {
-                    persist()
+                    // As the other taps (#65): on a failed save only this tap's intent goes back, under the save lock.
+                    persistTap { r -> if (r.intent === tap) r.copy(intent = before) else r }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    mutate { before }
                     throw EscrowRunRefused("not-saved")
                 }
             }
