@@ -1380,6 +1380,9 @@ class TradesApi internal constructor(private val t: X2fTransport) {
     suspend fun setWallet(code: String, body: TradeWalletRequest) =
         t.sendUnit(HttpMethod.Post, seg("v1", "trades", code, "wallet"), t.encode(TradeWalletRequest.serializer(), body))
 
+    /** `POST /v1/nudges` `{ to, context }` → 204 (web nudge/useNudge.ts `sendNudge`); 429 `too-soon`, `no-shared-context`. */
+    suspend fun nudge(body: NudgeRequest) = t.sendUnit(HttpMethod.Post, seg("v1", "nudges"), t.encode(NudgeRequest.serializer(), body))
+
     /** `POST /v1/trades/:code/payment-proof` (the seller of a `seller-sends-xmr` ruling). */
     suspend fun paymentProof(code: String, body: PaymentProofRequest): PaymentProofDto =
         t.send(HttpMethod.Post, seg("v1", "trades", code, "payment-proof"), t.encode(PaymentProofRequest.serializer(), body), PaymentProofDto.serializer())

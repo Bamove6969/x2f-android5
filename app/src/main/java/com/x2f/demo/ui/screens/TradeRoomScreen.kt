@@ -564,6 +564,7 @@ fun TradeRoomScreen(
         modifier = modifier,
         onDraftReturned = viewModel::onReturnedDraftTaken,
         onSendPaymentProof = viewModel::onSendPaymentProof,
+        refundSlot = { SellerRefundSlotContent(state, viewModel.sellerRefund) },
     )
 }
 
@@ -584,6 +585,8 @@ fun TradeRoomLiveContent(
     onDraftReturned: (token: Long) -> Unit = {},
     /** The payment-proof form's "Send proof" (tx ID, tx key, then the outcome). */
     onSendPaymentProof: (txHash: String, txKey: String, done: (PaymentProofResult) -> Unit) -> Unit = { _, _, _ -> },
+    /** The seller's refund screens (SellerRefundSection.kt), shown under the amount. */
+    refundSlot: @Composable () -> Unit = {},
 ) {
     val x2f = LocalX2fColors.current
     Column(
@@ -692,6 +695,8 @@ fun TradeRoomLiveContent(
                 }
             }
         }
+
+        refundSlot()
 
         ui.escrowParty?.let { e ->
             LiveStatusCard(

@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -319,6 +321,8 @@ data class EscrowRunView(
     val instructionsMismatch: Boolean = false,
     /** Web EscrowStatus `restitution` (seller): the after-refund pay form's target, only from a statement verified here. */
     val restitution: Restitution? = null,
+    /** The moderator's attested time to pay, once the run verified the attestation (the seller's refund timer check). */
+    val attestedPayWindowMin: Int? = null,
 ) {
     override fun toString(): String =
         "EscrowRunView(phase=$phase, error=$error, refusal=$refusal, ready=${escrowAddress != null}, instructionsMismatch=$instructionsMismatch)"
@@ -327,6 +331,7 @@ data class EscrowRunView(
         fun of(s: EscrowRunStatus) = EscrowRunView(
             s.phase, s.error, s.retryable, s.refusal, s.escrowAddress, s.receivedAtomic, s.confirmedAtomic, s.amountAtomic, s.fiatCents,
             s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner, s.paymentInstructions, s.instructionsMismatch, s.restitution,
+            attestedPayWindowMin = s.attestedPayWindowMin,
         )
     }
 }
@@ -552,6 +557,16 @@ class LiveTradeViewModel(
      * room's earlier (wallet-direct) path never runs.
      */
     private val runMode = escrowRuns != null
+
+    /** The seller's refund after the time to pay (SellerRefundController.kt): its taps, state and the refund run. */
+    val sellerRefund = SellerRefundController(
+        code = code,
+        api = api.asSellerRefundApi(),
+        scope = this.scope,
+        trades = _state.map { it.trade }.distinctUntilChanged(),
+        escrow = { run },
+        refresh = { reloadTradeOnly() },
+    )
 
     init {
         escrowRuns?.let { source ->

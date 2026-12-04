@@ -2111,6 +2111,74 @@ class LiveEscrowRuntimeTest {
         return JsonObject(mapOf("statement" to statement, "sig" to JsonPrimitive(sig)))
     }
 
+    // ── the seller's refund after the time to pay (SellerRefundRuntime.kt, web act build-refund / signal) ──
+
+    /** The signal types the moderator's socket on the signals channel has opened so far (drained into [into]). */
+    private fun drainSignals(sock: Relay.Socket, into: MutableList<String>) {
+        val ch = ChatProtocolV2.channelFor(code, "signals")
+        while (true) {
+            val f = sock.inbox.tryReceive().getOrNull() ?: break
+            try {
+                into += EscrowEnvelopeV1.open(f, modId, ChatRole.MOD, participants(), ch, com.x2f.demo.core.crypto.ChatReplayGuard(ch)).type
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private suspend fun refusalOf(block: suspend () -> Unit): String? = try {
+        block()
+        null
+    } catch (e: EscrowRunRefused) {
+        e.reason
+    }
+
+    @Test
+    fun theSellersRefundIsSignalledAndBuiltOnlyForTheirCancelAndPaysOnlyTheirRefundAddress() = runBlocking {
+        val modSignals = relay.open(ChatProtocolV2.channelFor(code, "signals"), ChatRole.MOD)
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        // The attested time to pay is on the status once verified (the refund timer check reads it).
+        assertEquals(60, s.status.value.attestedPayWindowMin)
+        fund()
+        mining()
+        assertEquals("not-seller", refusalOf { b.act(EscrowRunAction.BuildRefund) })
+        assertEquals("use-paid-action", refusalOf { s.act(EscrowRunAction.Signal(com.x2f.demo.core.escrow.SignalType.PAID)) })
+        assertEquals("wrong-party", refusalOf { s.act(EscrowRunAction.Signal(com.x2f.demo.core.escrow.SignalType.CANCEL)) })
+        assertEquals("wrong-party", refusalOf { b.act(EscrowRunAction.Signal(com.x2f.demo.core.escrow.SignalType.REFUND_REQUEST)) })
+        // Secured: no refund is recorded, whatever the tap.
+        assertEquals("wrong-state", refusalOf { s.act(EscrowRunAction.BuildRefund) })
+        assertNull(seller.record()?.intent)
+        // Another settlement in progress is not the seller's cancel either.
+        state = "settling"
+        settling = "release"
+        assertEquals("wrong-state", refusalOf { s.act(EscrowRunAction.BuildRefund) })
+        assertTrue(seller.record()?.intent?.kind != "auto-refund")
+        state = "secured"
+        settling = null
+        val seen = mutableListOf<String>()
+        s.act(EscrowRunAction.Signal(com.x2f.demo.core.escrow.SignalType.REFUND_REQUEST))
+        until("the moderator got trade.refund-request") { drainSignals(modSignals, seen); "trade.refund-request" in seen }
+        s.act(EscrowRunAction.Signal(com.x2f.demo.core.escrow.SignalType.EXTEND))
+        until("the moderator got trade.extend") { drainSignals(modSignals, seen); "trade.extend" in seen }
+        // The API took the cancel: settling as auto-refund. The tap is recorded (saved) as this user's.
+        state = "settling"
+        settling = "auto-refund"
+        s.act(EscrowRunAction.BuildRefund)
+        val i = seller.record()!!.intent!!
+        assertEquals("auto-refund", i.kind)
+        assertFalse(i.auto)
+        assertEquals("auto-refund", s.status.value.intentKind)
+        until("the refund set is worked out") { seller.record()?.intent?.outcome != null }
+        val o = seller.record()!!.intent!!.outcome!!.toOutcome()!!
+        assertEquals(ChatRole.SELLER, o.builder)
+        assertEquals(ChatRole.MOD, o.cosigner)
+        assertTrue(o.to.isNotEmpty())
+        assertTrue(o.to.all { it.address == sellerRefund })
+        // The buyer never builds or co-signs the seller's refund on its own.
+        assertTrue(buyer.record()?.intent?.kind != "auto-refund")
+    }
+
     init {
         assertNotNull(modKey)
     }
