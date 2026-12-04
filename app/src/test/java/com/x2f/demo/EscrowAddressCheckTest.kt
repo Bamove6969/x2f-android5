@@ -40,8 +40,10 @@ class EscrowAddressCheckTest {
     private val channel = ChatProtocolV2.channelFor(code, "escrow")
     private val ids = listOf("buyer", "seller", "mod").map { ChatIdentity.fromSeed(MessageDigest.getInstance("SHA-256").digest("addr-check/$it".toByteArray())) }
     private val participants = ChatParticipants(ids[0].publicKeys, ids[1].publicKeys, ids[2].publicKeys)
-    private val escrow = "4" + "J".repeat(94)
-    private val buyerPayout = "4" + "B".repeat(94)
+    // Real checksummed standard addresses (apps/api/src/wallets/address.ts KNOWN_GOOD and monero-project vectors):
+    // EscrowAddressCheck verifies the base58 Keccak checksum, so a made-up "4" + "J" * 94 is refused.
+    private val escrow = MAINNET_A
+    private val buyerPayout = MAINNET_C
     private val sellerRefund = "8" + "S".repeat(94)
 
     private fun terms(lien: String? = null) = AttestedTerms(
@@ -95,7 +97,7 @@ class EscrowAddressCheckTest {
     fun theEscrowMustBeAPrimaryAddressOfTheBuildsNetwork() = runBlocking {
         val stagenet = com.x2f.demo.core.escrow.MoneroNetwork.STAGENET
         val mainnet = com.x2f.demo.core.escrow.MoneroNetwork.MAINNET
-        val stagenetEscrow = "5" + "J".repeat(94)
+        val stagenetEscrow = STAGENET_A
         val r = EscrowAddressCheck.check(derived(stagenetEscrow), attestation(), confirmed(), stagenet)
         assertEquals(stagenetEscrow, r.escrowAddress)
         // A mainnet escrow on a stagenet build, and the reverse: refused.
@@ -113,6 +115,37 @@ class EscrowAddressCheckTest {
         assertEquals(null, store.read(code))
         assertEquals(stagenetEscrow, EscrowAddressCheck.commit(store, derived(stagenetEscrow), attestation(), confirmed(), stagenet).escrowAddress)
         assertEquals(stagenetEscrow, store.read(code)!!.escrowAddress)
+    }
+
+    @Test
+    fun theEscrowAddressMustCarryItsBase58KeccakChecksum() = runBlocking {
+        val stagenet = com.x2f.demo.core.escrow.MoneroNetwork.STAGENET
+        val regtest = com.x2f.demo.core.escrow.MoneroNetwork.REGTEST
+        // Real addresses of each network: accepted (regtest shares the mainnet tag 18; stagenet is 24).
+        for (a in listOf(MAINNET_A, MAINNET_B, MAINNET_D)) assertEquals(a, EscrowAddressCheck.check(derived(a), attestation(), confirmed()).escrowAddress)
+        assertEquals(MAINNET_A, EscrowAddressCheck.check(derived(MAINNET_A), attestation(), confirmed(), regtest).escrowAddress)
+        assertEquals(STAGENET_A, EscrowAddressCheck.check(derived(STAGENET_A), attestation(), confirmed(), stagenet).escrowAddress)
+        // One character off, still a '4', 95 chars, base58: the checksum refuses it, and nothing is written.
+        val i = 50
+        val typo = escrow.substring(0, i) + (if (escrow[i] == 'A') 'B' else 'A') + escrow.substring(i + 1)
+        assertTrue(com.x2f.demo.core.crypto.isValidMoneroAddress(typo))
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { EscrowAddressCheck.check(derived(typo), attestation(), confirmed()) }
+        val stagenetTypo = STAGENET_A.substring(0, i) + (if (STAGENET_A[i] == 'A') 'B' else 'A') + STAGENET_A.substring(i + 1)
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { EscrowAddressCheck.check(derived(stagenetTypo), attestation(), confirmed(), stagenet) }
+        // Shaped like an address of the build's network, but made up: refused.
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { EscrowAddressCheck.check(derived("4" + "J".repeat(94)), attestation(), confirmed()) }
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { EscrowAddressCheck.check(derived("5" + "J".repeat(94)), attestation(), confirmed(), stagenet) }
+        // The staging fake's multisig address (tools/party-vectors, "4" + base58 of a hash) has no checksum: refused.
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) {
+            EscrowAddressCheck.check(derived("4JRoLkNUyLEh13panY9gvhW7WiVdf8s79fu6E6cDzoPvMCGaYpFFS3iYHzzDfs7y5DWJSTcS3bgA9M1x79YPYnEUDagFoLo"), attestation(), confirmed())
+        }
+        // A real subaddress of the build's network is still not an escrow address.
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) {
+            EscrowAddressCheck.check(derived("8Bdb75y2MhvbkvaBnG7vYP6DCNneLWcXqNmfPmyyDkavAUUgrHQEAhTNK3jEq69kGPDrd3i5inPivCwTvvA12eQ4SJk9iyy"), attestation(), confirmed())
+        }
+        val store = LocalEscrowStore(FakeVault())
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { runBlocking { EscrowAddressCheck.commit(store, derived(typo), attestation(), confirmed()) } }
+        assertNull(store.read(code))
     }
 
     @Test
@@ -157,7 +190,7 @@ class EscrowAddressCheckTest {
         store.recordPaid(code, "3809")
         assertTrue(EscrowAddressCheck.commit(store, derived(), attestation(), confirmed()).paidSeen)
         // Another escrow address for the same trade is refused; the record is unchanged.
-        val other = "4" + "K".repeat(94)
+        val other = MAINNET_B
         try {
             EscrowAddressCheck.commit(store, derived(other), attestation(), confirmed())
             fail()
@@ -190,7 +223,7 @@ class EscrowAddressCheckTest {
     fun twoConcurrentCommitsOfDifferentAddressesOneWinsTheOtherIsRefused() = runBlocking(Dispatchers.Default) {
         val vault = SlowVault()
         val store = LocalEscrowStore(vault, Dispatchers.IO)
-        val other = "4" + "K".repeat(94)
+        val other = MAINNET_B
         val outcomes = listOf(escrow, other).map { a -> async { commitOutcome(store, a) } }.awaitAll()
         assertEquals(1, vault.writes.get())
         val stored = store.read(code)!!
@@ -214,7 +247,15 @@ class EscrowAddressCheckTest {
         val store = LocalEscrowStore(FakeVault(), Dispatchers.Unconfined)
         val first = LocalEscrowRecord(code = code, role = "buyer", escrowAddress = escrow, ownAddress = buyerPayout)
         assertNull(store.putIfAbsent(first))
-        assertEquals(first, store.putIfAbsent(first.copy(escrowAddress = "4" + "K".repeat(94))))
+        assertEquals(first, store.putIfAbsent(first.copy(escrowAddress = MAINNET_B)))
         assertEquals(first, store.read(code))
+    }
+
+    companion object {
+        const val MAINNET_A = "45jbUykptBnFdRdx6S1dYkY8pjefaP2B58TAP6QkBiRXPeMWEJQaN2sjHgyThrvPehRjCgZsLLwhNTZQxLcuW1U97m3N3vS"
+        const val MAINNET_B = "44AFFq5kSiGBoZ4NMDwYtN18obc8AemS33DBLWs3H7otXft3XjrpDtQGv7SqSsaBYBb98uNbr2VBBEt7f2wfn3RVGQBEP3A"
+        const val MAINNET_C = "48edfHu7V9Z84YzzMa6fUueoELZ9ZRXq9VetWzYGzKt52XU5xvqgzYnDK9URnRoJMk1j8nLwEVsaSWJ4fhdUyZijBGUicoD"
+        const val MAINNET_D = "4AdUndXHHZ6cfufTMvppY6JwXNouMBzSkbLYfpAV5Usx3skxNgYeYTRj5UzqtReoS44qo9mtmXCqY45DJ852K5Jv2684Rge"
+        const val STAGENET_A = "53dxXP3XQ8XG2xyKwxE71xMz3twFhBZXXbgPpuhXe8SgQAaqqWhXfnQRv9mLjhiWrZWZbpm9iJtw3D9Z4geYNMVGLfbcDiA"
     }
 }

@@ -1,6 +1,7 @@
 package com.x2f.demo
 
 import com.x2f.demo.core.crypto.AttestedDeal
+import com.x2f.demo.core.crypto.AttestedRecovery
 import com.x2f.demo.core.crypto.AttestedTerms
 import com.x2f.demo.core.crypto.ChatIdentity
 import com.x2f.demo.core.crypto.ChatParticipants
@@ -196,6 +197,13 @@ class LiveEscrowRuntimeTest {
 
     private fun keys(signPublic: String, boxPublic: String) = JsonObject(mapOf("signPublic" to JsonPrimitive(signPublic), "boxPublic" to JsonPrimitive(boxPublic)))
 
+    /**
+     * The seller's lien extra and owed fee (atomic) the moderator attests and the seller's device confirmed at take,
+     * with the owed fee's rate (bps) and the lien's recovery address; null: neither (set before the devices are made).
+     */
+    private class SellerExtras(val lienAtomic: Long, val owedAtomic: Long, val owedRateBps: Int, val lienAddress: String)
+    @Volatile private var sellerExtras: SellerExtras? = null
+
     private fun attestationBody(): JsonObject {
         val b = registered.getValue(ChatRole.BUYER)
         val s = registered.getValue(ChatRole.SELLER)
@@ -222,6 +230,14 @@ class LiveEscrowRuntimeTest {
                         "payWindowMin" to JsonPrimitive(60),
                         "buyerPayout" to JsonPrimitive(buyerPayout),
                         "sellerRefund" to JsonPrimitive(sellerRefund),
+                    ) + (
+                        sellerExtras?.let { x ->
+                            mapOf(
+                                "sellerLienRecovery" to JsonObject(mapOf("address" to JsonPrimitive(x.lienAddress), "amountAtomic" to JsonPrimitive(x.lienAtomic.toString()))),
+                                "sellerFeeOwedAtomic" to JsonPrimitive(x.owedAtomic.toString()),
+                                "sellerFeeOwedRateBps" to JsonPrimitive(x.owedRateBps),
+                            )
+                        } ?: emptyMap()
                     ),
                 ),
             ),
@@ -317,6 +333,8 @@ class LiveEscrowRuntimeTest {
         val confirmed = ConfirmedTradeRecord(
             code = code, role = role.wire, ownAddress = own,
             deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), dealMaxFiat.toString()),
+            sellerLienRecoveryAtomic = sellerExtras?.takeIf { role == ChatRole.SELLER }?.lienAtomic?.toString(),
+            sellerFeeOwedAtomic = sellerExtras?.takeIf { role == ChatRole.SELLER }?.owedAtomic?.toString(),
         )
         /** Called as each transport of this device opens (after it opened). */
         @Volatile var onOpen: ((String) -> Unit)? = null
@@ -374,7 +392,8 @@ class LiveEscrowRuntimeTest {
         @Volatile var daemonDown = false
         /** Every sync() fails as a native engine's does (EscrowEngineException), whatever the staging session would do. */
         @Volatile var syncDown = false
-        private fun wrap(s: MultisigSession): MultisigSession {
+        private fun wrap(staging: MultisigSession): MultisigSession {
+            val s = withRealAddress(staging)
             opens.incrementAndGet()
             maxLive.accumulateAndGet(live.incrementAndGet(), ::maxOf)
             val closed = java.util.concurrent.atomic.AtomicBoolean()
@@ -407,13 +426,19 @@ class LiveEscrowRuntimeTest {
         override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = wrap(inner.resumeMultisigSession(saved))
     }
 
+    /** [withRealAddress] for every session of [inner] (the moderator's engine, which counts nothing). */
+    private class RealAddresses(val inner: StagingEscrowWalletEngine) : EscrowWalletEngine by inner {
+        override suspend fun createMultisigSession(): MultisigSession = withRealAddress(inner.createMultisigSession())
+        override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = withRealAddress(inner.resumeMultisigSession(saved))
+    }
+
     /** The moderator's own party (its service is a fake here): sets up, and builds the ruling's set. */
     private inner class Moderator {
         var stored: String? = null
         var address: String? = null
         val channel = EscrowPartyChannel.forParty(relay.open(ChatProtocolV2.channelFor(code, "escrow"), ChatRole.MOD), 40) { send, close ->
             EscrowParty(
-                ChatRole.MOD, ChatProtocolV2.channelFor(code, "escrow"), modId, participants(), StagingEscrowWalletEngine(ledger = ledger),
+                ChatRole.MOD, ChatProtocolV2.channelFor(code, "escrow"), modId, participants(), RealAddresses(StagingEscrowWalletEngine(ledger = ledger)),
                 object : PartyStore {
                     override suspend fun load() = stored
                     override suspend fun save(wire: String) { stored = wire }
@@ -516,6 +541,35 @@ class LiveEscrowRuntimeTest {
         assertEquals(SellerFundingFacts("seller", BigInteger.valueOf(take) + fee, fee, BigInteger.ZERO, BigInteger.ZERO), s.status.value.sellerFunding)
         // The buyer's run never carries one.
         assertNotNull(b.status.value.escrowAddress)
+        assertNull(b.status.value.sellerFunding)
+    }
+
+    @Test
+    fun theSellersFundingCarriesTheAttestedLienExtraAndOwedFee() = runBlocking {
+        // A seller who owes a fee and bears a lien extra: both confirmed on this device at take, both attested.
+        val lien = 50_000_000_000L
+        val owed = 7_000_000_000L
+        sellerExtras = SellerExtras(lien, owed, owedRateBps = 100, lienAddress = "4" + "L".repeat(94))
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        assertNotNull(s.status.value.escrowAddress)
+        val verified = AttestedTerms(
+            deal = AttestedDeal("seller", BigInteger.valueOf(take), "USD", rate, dealMaxFiat, "sepa", goldenInstructionsSha),
+            payWindowMin = 60,
+            buyerPayout = buyerPayout,
+            sellerRefund = sellerRefund,
+            sellerLienRecovery = AttestedRecovery("4" + "L".repeat(94), BigInteger.valueOf(lien)),
+            sellerFeeOwedAtomic = BigInteger.valueOf(owed),
+            sellerFeeOwedRateBps = 100,
+        )
+        assertEquals(sellerFundingOf(verified), s.status.value.sellerFunding)
+        // The amount at take, its 1% fee, the lien extra and the owed fee: each one passed into the plan.
+        val fee = BigInteger.valueOf(take / 100)
+        val expected = SellerFundingFacts("seller", BigInteger.valueOf(take) + fee + BigInteger.valueOf(lien + owed), fee, BigInteger.valueOf(lien), BigInteger.valueOf(owed))
+        assertEquals(expected, s.status.value.sellerFunding)
+        // The same figure as the web's escrowPlan(take, poster, sellerLien, sellerOwed).
+        assertEquals(escrowPlan(take, "seller", lien, owed).first, s.status.value.sellerFunding!!.fundsAtomic.toLong())
         assertNull(b.status.value.sellerFunding)
     }
 
@@ -2439,4 +2493,22 @@ class LiveEscrowRuntimeTest {
     init {
         assertNotNull(modKey)
     }
+}
+
+/**
+ * The staging session with its address as a real checksummed mainnet standard address. The staging fake's address
+ * ("4" + base58 of a hash, pinned byte for byte by tools/party-vectors) has no valid Keccak checksum, and
+ * EscrowAddressCheck refuses it; every party here maps it the same way, so the three still agree. The ledger is one
+ * shared chain whatever the address, so funding is unchanged.
+ */
+private fun withRealAddress(s: MultisigSession): MultisigSession =
+    object : MultisigSession by s, com.x2f.demo.core.escrow.MultisigChainProofs by (s as com.x2f.demo.core.escrow.MultisigChainProofs) {
+        override suspend fun address(): String = realAddressFor(s.address())
+    }
+
+/** Tag 18, a spend and a view key hashed from [staging], and the Keccak checksum: a valid mainnet standard address. */
+internal fun realAddressFor(staging: String): String {
+    fun h(domain: String) = MessageDigest.getInstance("SHA-256").digest("$domain|$staging".toByteArray())
+    val body = byteArrayOf(18) + h("x2f:test:spend") + h("x2f:test:view")
+    return com.x2f.demo.core.escrow.MoneroBase58.encode(body + com.x2f.demo.core.crypto.moneroAddressChecksum(body))
 }
