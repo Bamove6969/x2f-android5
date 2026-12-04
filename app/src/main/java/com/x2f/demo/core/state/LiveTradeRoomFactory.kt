@@ -16,6 +16,10 @@ import com.x2f.demo.core.escrow.WalletEngineMode
 import com.x2f.demo.core.escrow.asLocalEscrowVault
 import com.x2f.demo.core.escrow.asNativeWalletPasswordVault
 import com.x2f.demo.core.escrow.selectEscrowWalletEngine
+import com.x2f.demo.core.escrow.selectLiveEscrowWalletEngine
+import com.x2f.demo.core.escrow.EscrowDaemonConfig
+import com.x2f.demo.core.escrow.SystemCaBundle
+import java.io.File
 import com.x2f.demo.core.network.KtorSseConnector
 import com.x2f.demo.core.network.SseConnector
 import com.x2f.demo.core.network.TradeListItemDto
@@ -45,7 +49,8 @@ import com.x2f.demo.core.escrow.LocalEscrowException
  *
  *  - api:            the app's one X2fApiEndpoints (same cookie jar and server URL as every request).
  *  - events:         one X2fEventStream (`GET /v1/events`) for the process, started by the first room.
- *  - wallet:         selectEscrowWalletEngine(NATIVE_MONERO_JNI). Never the staging engine: it is debug
+ *  - wallet:         selectLiveEscrowWalletEngine: native wallet2 on the build's node proxy and network
+ *                    (EscrowDaemonConfig, web VITE_NODE_PROXY_URL / VITE_MONERO_NETWORK). Never the staging engine: it is debug
  *                    only and signs nothing real; the native engine fails closed when libx2f_monero.so is
  *                    not packaged.
  *  - escrow:         DeviceLiveTradeEscrowSource over LocalEscrowStore (KeystoreVault).
@@ -63,14 +68,23 @@ import com.x2f.demo.core.escrow.LocalEscrowException
  */
 
 /** The pinned moderation key and X2F's wallets (build config). */
-data class LiveTradeConfig(val modSigningPublicHex: String, val feeWallets: FeeWallets, val relayUrl: String = "") {
+data class LiveTradeConfig(
+    val modSigningPublicHex: String,
+    val feeWallets: FeeWallets,
+    val relayUrl: String = "",
+    /** X2F's node proxy and the Monero network (web VITE_NODE_PROXY_URL, VITE_MONERO_NETWORK); null: not configured. */
+    val daemon: EscrowDaemonConfig? = null,
+) {
     /** All three are set, and the key is 64 lower-case hex. Otherwise rulings and payouts fail closed in the room. */
     val complete: Boolean
         get() = MOD_KEY.matches(modSigningPublicHex) && feeWallets.feeWallet.isNotBlank() && feeWallets.payrollWallet.isNotBlank()
 
-    /** [complete] and a relay URL is set: the device can run the escrow party (web VITE_RELAY_URL). */
+    /**
+     * [complete], a relay URL and a daemon are set: the device can run the escrow party (web workerConfig: the
+     * runtime never starts without VITE_RELAY_URL, VITE_NODE_PROXY_URL and VITE_MONERO_NETWORK).
+     */
     val escrowRunnable: Boolean
-        get() = complete && relayUrl.startsWith("wss://")
+        get() = complete && relayUrl.startsWith("wss://") && daemon != null
 
     override fun toString(): String = "LiveTradeConfig(complete=$complete, escrowRunnable=$escrowRunnable)"
 
@@ -82,6 +96,7 @@ data class LiveTradeConfig(val modSigningPublicHex: String, val feeWallets: FeeW
             modSigningPublicHex = BuildConfig.X2F_MOD_SIGNING_PUBLIC.trim(),
             feeWallets = FeeWallets(BuildConfig.X2F_FEE_WALLET.trim(), BuildConfig.X2F_PAYROLL_WALLET.trim()),
             relayUrl = BuildConfig.X2F_RELAY_URL.trim(),
+            daemon = EscrowDaemonConfig.parse(BuildConfig.X2F_NODE_PROXY_URL.trim(), BuildConfig.X2F_MONERO_NETWORK.trim()),
         )
     }
 }
@@ -472,6 +487,8 @@ class LiveTradeGraph(
             cookies: X2fCookieJar,
             baseUrlProvider: () -> String,
             scope: CoroutineScope,
+            /** Where the platform CA bundle for an https node proxy is written ([SystemCaBundle]). */
+            caDir: File,
             config: LiveTradeConfig = LiveTradeConfig.fromBuildConfig(),
         ): LiveTradeGraph = create(
             vault.asPayoutPinVault(),
@@ -482,9 +499,10 @@ class LiveTradeGraph(
             scope,
             config,
             walletFactory = {
-                selectEscrowWalletEngine(
-                    WalletEngineMode.NATIVE_MONERO_JNI,
-                    nativeWalletPasswords = NativeWalletPasswords(vault.asNativeWalletPasswordVault()),
+                selectLiveEscrowWalletEngine(
+                    daemon = config.daemon,
+                    passwords = NativeWalletPasswords(vault.asNativeWalletPasswordVault()),
+                    caFile = { SystemCaBundle.write(caDir) },
                 )
             },
             chatVault = vault.asLiveChatVault(),
