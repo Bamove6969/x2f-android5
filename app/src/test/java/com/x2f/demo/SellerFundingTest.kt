@@ -1,6 +1,8 @@
 package com.x2f.demo
 
 import com.google.zxing.common.BitMatrix
+import com.google.zxing.common.BitSource
+import com.google.zxing.qrcode.decoder.QrDataStream
 import com.google.zxing.qrcode.decoder.Decoder
 import com.x2f.demo.core.crypto.AttestedDeal
 import com.x2f.demo.core.crypto.AttestedRecovery
@@ -352,6 +354,52 @@ class SellerFundingTest {
         val bits = BitMatrix(n)
         for (y in 0 until n) for (x in 0 until n) if (qr.isDark(x + QR_QUIET_ZONE, y + QR_QUIET_ZONE)) bits.set(x, y)
         assertEquals(uri, Decoder().decode(bits).text)
+    }
+
+    @Test
+    fun theQrCodeIsPlainByteModeWithNoEciSegment() {
+        val uri = moneroUriOrNull(ESCROW, BigInteger.valueOf(FUNDS))!!
+        fun stream(qr: com.x2f.demo.ui.screens.QrMatrix): Pair<Int, BitSource> {
+            val n = qr.size - 2 * QR_QUIET_ZONE
+            val bits = BitMatrix(n)
+            for (y in 0 until n) for (x in 0 until n) if (qr.isDark(x + QR_QUIET_ZONE, y + QR_QUIET_ZONE)) bits.set(x, y)
+            val (version, data) = QrDataStream.of(bits)
+            return version to BitSource(data)
+        }
+        val (version, src) = stream(qrMatrixOf(uri)!!)
+        // One byte-mode segment (0100), never an ECI header (0111): what qrcode-generator writes for the web.
+        assertEquals(0b0100, src.readBits(4))
+        assertEquals(uri.length, src.readBits(if (version <= 9) 8 else 16))
+        assertEquals(uri, String(ByteArray(uri.length) { src.readBits(8).toByte() }, Charsets.US_ASCII))
+        if (src.available() >= 4) assertEquals(0, src.readBits(4)) // the terminator: no second segment
+        // The probe tells them apart: a character-set hint makes ZXing write an ECI header first.
+        val hinted = com.google.zxing.qrcode.encoder.Encoder.encode(
+            uri,
+            com.google.zxing.qrcode.decoder.ErrorCorrectionLevel.M,
+            mapOf(com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8"),
+        ).matrix
+        val hb = BitMatrix(hinted.width)
+        for (y in 0 until hinted.width) for (x in 0 until hinted.width) if (hinted.get(x, y).toInt() == 1) hb.set(x, y)
+        assertEquals(0b0111, BitSource(QrDataStream.of(hb).second).readBits(4))
+    }
+
+    @Test
+    fun aMalformedApiReceivedAmountFailsClosed() {
+        for (bad in listOf("", "-1", "1e12", "0x10", "1.5", " 1", "1".repeat(31))) {
+            val t = trade().copy(receivedAtomic = bad)
+            assertTrue(bad, fundingIntegrityFailed(run(), t))
+            assertTrue(bad, fundingIntegrityFailed(null, t))
+            assertNull(bad, verifiedFunding(run(), t))
+            for (r in listOf(run(), null)) {
+                val u = ui(t, r)!!
+                assertEquals(bad, SellerFundMode.INTEGRITY_FAILED, u.mode)
+                assertNull(bad, u.address)
+                assertNull(bad, u.send)
+                assertNull(bad, u.restXmr)
+            }
+        }
+        // A plain amount is fine.
+        assertFalse(fundingIntegrityFailed(run(), trade().copy(receivedAtomic = "0")))
     }
 
     @Test

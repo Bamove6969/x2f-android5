@@ -37,7 +37,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.google.zxing.qrcode.encoder.Encoder
 import com.x2f.demo.ui.theme.LocalX2fColors
@@ -58,12 +57,14 @@ class QrMatrix(val size: Int, private val dark: BooleanArray) {
 const val QR_QUIET_ZONE = 4
 
 /**
- * FundFallback `qrPath`: error-correction level M, the smallest version that fits (ZXing core's encoder; the web uses
- * qrcode-generator the same way). Null when the text does not fit a QR code (nothing is drawn: fail closed).
+ * FundFallback `qrPath`: error-correction level M, the smallest version that fits, plain byte mode with NO ECI segment
+ * (ZXing core's encoder with no character-set hint; the web's qrcode-generator writes the same). A `monero:` link is
+ * ASCII, so byte mode carries it as is; an ECI header would only make strict wallet scanners misread it. Null when the
+ * text does not fit a QR code (nothing is drawn: fail closed).
  */
 fun qrMatrixOf(text: String): QrMatrix? {
     val code = try {
-        Encoder.encode(text, ErrorCorrectionLevel.M, mapOf(EncodeHintType.CHARACTER_SET to "UTF-8"))
+        Encoder.encode(text, ErrorCorrectionLevel.M)
     } catch (_: Exception) {
         return null
     }

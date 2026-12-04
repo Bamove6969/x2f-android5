@@ -1,5 +1,7 @@
 package com.x2f.demo
 
+import com.x2f.demo.core.crypto.AttestedDeal
+import com.x2f.demo.core.crypto.AttestedTerms
 import com.x2f.demo.core.crypto.ChatIdentity
 import com.x2f.demo.core.crypto.ChatParticipants
 import com.x2f.demo.core.crypto.ChatProtocolV2
@@ -46,6 +48,8 @@ import com.x2f.demo.core.state.EscrowRunRefused
 import com.x2f.demo.core.state.EscrowRuntimeDeps
 import com.x2f.demo.core.state.EscrowTransportFactory
 import com.x2f.demo.core.state.FeeWallets
+import com.x2f.demo.core.state.SellerFundingFacts
+import com.x2f.demo.core.state.sellerFundingOf
 import com.x2f.demo.core.state.LiveEscrowRuntime
 import com.x2f.demo.core.state.TradeEscrowRun
 import com.x2f.demo.core.state.asEscrowRuntimeApi
@@ -488,6 +492,28 @@ class LiveEscrowRuntimeTest {
         assertEquals(EscrowRunPhase.READY, b.status.value.phase)
         // Nothing secret in the run record's text form, and nothing plaintext outside the vault (one store).
         assertTrue(buyer.vault.values.keys.any { it.startsWith("escrow_run_v1_") })
+    }
+
+    @Test
+    fun theSellersRunReportsItsFundingFromTheVerifiedTermsWithTheCommittedAddress() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        assertNotNull(s.status.value.escrowAddress)
+        // escrowPlan over the attested terms this device verified (the ones the moderator signed in attestationBody).
+        val verified = AttestedTerms(
+            deal = AttestedDeal("seller", BigInteger.valueOf(take), "USD", rate, dealMaxFiat, "sepa", goldenInstructionsSha),
+            payWindowMin = 60,
+            buyerPayout = buyerPayout,
+            sellerRefund = sellerRefund,
+        )
+        assertEquals(sellerFundingOf(verified), s.status.value.sellerFunding)
+        // A seller's ad: the amount at take plus its 1% fee, and no lien extra or owed fee.
+        val fee = BigInteger.valueOf(take / 100)
+        assertEquals(SellerFundingFacts("seller", BigInteger.valueOf(take) + fee, fee, BigInteger.ZERO, BigInteger.ZERO), s.status.value.sellerFunding)
+        // The buyer's run never carries one.
+        assertNotNull(b.status.value.escrowAddress)
+        assertNull(b.status.value.sellerFunding)
     }
 
     @Test
