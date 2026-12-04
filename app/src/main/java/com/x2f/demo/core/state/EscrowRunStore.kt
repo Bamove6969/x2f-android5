@@ -152,6 +152,17 @@ data class EscrowRunRecord(
      * tap, and the prior goes back to the party.
      */
     val releaseRebindRefused: Boolean = false,
+    /**
+     * Web EscrowRecord `chatPrepared` (gap 9): this device registered its identity for the trade's chat (or found nothing
+     * left to do), so a resume does not ask again (runtime `prepareChat`).
+     */
+    val chatPrepared: Boolean = false,
+    /**
+     * The keep rules were met and this device began forgetting the trade (saved before the first erase). A run that
+     * loads it only finishes the forget: no identity, attestation, party or signals, and no API call, so a forget cut
+     * short (after the party state went) never builds a fresh party on a closed trade. Defaulted: older records decode.
+     */
+    val forgetting: Boolean = false,
 ) {
     override fun toString(): String = "EscrowRunRecord(code=$code, role=$role, registered=$registered, attested=${attestation != null}, intent=${intent?.kind})"
 

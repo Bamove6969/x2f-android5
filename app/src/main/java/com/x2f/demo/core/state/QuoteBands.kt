@@ -10,18 +10,32 @@ import java.time.ZoneOffset
  * browse/offerAmounts.ts (xmrBound, xmrRangeText, APPROX), packages/trade offerRange.ts (rangeInBoth,
  * displayRate) and ui/margin.ts (marginParts). Pure; every figure a BigInteger.
  *
- * The API sends one range and one price per offer (bands.ts `offerBands`), so the card shows one band:
- * the offer's own range at its own price, in the unit the poster set. The rest handles several.
+ * The bands are the offer's J-16 tiers (lowest first), each at the price the quote locks in it
+ * (`tier.marginBps + adjustBps`, as LiveQuoteModel.kt `inTier`); an offer with no tiers shows one band, its
+ * own range at its own price (`marginBps`, as `quoteInRange`). Review of #45 (M): the card had shown one band
+ * at `marginBps` even for a banded offer, so it could show a rate the quote never locks. The web's
+ * bands.ts `offerBands` has the same gap (filed separately).
  */
 
 /** One band (bands.ts `Band`): [from] to [to] both included, in the band's unit's minor units. */
 data class Band(val unit: String, val from: BigInteger, val to: BigInteger, val marginBps: Int, val minTrades: Int)
 
-/** bands.ts `offerBands`: the offer's one band. */
+/**
+ * The offer's bands, lowest first: its tiers at the price the quote locks in each (`tier.marginBps +
+ * adjustBps`, the tier's own completed-trades rule), else its one range at `marginBps`.
+ */
 fun offerBands(o: QuoteOffer): List<Band> {
+    if (o.tiers.isNotEmpty()) {
+        return tierOrder(o).map { o.tiers[it] }
+            .map { t -> Band(o.amountUnit, t.min, t.max, t.marginBps + o.adjustBps, t.minTrades ?: 0) }
+    }
     val r = quoteRange(o)
     return listOf(Band(r.unit, r.min, r.max, o.marginBps, o.minTrades))
 }
+
+/** The indices of [QuoteOffer.tiers] in [offerBands]' order: lowest first, by min then max (stable). */
+private fun tierOrder(o: QuoteOffer): List<Int> =
+    o.tiers.indices.sortedWith(compareBy<Int> { o.tiers[it].min }.thenBy { o.tiers[it].max })
 
 /** bands.ts `BandAt`. */
 sealed interface BandAt {
@@ -40,9 +54,19 @@ fun bandAt(bands: List<Band>, amount: BigInteger): BandAt {
     return BandAt.Between
 }
 
-/** QuoteBands.tsx `quoteBandAt`: a good quote's fiat total in fiat bands, its XMR in XMR bands; else nowhere. */
-fun quoteBandAt(q: Quote?, bands: List<Band>): BandAt? {
+/**
+ * QuoteBands.tsx `quoteBandAt`: where a good quote is on [offer]'s bands ([offerBands]); else nowhere. A banded
+ * quote is in the band `inTier` locked it in ([Quote.Ok.tierIndex]): bands may overlap when their margin or
+ * completed-trades rule differ (flexOffer.ts checkBands), and the quote takes the best band the viewer qualifies
+ * for, not the first whose range holds the amount (post-merge review of #50). Unbanded: its fiat total in fiat
+ * bands, its XMR in XMR bands.
+ */
+fun quoteBandAt(q: Quote?, offer: QuoteOffer, bands: List<Band> = offerBands(offer)): BandAt? {
     val ok = q as? Quote.Ok ?: return null
+    ok.tierIndex?.let { i ->
+        val at = tierOrder(offer).indexOf(i)
+        if (at >= 0) return BandAt.In(at)
+    }
     return bandAt(bands, if (bands.first().unit == UNIT_XMR) ok.amountAtomic else ok.fiatCents)
 }
 
@@ -151,7 +175,7 @@ data class QuoteBandsView(val rows: List<BandRow>, val clips: List<Clip>, val up
 fun quoteBandsOf(offer: QuoteOffer, q: Quote?, market: MarketNow?, withMarkup: Boolean): QuoteBandsView {
     val bands = offerBands(offer)
     val marketCents = market?.centsPerXmr
-    val at = quoteBandAt(q, bands)
+    val at = quoteBandAt(q, offer, bands)
     val exponent = quoteExponent(offer, market)
     val rows = bands.mapIndexed { i, b ->
         val rate = runCatching { bandRate(b, marketCents, withMarkup) }.getOrNull()
@@ -171,11 +195,17 @@ fun quoteBandsOf(offer: QuoteOffer, q: Quote?, market: MarketNow?, withMarkup: B
 }
 
 /** QuoteBands.tsx's words. COPY-UNSIGNED on the web (board, 8 Nov). */
+/** QuoteBands.tsx `VIEWS`: With markup (true, the default) / Without, in that order. */
+val QUOTE_BANDS_VIEWS: List<Pair<Boolean, String>> = listOf(true to QuoteBandsCopy.WITH, false to QuoteBandsCopy.WITHOUT)
+
 object QuoteBandsCopy {
     const val TITLE = "This offer's bands"
     const val SUB = "The price changes with the amount"
     const val WITH = "With markup"
     const val WITHOUT = "Without"
+
+    /** QuoteBands.tsx: the chips' radio group name. */
+    const val VIEWS_LABEL = "Amounts in XMR"
     const val HERE = "Your amount"
     const val MARKET_RATE = "market rate"
     fun clip(c: Clip): String = "${if (c.up) "Above " else "Below "}${c.at} the rate changes to ${c.rate}."

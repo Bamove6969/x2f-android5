@@ -1,5 +1,8 @@
 package com.x2f.demo
 
+import com.x2f.demo.core.crypto.AttestedDeal
+import com.x2f.demo.core.crypto.AttestedRecovery
+import com.x2f.demo.core.crypto.AttestedTerms
 import com.x2f.demo.core.crypto.ChatIdentity
 import com.x2f.demo.core.crypto.ChatParticipants
 import com.x2f.demo.core.crypto.ChatProtocolV2
@@ -46,6 +49,8 @@ import com.x2f.demo.core.state.EscrowRunRefused
 import com.x2f.demo.core.state.EscrowRuntimeDeps
 import com.x2f.demo.core.state.EscrowTransportFactory
 import com.x2f.demo.core.state.FeeWallets
+import com.x2f.demo.core.state.SellerFundingFacts
+import com.x2f.demo.core.state.sellerFundingOf
 import com.x2f.demo.core.state.LiveEscrowRuntime
 import com.x2f.demo.core.state.TradeEscrowRun
 import com.x2f.demo.core.state.asEscrowRuntimeApi
@@ -194,6 +199,13 @@ class LiveEscrowRuntimeTest {
 
     private fun keys(signPublic: String, boxPublic: String) = JsonObject(mapOf("signPublic" to JsonPrimitive(signPublic), "boxPublic" to JsonPrimitive(boxPublic)))
 
+    /**
+     * The seller's lien extra and owed fee (atomic) the moderator attests and the seller's device confirmed at take,
+     * with the owed fee's rate (bps) and the lien's recovery address; null: neither (set before the devices are made).
+     */
+    private class SellerExtras(val lienAtomic: Long, val owedAtomic: Long, val owedRateBps: Int, val lienAddress: String)
+    @Volatile private var sellerExtras: SellerExtras? = null
+
     private fun attestationBody(): JsonObject {
         val b = registered.getValue(ChatRole.BUYER)
         val s = registered.getValue(ChatRole.SELLER)
@@ -220,6 +232,14 @@ class LiveEscrowRuntimeTest {
                         "payWindowMin" to JsonPrimitive(60),
                         "buyerPayout" to JsonPrimitive(buyerPayout),
                         "sellerRefund" to JsonPrimitive(sellerRefund),
+                    ) + (
+                        sellerExtras?.let { x ->
+                            mapOf(
+                                "sellerLienRecovery" to JsonObject(mapOf("address" to JsonPrimitive(x.lienAddress), "amountAtomic" to JsonPrimitive(x.lienAtomic.toString()))),
+                                "sellerFeeOwedAtomic" to JsonPrimitive(x.owedAtomic.toString()),
+                                "sellerFeeOwedRateBps" to JsonPrimitive(x.owedRateBps),
+                            )
+                        } ?: emptyMap()
                     ),
                 ),
             ),
@@ -283,12 +303,21 @@ class LiveEscrowRuntimeTest {
         override fun contains(key: String): Boolean = values.containsKey(key)
         /** Writes of run records that hold this text fail while set (a full or locked keystore at the tap's save). */
         @Volatile var failRunWritesWith: String? = null
+        /** Runs before each write (on the writing thread): a test may block it there. */
+        @Volatile var beforeWrite: ((String, String) -> Unit)? = null
+        /** Keys starting with any of these cannot be removed ([erase] answers false and keeps them). */
+        @Volatile var keepOnErase: List<String> = emptyList()
+        /** Keys starting with any of these make [erase] throw (a vault failing mid-forget). */
+        @Volatile var throwOnErase: List<String> = emptyList()
         override fun write(key: String, value: String) {
+            beforeWrite?.invoke(key, value)
             val bad = failRunWritesWith
             if (bad != null && key.startsWith("escrow_run_v1_") && bad in value) throw java.io.IOException("write failed")
             values[key] = value
         }
         override fun erase(key: String): Boolean {
+            if (throwOnErase.any { key.startsWith(it) }) throw IllegalStateException("vault write failed")
+            if (keepOnErase.any { key.startsWith(it) }) return false
             values.remove(key)
             return true
         }
@@ -310,6 +339,8 @@ class LiveEscrowRuntimeTest {
         val confirmed = ConfirmedTradeRecord(
             code = code, role = role.wire, ownAddress = own,
             deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), dealMaxFiat.toString()),
+            sellerLienRecoveryAtomic = sellerExtras?.takeIf { role == ChatRole.SELLER }?.lienAtomic?.toString(),
+            sellerFeeOwedAtomic = sellerExtras?.takeIf { role == ChatRole.SELLER }?.owedAtomic?.toString(),
         )
         /** Called as each transport of this device opens (after it opened). */
         @Volatile var onOpen: ((String) -> Unit)? = null
@@ -365,12 +396,18 @@ class LiveEscrowRuntimeTest {
 
         /** The daemon is unreachable: every incoming() read (so funds()) fails with daemon-unavailable. */
         @Volatile var daemonDown = false
-        private fun wrap(s: MultisigSession): MultisigSession {
+        /** Every sync() fails as a native engine's does (EscrowEngineException), whatever the staging session would do. */
+        @Volatile var syncDown = false
+        private fun wrap(staging: MultisigSession): MultisigSession {
+            val s = withRealAddress(staging)
             opens.incrementAndGet()
             maxLive.accumulateAndGet(live.incrementAndGet(), ::maxOf)
             val closed = java.util.concurrent.atomic.AtomicBoolean()
             val incomingFn: suspend () -> List<com.x2f.demo.core.escrow.Incoming> = {
                 if (daemonDown) throw com.x2f.demo.core.escrow.EscrowEngineException(com.x2f.demo.core.escrow.EscrowEngineException.DAEMON_UNAVAILABLE, "down") else s.incoming()
+            }
+            val syncFn: suspend () -> com.x2f.demo.core.escrow.EscrowBalance = {
+                if (syncDown) throw com.x2f.demo.core.escrow.EscrowEngineException(com.x2f.demo.core.escrow.EscrowEngineException.DAEMON_UNAVAILABLE, "sync failed") else s.sync()
             }
             val closeFn: suspend () -> Unit = {
                 if (closeDelayMs > 0) delay(closeDelayMs)
@@ -381,16 +418,24 @@ class LiveEscrowRuntimeTest {
             if (proofs) {
                 return object : MultisigSession by s, com.x2f.demo.core.escrow.MultisigChainProofs by (s as com.x2f.demo.core.escrow.MultisigChainProofs) {
                     override suspend fun incoming() = incomingFn()
+                    override suspend fun sync() = syncFn()
                     override suspend fun close() = closeFn()
                 }
             }
             return object : MultisigSession by s {
                 override suspend fun incoming() = incomingFn()
+                override suspend fun sync() = syncFn()
                 override suspend fun close() = closeFn()
             }
         }
         override suspend fun createMultisigSession(): MultisigSession = wrap(inner.createMultisigSession())
         override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = wrap(inner.resumeMultisigSession(saved))
+    }
+
+    /** [withRealAddress] for every session of [inner] (the moderator's engine, which counts nothing). */
+    private class RealAddresses(val inner: StagingEscrowWalletEngine) : EscrowWalletEngine by inner {
+        override suspend fun createMultisigSession(): MultisigSession = withRealAddress(inner.createMultisigSession())
+        override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = withRealAddress(inner.resumeMultisigSession(saved))
     }
 
     /** The moderator's own party (its service is a fake here): sets up, and builds the ruling's set. */
@@ -399,7 +444,7 @@ class LiveEscrowRuntimeTest {
         var address: String? = null
         val channel = EscrowPartyChannel.forParty(relay.open(ChatProtocolV2.channelFor(code, "escrow"), ChatRole.MOD), 40) { send, close ->
             EscrowParty(
-                ChatRole.MOD, ChatProtocolV2.channelFor(code, "escrow"), modId, participants(), StagingEscrowWalletEngine(ledger = ledger),
+                ChatRole.MOD, ChatProtocolV2.channelFor(code, "escrow"), modId, participants(), RealAddresses(StagingEscrowWalletEngine(ledger = ledger)),
                 object : PartyStore {
                     override suspend fun load() = stored
                     override suspend fun save(wire: String) { stored = wire }
@@ -481,6 +526,57 @@ class LiveEscrowRuntimeTest {
         assertEquals(EscrowRunPhase.READY, b.status.value.phase)
         // Nothing secret in the run record's text form, and nothing plaintext outside the vault (one store).
         assertTrue(buyer.vault.values.keys.any { it.startsWith("escrow_run_v1_") })
+    }
+
+    @Test
+    fun theSellersRunReportsItsFundingFromTheVerifiedTermsWithTheCommittedAddress() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        assertNotNull(s.status.value.escrowAddress)
+        // escrowPlan over the attested terms this device verified (the ones the moderator signed in attestationBody).
+        val verified = AttestedTerms(
+            deal = AttestedDeal("seller", BigInteger.valueOf(take), "USD", rate, dealMaxFiat, "sepa", goldenInstructionsSha),
+            payWindowMin = 60,
+            buyerPayout = buyerPayout,
+            sellerRefund = sellerRefund,
+        )
+        assertEquals(sellerFundingOf(verified), s.status.value.sellerFunding)
+        // A seller's ad: the amount at take plus its 1% fee, and no lien extra or owed fee.
+        val fee = BigInteger.valueOf(take / 100)
+        assertEquals(SellerFundingFacts("seller", BigInteger.valueOf(take) + fee, fee, BigInteger.ZERO, BigInteger.ZERO), s.status.value.sellerFunding)
+        // The buyer's run never carries one.
+        assertNotNull(b.status.value.escrowAddress)
+        assertNull(b.status.value.sellerFunding)
+    }
+
+    @Test
+    fun theSellersFundingCarriesTheAttestedLienExtraAndOwedFee() = runBlocking {
+        // A seller who owes a fee and bears a lien extra: both confirmed on this device at take, both attested.
+        val lien = 50_000_000_000L
+        val owed = 7_000_000_000L
+        sellerExtras = SellerExtras(lien, owed, owedRateBps = 100, lienAddress = "4" + "L".repeat(94))
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        assertNotNull(s.status.value.escrowAddress)
+        val verified = AttestedTerms(
+            deal = AttestedDeal("seller", BigInteger.valueOf(take), "USD", rate, dealMaxFiat, "sepa", goldenInstructionsSha),
+            payWindowMin = 60,
+            buyerPayout = buyerPayout,
+            sellerRefund = sellerRefund,
+            sellerLienRecovery = AttestedRecovery("4" + "L".repeat(94), BigInteger.valueOf(lien)),
+            sellerFeeOwedAtomic = BigInteger.valueOf(owed),
+            sellerFeeOwedRateBps = 100,
+        )
+        assertEquals(sellerFundingOf(verified), s.status.value.sellerFunding)
+        // The amount at take, its 1% fee, the lien extra and the owed fee: each one passed into the plan.
+        val fee = BigInteger.valueOf(take / 100)
+        val expected = SellerFundingFacts("seller", BigInteger.valueOf(take) + fee + BigInteger.valueOf(lien + owed), fee, BigInteger.valueOf(lien), BigInteger.valueOf(owed))
+        assertEquals(expected, s.status.value.sellerFunding)
+        // The same figure as the web's escrowPlan(take, poster, sellerLien, sellerOwed).
+        assertEquals(escrowPlan(take, "seller", lien, owed).first, s.status.value.sellerFunding!!.fundsAtomic.toLong())
+        assertNull(b.status.value.sellerFunding)
     }
 
     @Test
@@ -1099,9 +1195,12 @@ class LiveEscrowRuntimeTest {
         me: ChatRole = ChatRole.SELLER,
         scanned: Boolean = true,
         payouts: List<Payout>? = null,
+        /** Runs on this side's device before anything starts (a test's vault hook). */
+        prepare: (Device) -> Unit = {},
     ): Pair<Device, Closed> {
         val buyer = Device(ChatRole.BUYER, proofs = me == ChatRole.BUYER)
         val seller = Device(ChatRole.SELLER, proofs = me == ChatRole.SELLER)
+        prepare(if (me == ChatRole.SELLER) seller else buyer)
         val (b, s, _) = setUp(buyer, seller)
         val (mine, run, other) = if (me == ChatRole.SELLER) Triple(seller, s, buyer) else Triple(buyer, b, seller)
         fund()
@@ -2248,6 +2347,284 @@ class LiveEscrowRuntimeTest {
         assertEquals(BigInteger.valueOf(grown), s.status.value.amountAtomic)
     }
 
+    // ── runtime follow-ups: proof-only recheck, a forget the vault refuses, nothing shown before it is stored ──
+
+    @Test
+    fun aClosedTradesRecheckHandsNoPriorBackItOnlyReprovesTheClose() = runBlocking {
+        val (buyer, _, _) = committedCosign()
+        buyer.runtime.closeAll()
+        // As aClosedTradesRefusedRebindHandsThePriorBackFromTheTick, but with an escrow-failed alarm still rechecked.
+        val r = buyer.record()!!
+        val at = r.intent!!.outcome!!
+        EscrowRunStore(buyer.vault).save(
+            r.copy(
+                intent = r.intent.copy(outcome = releaseAt(take + 1), done = false),
+                releasePrior = ReleasePriorRecord(take.toString(), at),
+                releaseRebound = true,
+                releaseRebindRefused = true,
+                failed = "escrow-failed",
+                settledRecheckFrom = clock,
+            ),
+        )
+        state = "released"
+        settling = null
+        val b = buyer.restart()
+        until("ready again") { b.status.value.escrowAddress != null }
+        // The closed recheck ticks (afterClose ran: the close was seen), and nothing but the proof runs there.
+        until("closed seen in the recheck") { buyer.record()!!.closedSeenAt != null }
+        delay(600)
+        assertEquals("escrow-failed", b.status.value.error)
+        assertNotNull("the party runs (the check below is not vacuous)", partyOf(b))
+        assertFalse("no prior handed back during a recheck", partyOf(b)?.acceptedOutcome() == at.toOutcome())
+    }
+
+    @Test
+    fun aForgetTheVaultCutsShortKeepsTheConfirmedTradeAndItsRunRecordAndTheNextRunForgetsAgain() = runBlocking {
+        val (seller, c) = closedByOthers() // legacy: settled without the device
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        until("closed seen") { seller.record()?.closedSeenAt != null }
+        val seenAt = seller.record()!!.closedSeenAt!!
+        // The vault fails on the confirmed trade's erase (the escrow record's, just before it, went through).
+        seller.vault.throwOnErase = listOf(LocalEscrowStore.CONFIRMED_KEY_PREFIX)
+        clock = seenAt + keepMs
+        // The keep rules are met: the run stops (its wallet closes) and tries to forget the trade.
+        until("the run stopped") { seller.engine.live.get() == 0 }
+        delay(300)
+        // Cut short: the confirmed trade and the run record stay (the trade still opens, with its own record).
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        assertEquals(seenAt, seller.record()!!.closedSeenAt)
+        assertNull(LocalEscrowStore(seller.vault).read(code))
+        // The vault works again: the next run's keep rule forgets everything.
+        seller.vault.throwOnErase = emptyList()
+        seller.restart()
+        until("every store gone (${storesOf(seller)})") { storesOf(seller).isEmpty() }
+        assertNull(seller.record())
+        assertNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+    }
+
+    @Test
+    fun aForgetCutShortAfterThePartyStateWentOnlyForgetsOnTheNextRunWhateverTheEngineDoes() = runBlocking {
+        val (seller, c) = closedByOthers()
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        until("closed seen") { seller.record()?.closedSeenAt != null }
+        val seenAt = seller.record()!!.closedSeenAt!!
+        assertFalse("not marked before the keep rules are met", seller.record()!!.forgetting)
+        // Cut short after the party and signals states (and the escrow record) went, at the confirmed trade's erase.
+        seller.vault.throwOnErase = listOf(LocalEscrowStore.CONFIRMED_KEY_PREFIX)
+        clock = seenAt + keepMs
+        until("the run stopped") { seller.engine.live.get() == 0 }
+        until("the party state gone") { storesOf(seller).none { it.startsWith(com.x2f.demo.core.escrow.PartyStateStore.KEY_PREFIX) } }
+        delay(300)
+        assertTrue("the marker was stored before the first erase", seller.record()!!.forgetting)
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        assertTrue(storesOf(seller).none { it.startsWith(com.x2f.demo.core.escrow.SignalsStateStore.KEY_PREFIX) })
+        // The next run: a native engine whose sync() throws, and a working vault.
+        seller.vault.throwOnErase = emptyList()
+        seller.engine.syncDown = true
+        seller.engine.daemonDown = true
+        val opens = seller.engine.opens.get()
+        val transports = java.util.concurrent.CopyOnWriteArrayList<String>()
+        seller.onOpen = { transports += it }
+        val before = synchronized(posts) { posts.count { it.startsWith("seller ") } }
+        val r = seller.restart()
+        until("every store gone (${storesOf(seller)})") { storesOf(seller).isEmpty() }
+        r.awaitStopped()
+        delay(300)
+        assertNull(seller.record())
+        assertNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        assertEquals("no party started (no wallet session)", opens, seller.engine.opens.get())
+        assertTrue("no relay opened ($transports)", transports.isEmpty())
+        assertEquals("no API call", before, synchronized(posts) { posts.count { it.startsWith("seller ") } })
+        assertNull("the run did not fail", r.status.value.error)
+    }
+
+    @Test
+    fun aRunRecordFromBeforeTheForgetMarkerStillDecodes() {
+        val vault = Vault()
+        val store = EscrowRunStore(vault)
+        val rec = EscrowRunRecord(
+            code = code, role = "seller", identitySeed = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
+            identityCreatedAt = 1L, sizeAtomic = take.toString(), fundedSeen = true, closedSeenAt = 5L,
+        )
+        store.save(rec)
+        val key = EscrowRunStore.KEY_PREFIX + code
+        val stored = Json.parseToJsonElement(vault.values.getValue(key)).jsonObject
+        // As an older build wrote it: neither the forget marker nor chatPrepared.
+        vault.values[key] = JsonObject(stored - "forgetting" - "chatPrepared").toString()
+        assertFalse(vault.values.getValue(key).contains("forgetting"))
+        val loaded = store.load(code, "seller")!!
+        assertFalse(loaded.forgetting)
+        assertFalse(loaded.chatPrepared)
+        assertEquals(rec, loaded)
+        // A marked record round-trips.
+        store.save(rec.copy(forgetting = true))
+        assertTrue(store.load(code, "seller")!!.forgetting)
+    }
+
+    @Test
+    fun aVaultThatRefusesTheConfirmedTradesEraseKeepsItAndTheRunRecord() = runBlocking {
+        val (seller, c) = closedByOthers()
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        until("closed seen") { seller.record()?.closedSeenAt != null }
+        val seenAt = seller.record()!!.closedSeenAt!!
+        // Only the confirmed trade's erase is refused (answers false): everything before it goes.
+        seller.vault.keepOnErase = listOf(LocalEscrowStore.CONFIRMED_KEY_PREFIX)
+        clock = seenAt + keepMs
+        until("the run stopped") { seller.engine.live.get() == 0 }
+        delay(300)
+        assertNull("the escrow record, erased just before, went", LocalEscrowStore(seller.vault).read(code))
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        assertTrue("the run record stays, marked", seller.record()!!.forgetting)
+    }
+
+    @Test
+    fun doneShowsOnlyOnceTheRecordThatSaysSoIsStored() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        fund()
+        val chain = mining()
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        b.act(EscrowRunAction.Paid(maxFiat))
+        state = "paid"
+        paidAt = iso
+        until("seller fixed the amount") { seller.record()?.acceptedAtomic == take.toString() }
+        // The buyer's save of its done release is held (a slow disk) until released below.
+        val held = java.util.concurrent.CountDownLatch(1)
+        val holding = java.util.concurrent.atomic.AtomicBoolean()
+        val runKey = EscrowRunStore.KEY_PREFIX + code
+        buyer.vault.beforeWrite = { k, v -> if (k == runKey && "\"done\":true" in v && holding.compareAndSet(false, true)) held.await(20, java.util.concurrent.TimeUnit.SECONDS) }
+        s.act(EscrowRunAction.Release)
+        settling = "release"
+        state = "settling"
+        try {
+            until("the buyer's done is being saved", 30_000) { holding.get() }
+            delay(600) // many ticks (40 ms) and their refreshes
+            assertFalse("not DONE before it is stored", b.status.value.phase == EscrowRunPhase.DONE)
+            assertFalse(buyer.record()!!.intent!!.done)
+        } finally {
+            held.countDown()
+        }
+        until("DONE once stored") { b.status.value.phase == EscrowRunPhase.DONE }
+        assertTrue(buyer.record()!!.intent!!.done)
+        chain.cancel()
+    }
+
+    @Test
+    fun settledWithoutTheDeviceShowsOnlyOnceTheRecordThatSaysSoIsStored() = runBlocking {
+        val held = java.util.concurrent.CountDownLatch(1)
+        val holding = java.util.concurrent.atomic.AtomicBoolean()
+        val runKey = EscrowRunStore.KEY_PREFIX + code
+        // Legacy rule (no statement expected): the buyer that never tapped paid, the escrow swept to the seller.
+        val (buyer, c) = closedByOthers(me = ChatRole.BUYER, prepare = { d ->
+            d.vault.beforeWrite = { k, v ->
+                if (k == runKey && "\"settledWithoutDevice\":true" in v && holding.compareAndSet(false, true)) held.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        })
+        try {
+            until("settled without the device is being saved") { holding.get() }
+            // A refresh outside the tick (the payout confirm shows its result at once) while that save is held.
+            c.run.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+            delay(300)
+            assertFalse("not shown before it is stored", c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+            assertFalse(buyer.record()!!.settledWithoutDevice)
+        } finally {
+            held.countDown()
+        }
+        until("shown once stored") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        assertTrue(buyer.record()!!.settledWithoutDevice)
+    }
+
+    /** The party channel [run] runs (tests: to set its settle gate). */
+    private fun channelOf(run: TradeEscrowRun): EscrowPartyChannel? {
+        val f = TradeEscrowRun::class.java.getDeclaredField("channel").apply { isAccessible = true }
+        return f.get(run) as? EscrowPartyChannel
+    }
+
+    @Test
+    fun aForgetCutShortKeepsTheConfirmedTradeAndALaterForgetClearsEverything() = runBlocking {
+        val vault = Vault()
+        val store = LocalEscrowStore(vault)
+        val trade = ConfirmedTradeRecord(code = code, role = "seller", ownAddress = sellerRefund, deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), maxFiat.toString()))
+        store.putConfirmed(trade)
+        vault.values[LocalEscrowStore.keyOf(code)] = "{}" // the escrow record (its content is not read here)
+        // The second erase (the confirmed trade) fails: it stays, so the trade still opens and is forgotten again.
+        vault.throwOnErase = listOf(LocalEscrowStore.CONFIRMED_KEY_PREFIX)
+        assertTrue(runCatching { store.forget(code) }.exceptionOrNull() is com.x2f.demo.core.escrow.LocalEscrowException)
+        assertNotNull(store.readConfirmed(code))
+        assertFalse(vault.values.containsKey(LocalEscrowStore.keyOf(code)))
+        // A later forget clears it (the escrow record already gone is no failure).
+        vault.throwOnErase = emptyList()
+        assertTrue(store.forget(code))
+        assertNull(store.readConfirmed(code))
+        // The first erase (the escrow record) fails: the confirmed trade was not touched.
+        store.putConfirmed(trade)
+        vault.values[LocalEscrowStore.keyOf(code)] = "{}"
+        vault.throwOnErase = listOf(LocalEscrowStore.KEY_PREFIX)
+        assertTrue(runCatching { store.forget(code) }.exceptionOrNull() is com.x2f.demo.core.escrow.LocalEscrowException)
+        assertNotNull(store.readConfirmed(code))
+        vault.throwOnErase = emptyList()
+        assertTrue(store.forget(code))
+        assertNull(store.readConfirmed(code))
+        assertFalse(vault.values.containsKey(LocalEscrowStore.keyOf(code)))
+    }
+
+    @Test
+    fun aSellerInAClosedTradesRecheckStillReadsTheAfterRefundStatement() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        setUp(buyer, seller)
+        seller.runtime.closeAll()
+        // An escrow-failed alarm still rechecked, on a refunded trade (web tick: loadAfterRefund runs for a closed view).
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(failed = "escrow-failed", settledRecheckFrom = clock))
+        state = "refunded"
+        afterRefundStatement = afterRefundFor()
+        val s = seller.restart()
+        until("the statement was read in the recheck") { (afterRefundReads[ChatRole.SELLER]?.get() ?: 0) > 0 }
+        until("target") { s.status.value.restitution != null }
+        assertEquals(com.x2f.demo.core.state.Restitution(buyerPayout, BigInteger.valueOf(take)), s.status.value.restitution)
+        assertEquals("escrow-failed", s.status.value.error)
+    }
+
+    @Test
+    fun aRulingThePartyRefusedBecauseItCommittedMeanwhileGivesTheEarlierIntentBackAtOnce() = runBlocking {
+        val (buyer, seller, b) = standingCosign()
+        val earlier = buyer.record()!!.intent!!
+        assertEquals("release", earlier.kind)
+        seller.runtime.closeAll() // the seller is away while disputed: it never co-signs the ruling
+        // The race (review M2): the ruling passes rulingTick's committedElsewhere() check, and its hand-off is held
+        // before it reaches the party.
+        val ch = channelOf(b)!!
+        val open = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val holding = java.util.concurrent.atomic.AtomicBoolean()
+        ch.settleGate = { o -> if (o.builder == ChatRole.MOD && holding.compareAndSet(false, true)) open.await() }
+        state = "disputed"
+        val escrow = b.status.value.escrowAddress!!
+        ruling = signedRuling(escrow, "seller", disputePayouts(SettlementKind.DISPUTE_SELLER), modKey)
+        advance(1_000)
+        until("the ruling's hand-off is held") { holding.get() }
+        val saved = buyer.record()!!.intent!!
+        assertEquals("ruling", saved.kind)
+        assertEquals(earlier.outcome, saved.prior?.outcome)
+        // Meanwhile the seller releases at the standing amount, and the buyer's party signs it: committed.
+        state = "secured"
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(acceptedAtomic = take.toString(), paidSeen = true))
+        val s = seller.restart()
+        until("seller ready again") { s.status.value.escrowAddress != null }
+        ledger.refuseSubmit = true // the release stays open
+        s.act(EscrowRunAction.Release)
+        until("the buyer's party committed to the seller's release", 30_000) { partyOf(b)?.committedBuilder() == ChatRole.SELLER }
+        seller.runtime.closeAll()
+        // The API then shows the trade closed: no later tick replaces the ruling intent; only the refusal gives it back.
+        state = "released"
+        settling = null
+        delay(200)
+        assertEquals("ruling", buyer.record()!!.intent!!.kind)
+        open.complete(Unit)
+        until("the earlier intent is back (${buyer.record()!!.intent})") { buyer.record()!!.intent?.let { it.kind == "release" && it.outcome == earlier.outcome } == true }
+        assertNull(buyer.record()!!.intent!!.prior)
+    }
+
     private fun signedRuling(escrow: String, winner: String, to: List<Payout>, key: ChatIdentity): JsonObject {
         val statement = JsonObject(
             mapOf(
@@ -2269,4 +2646,22 @@ class LiveEscrowRuntimeTest {
     init {
         assertNotNull(modKey)
     }
+}
+
+/**
+ * The staging session with its address as a real checksummed mainnet standard address. The staging fake's address
+ * ("4" + base58 of a hash, pinned byte for byte by tools/party-vectors) has no valid Keccak checksum, and
+ * EscrowAddressCheck refuses it; every party here maps it the same way, so the three still agree. The ledger is one
+ * shared chain whatever the address, so funding is unchanged.
+ */
+private fun withRealAddress(s: MultisigSession): MultisigSession =
+    object : MultisigSession by s, com.x2f.demo.core.escrow.MultisigChainProofs by (s as com.x2f.demo.core.escrow.MultisigChainProofs) {
+        override suspend fun address(): String = realAddressFor(s.address())
+    }
+
+/** Tag 18, a spend and a view key hashed from [staging], and the Keccak checksum: a valid mainnet standard address. */
+internal fun realAddressFor(staging: String): String {
+    fun h(domain: String) = MessageDigest.getInstance("SHA-256").digest("$domain|$staging".toByteArray())
+    val body = byteArrayOf(18) + h("x2f:test:spend") + h("x2f:test:view")
+    return com.x2f.demo.core.escrow.MoneroBase58.encode(body + com.x2f.demo.core.crypto.moneroAddressChecksum(body))
 }

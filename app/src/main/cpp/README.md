@@ -258,7 +258,11 @@ Verified in this repository's container:
   body of `nativeDaemonInfo` was compiled against real wallet2 (v0.18.5.1, host build) and run against a
   `monerod --regtest` in review. For v6 the stub was compiled the same way (host g++ and NDK 26.1.10909125 clang,
   all three ABIs, `-Wall -Wextra -Werror`): each exports the 28 symbols `JniMoneroNativeBridge` now declares. The
-  `X2F_HAVE_WALLET2` body of `nativeWalletDisconnect` (one `set_offline(true)`) was not compiled against wallet2 here.
+  `X2F_HAVE_WALLET2` body of `nativeWalletDisconnect` (one `set_offline(true)`) was compiled against real wallet2
+  (v0.18.5.1, host build, `-Wall -Wextra -Werror`; 28 bridge symbols plus the test hook) and run against a
+  `monerod --regtest` in review: after a disconnect `nativeDaemonInfo` answers `DAEMON_UNAVAILABLE`
+  ("no daemon connected"), a second disconnect is `OK`, `nativeWalletConnect` reconnects (`get_info` reads
+  `fakechain` again), and a disconnect of a wallet that is not open answers `WALLET_NOT_OPEN`.
 - A host (x86_64 Linux) build of the stub loads in a JVM: `loadState()` is `Loaded` for v2, every v2 call
   resolves and answers `NOT_BUILT`; built with version 1 it is refused (`contract-version-mismatch`).
 - **The `X2F_HAVE_WALLET2` path against real wallet2, on the host.** monero v0.18.5.1 built for Linux

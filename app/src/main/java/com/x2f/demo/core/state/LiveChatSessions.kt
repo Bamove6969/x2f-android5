@@ -248,6 +248,30 @@ class ApiLiveChatSessionSource(
         }
     }
 
+    /**
+     * Web engine.ts `prepare` (gap 9, chat preparation; TradeChatPrepare.kt): the identity step of a read alone, under
+     * the same lock as [refresh] (never two identities for one chat). Makes, saves and registers this device's chat
+     * identity as the first read does, and reads nothing else (no attestation, no key, no envelope).
+     * [ChatPrepared.OTHER_DEVICE] when another device of the account holds the role. A 410 erases this device's copy
+     * of the chat and is rethrown; anything else that fails (a broken local record included) throws.
+     */
+    suspend fun prepare(chat: String): String {
+        check(configured) { "chat is not configured in this build" }
+        return lock.withLock {
+            try {
+                val view = api.get(chat)
+                val role = ChatRole.of(view.role)?.takeIf { it != ChatRole.MOD } ?: throw ChatProtocolException("bad-role", "not a trader's chat")
+                ensureIdentity(chat, role, view)
+                ChatPrepared.REGISTERED
+            } catch (e: NoSession) {
+                if (e.problem == LiveChatProblem.OTHER_DEVICE) ChatPrepared.OTHER_DEVICE else throw ChatProtocolException(e.problem, "chat identity unusable")
+            } catch (e: X2fApiException) {
+                if (LiveChatProblem.isPurged(e)) runCatching { eraseLocked(chat) }
+                throw e
+            }
+        }
+    }
+
     /** The API still holds this device's key for the same role (web: the view's `mySignPublic`). */
     private fun sameHolder(s: LiveChatSession, view: ChatViewDto): Boolean =
         ChatRole.of(view.role) == s.role && (view.mySignPublic == null || view.mySignPublic == s.identity.signPublic)
@@ -516,6 +540,18 @@ class ApiLiveChatSessionSource(
         return systemCalled
     }
 
+    /**
+     * web engine.ts `grant` (design build task 6): reads the chat as a sync does, then this trader's signed grant of
+     * TK to the ATTESTED moderator ([ChatPrivateLanes.makeChatGrant], over the participants the attestation names,
+     * never the API's). Throws [LiveChatUnavailableException] `not-ready` while there is no session (no key yet).
+     */
+    suspend fun grant(chat: String, disputeAt: String): JsonObject {
+        val status = refresh(chat)
+        val s = session(chat)
+        if (status.problem != null || s == null) throw LiveChatUnavailableException(GRANT_NOT_READY)
+        return ChatPrivateLanes.makeChatGrant(s.channel, s.role, s.tk, disputeAt, s.identity, s.participants)
+    }
+
     override fun toString(): String = "ApiLiveChatSessionSource(configured=$configured)"
 
     companion object {
@@ -559,6 +595,25 @@ class LiveTradeChatCodec(
         }
     }
 
+    /**
+     * Web engine.ts `prepare` through `purging`: [ApiLiveChatSessionSource.prepare]; a 410 there erases the chat state
+     * and receipts too, as [purged] does.
+     */
+    suspend fun prepare(chat: String): String = try {
+        sessions.prepare(chat)
+    } catch (e: X2fApiException) {
+        if (LiveChatProblem.isPurged(e)) {
+            try {
+                codec.erase(chat)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                // Still purged; the next call meets the 410 again and erases again.
+            }
+        }
+        throw e
+    }
+
     override suspend fun seal(chat: String, text: String): JsonObject = codec.seal(chat, text)
 
     override suspend fun sealLine(chat: String, text: String, expectPrivate: Boolean?): JsonObject = codec.sealLine(chat, text, expectPrivate)
@@ -570,6 +625,8 @@ class LiveTradeChatCodec(
     override suspend fun privateMode(chat: String): Boolean = codec.privateMode(chat)
 
     override suspend fun resynced(chat: String, highestOwnSeq: Long?, highestOwnLaneSeq: Long?) = codec.resynced(chat, highestOwnSeq, highestOwnLaneSeq)
+
+    override suspend fun grant(chat: String, disputeAt: String): JsonObject = sessions.grant(chat, disputeAt)
 
     override fun toString(): String = "LiveTradeChatCodec($sessions)"
 
