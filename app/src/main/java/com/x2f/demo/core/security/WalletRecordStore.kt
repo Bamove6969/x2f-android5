@@ -171,7 +171,9 @@ class WalletRecordStore(
         synchronized(lock) {
             val r = stored()
             RecordSnapshot(
-                ids = memoryIds + r.ids,
+                // What this process typed wins over the vault (web typedAddressOf reads memory first): an
+                // address typed here while the vault could not be read is never overridden by its old entry.
+                ids = r.ids + memoryIds,
                 addresses = memoryIds.values.toSet() + memoryStaged + r.ids.values + r.staged,
             )
         }
@@ -183,9 +185,10 @@ class WalletRecordStore(
                 stored()
                 false
             } catch (_: WalletRecordsUnreadable) {
-                vault.remove(KEY)
-                // What this process typed is still known: kept, and checked from now on.
+                // One write: the unreadable entry is replaced by what this process typed (still known, and
+                // checked from now on), or removed when it typed nothing.
                 if (memoryIds.isNotEmpty() || memoryStaged.isNotEmpty()) save(Records(LinkedHashMap(memoryIds), memoryStaged.toList()))
+                else vault.remove(KEY)
                 true
             }
         }

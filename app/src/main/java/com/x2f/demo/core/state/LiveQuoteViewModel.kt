@@ -269,6 +269,7 @@ class LiveQuoteViewModel(
                     wallets = QuoteLoad.Ready(checked.value.listed),
                     addressSwapped = checked.value.addressSwapped,
                     walletRecordsUnreadable = false,
+                    walletRecordsResetFailed = false,
                 )
                 else -> it.copy(wallets = QuoteLoad.Failed, addressSwapped = false, walletRecordsUnreadable = unreadable)
             }
