@@ -281,9 +281,13 @@ class NativeMoneroWalletEngine(
     }
 
     /**
-     * engine.ts `EscrowEngine.resume`: reopens what [NativeMultisigSession.save] wrote. `bad-saved-session` for a
-     * save of another version, keys or cache that are not strict non-empty base64, or buffers wallet2 cannot open
-     * (corrupt, or sealed under another password). Refuses like [createMultisigSession] first.
+     * engine.ts `EscrowEngine.resume`: reopens what [NativeMultisigSession.save] wrote. An empty cache (a trade restored
+     * from a backup, which carries the keys only: EscrowBackup.kt withoutWalletCache, R26) opens the wallet from its
+     * keys, which scans the chain again from the wallet's own refresh height and holds no multisig nonce (monero.ts
+     * `if (saved.cache !== '') config.setCacheData(...)`; wallet2 `load` with an empty cache buffer, JNI v7).
+     * `bad-saved-session` for a save of another version, keys that are not strict non-empty base64, a cache that is
+     * neither empty nor strict base64, or buffers wallet2 cannot open (corrupt, or sealed under another password).
+     * Refuses like [createMultisigSession] first.
      */
     override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession {
         val passwords = sessionPreconditions()
@@ -291,7 +295,7 @@ class NativeMoneroWalletEngine(
             throw EscrowEngineException(EscrowEngineException.BAD_SAVED_SESSION, detail)
         if (saved.v != NativeMultisigSession.SAVED_SESSION_V) badSaved("version")
         val keys = strictBase64(saved.keys) ?: badSaved("keys are not base64")
-        val cache = strictBase64(saved.cache) ?: run { keys.fill(0); badSaved("cache is not base64") }
+        val cache = if (saved.cache.isEmpty()) ByteArray(0) else strictBase64(saved.cache) ?: run { keys.fill(0); badSaved("cache is not base64") }
         val walletId = newWalletId()
         val password = try {
             passwordOf(passwords)
