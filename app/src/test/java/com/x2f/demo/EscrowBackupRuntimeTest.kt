@@ -70,12 +70,26 @@ class EscrowBackupRuntimeTest {
     @After
     fun tearDown() = scope.cancel()
 
-    /** Answers nothing: the run waits on the attestation for ever (anything it does first is the restore). */
-    private class Api(val asked: AtomicBoolean) : EscrowRuntimeApi {
-        override suspend fun trade(code: String): TradeViewDto = awaitCancellation()
-        override suspend fun registerIdentity(code: String, body: ChatIdentityRequest) = awaitCancellation()
-        override suspend fun attestation(code: String): ChatAttestationDto {
+    /**
+     * Answers nothing: the run waits on its first API call for ever (anything it does before is the restore). The
+     * first call, whichever it is, records what the vault held at that moment in [atFirstCall].
+     */
+    private class Api(val asked: AtomicBoolean, val snapshot: () -> Map<String, String>) : EscrowRuntimeApi {
+        @Volatile var atFirstCall: Map<String, String>? = null
+        private fun first() {
+            synchronized(this) { if (atFirstCall == null) atFirstCall = snapshot() }
             asked.set(true)
+        }
+        override suspend fun trade(code: String): TradeViewDto {
+            first()
+            awaitCancellation()
+        }
+        override suspend fun registerIdentity(code: String, body: ChatIdentityRequest) {
+            first()
+            awaitCancellation()
+        }
+        override suspend fun attestation(code: String): ChatAttestationDto {
+            first()
             awaitCancellation()
         }
         override suspend fun rulingStatement(code: String): RulingStatementEnvelopeDto? = awaitCancellation()
@@ -83,7 +97,7 @@ class EscrowBackupRuntimeTest {
         override suspend fun settledStatement(code: String): RulingStatementEnvelopeDto? = awaitCancellation()
     }
 
-    private fun start(restored: Boolean): Pair<Vault, AtomicBoolean> = runBlocking {
+    private fun start(restored: Boolean, registered: Boolean = true): Triple<Vault, AtomicBoolean, Api> = runBlocking {
         val v = Vault()
         val confirmed = ConfirmedTradeRecord(code = code, role = "seller", ownAddress = "4OwnAddress", deal = ConfirmedDealRecord("seller", "1000", "USD", "15000", "15000"))
         val store = LocalEscrowStore(v, Dispatchers.Unconfined)
@@ -91,15 +105,16 @@ class EscrowBackupRuntimeTest {
         EscrowRunStore(v).save(
             EscrowRunRecord(
                 code = code, role = "seller", identitySeed = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
-                identityCreatedAt = 1, sizeAtomic = "1000", registered = true, restored = restored,
+                identityCreatedAt = 1, sizeAtomic = "1000", registered = registered, restored = restored,
             ),
         )
         v.write(PartyStateStore.KEY_PREFIX + escrowChannel, party)
         SignalsStateStore(v).save(SignalsState.new(signalsChannel).copy(seq = 3))
         val asked = AtomicBoolean(false)
+        val api = Api(asked) { HashMap(v.values) }
         val runtime = LiveEscrowRuntime(
             EscrowRuntimeDeps(
-                api = Api(asked),
+                api = api,
                 vault = v,
                 localStore = store,
                 pins = PayoutPinStore(PayoutPinStoreTest.FakePinVault(), Dispatchers.Unconfined) { 0L },
@@ -114,20 +129,32 @@ class EscrowBackupRuntimeTest {
         )
         runtime.open(code)
         withTimeout(10_000) { while (!asked.get()) delay(10) }
-        v to asked
+        Triple(v, asked, api)
     }
 
     @Test
     fun aRestoredTradesFirstRunStartsAFreshRoundBeforeAskingTheApiAnything() {
-        val (v, _) = start(restored = true)
+        val (v, _, api) = start(restored = true)
+        assertEquals("stored before the first API call", freshRoundAfterRestore(party, escrowChannel), api.atFirstCall!![PartyStateStore.KEY_PREFIX + escrowChannel])
         assertEquals(freshRoundAfterRestore(party, escrowChannel), v.values[PartyStateStore.KEY_PREFIX + escrowChannel])
         assertEquals(3 + RESTORE_SEQ_GAP, SignalsStateStore(v).load(signalsChannel).seq)
         assertFalse("cleared once stored: a reload resumes it like any record", EscrowRunStore(v).load(code, "seller")!!.restored)
     }
 
     @Test
+    fun anUnregisteredRestoredTradeStoresItsFreshRoundBeforeItRegisters() {
+        // Its first API call is the identity registration: the fresh round and both seq jumps are stored before it.
+        val (v, _, api) = start(restored = true, registered = false)
+        val seen = api.atFirstCall!!
+        assertEquals(freshRoundAfterRestore(party, escrowChannel), seen[PartyStateStore.KEY_PREFIX + escrowChannel])
+        assertEquals(3 + RESTORE_SEQ_GAP, SignalsState.fromWire(seen.getValue(SignalsStateStore.KEY_PREFIX + signalsChannel)).seq)
+        assertFalse(Json.decodeFromString(EscrowRunRecord.serializer(), seen.getValue(EscrowRunStore.KEY_PREFIX + code)).restored)
+        assertFalse(EscrowRunStore(v).load(code, "seller")!!.restored)
+    }
+
+    @Test
     fun aTradeThatWasNotRestoredResumesItsPartyUntouched() {
-        val (v, asked) = start(restored = false)
+        val (v, asked, _) = start(restored = false)
         assertTrue(asked.get())
         assertEquals(party, v.values[PartyStateStore.KEY_PREFIX + escrowChannel])
         assertEquals(3L, SignalsStateStore(v).load(signalsChannel).seq)
