@@ -279,8 +279,16 @@ class LiveEscrowRuntimeTest {
         val values = java.util.concurrent.ConcurrentHashMap<String, String>()
         override fun read(key: String): String? = values[key]
         override fun contains(key: String): Boolean = values.containsKey(key)
-        override fun write(key: String, value: String) { values[key] = value }
+        /** Runs before each write (on the writing thread): a test may block it there. */
+        @Volatile var beforeWrite: ((String, String) -> Unit)? = null
+        /** Keys starting with any of these cannot be removed ([erase] answers false and keeps them). */
+        @Volatile var keepOnErase: List<String> = emptyList()
+        override fun write(key: String, value: String) {
+            beforeWrite?.invoke(key, value)
+            values[key] = value
+        }
         override fun erase(key: String): Boolean {
+            if (keepOnErase.any { key.startsWith(it) }) return false
             values.remove(key)
             return true
         }
@@ -1091,9 +1099,12 @@ class LiveEscrowRuntimeTest {
         me: ChatRole = ChatRole.SELLER,
         scanned: Boolean = true,
         payouts: List<Payout>? = null,
+        /** Runs on this side's device before anything starts (a test's vault hook). */
+        prepare: (Device) -> Unit = {},
     ): Pair<Device, Closed> {
         val buyer = Device(ChatRole.BUYER, proofs = me == ChatRole.BUYER)
         val seller = Device(ChatRole.SELLER, proofs = me == ChatRole.SELLER)
+        prepare(if (me == ChatRole.SELLER) seller else buyer)
         val (b, s, _) = setUp(buyer, seller)
         val (mine, run, other) = if (me == ChatRole.SELLER) Triple(seller, s, buyer) else Triple(buyer, b, seller)
         fund()
@@ -2091,6 +2102,112 @@ class LiveEscrowRuntimeTest {
         viewAmount = grown
         until("gone") { s.status.value.restitution == null }
         assertEquals(BigInteger.valueOf(grown), s.status.value.amountAtomic)
+    }
+
+    // ── runtime follow-ups: proof-only recheck, a forget the vault refuses, nothing shown before it is stored ──
+
+    @Test
+    fun aClosedTradesRecheckHandsNoPriorBackItOnlyReprovesTheClose() = runBlocking {
+        val (buyer, _, _) = committedCosign()
+        buyer.runtime.closeAll()
+        // As aClosedTradesRefusedRebindHandsThePriorBackFromTheTick, but with an escrow-failed alarm still rechecked.
+        val r = buyer.record()!!
+        val at = r.intent!!.outcome!!
+        EscrowRunStore(buyer.vault).save(
+            r.copy(
+                intent = r.intent.copy(outcome = releaseAt(take + 1), done = false),
+                releasePrior = ReleasePriorRecord(take.toString(), at),
+                releaseRebound = true,
+                releaseRebindRefused = true,
+                failed = "escrow-failed",
+                settledRecheckFrom = clock,
+            ),
+        )
+        state = "released"
+        settling = null
+        val b = buyer.restart()
+        until("ready again") { b.status.value.escrowAddress != null }
+        // The closed recheck ticks (afterClose ran: the close was seen), and nothing but the proof runs there.
+        until("closed seen in the recheck") { buyer.record()!!.closedSeenAt != null }
+        delay(600)
+        assertEquals("escrow-failed", b.status.value.error)
+        assertFalse("no prior handed back during a recheck", partyOf(b)?.acceptedOutcome() == at.toOutcome())
+    }
+
+    @Test
+    fun aVaultThatCannotForgetTheConfirmedTradeKeepsEveryStoreOfIt() = runBlocking {
+        val (seller, c) = closedByOthers() // legacy: settled without the device
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        until("closed seen") { seller.record()?.closedSeenAt != null }
+        val seenAt = seller.record()!!.closedSeenAt!!
+        seller.vault.keepOnErase = listOf(LocalEscrowStore.KEY_PREFIX, LocalEscrowStore.CONFIRMED_KEY_PREFIX)
+        val before = storesOf(seller)
+        clock = seenAt + keepMs
+        // The keep rules are met: the run stops (its wallet closes) and tries to forget the trade.
+        until("the run stopped") { seller.engine.live.get() == 0 }
+        delay(300)
+        // The confirmed trade could not go, so nothing else of the trade went either (never a trade that opens with no run).
+        assertEquals(before, storesOf(seller))
+        assertNotNull(seller.record())
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+    }
+
+    @Test
+    fun doneShowsOnlyOnceTheRecordThatSaysSoIsStored() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        fund()
+        val chain = mining()
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        b.act(EscrowRunAction.Paid(maxFiat))
+        state = "paid"
+        paidAt = iso
+        until("seller fixed the amount") { seller.record()?.acceptedAtomic == take.toString() }
+        // The buyer's save of its done release is held (a slow disk) until released below.
+        val held = java.util.concurrent.CountDownLatch(1)
+        val holding = java.util.concurrent.atomic.AtomicBoolean()
+        val runKey = EscrowRunStore.KEY_PREFIX + code
+        buyer.vault.beforeWrite = { k, v -> if (k == runKey && "\"done\":true" in v && holding.compareAndSet(false, true)) held.await(20, java.util.concurrent.TimeUnit.SECONDS) }
+        s.act(EscrowRunAction.Release)
+        settling = "release"
+        state = "settling"
+        try {
+            until("the buyer's done is being saved", 30_000) { holding.get() }
+            delay(600) // many ticks (40 ms) and their refreshes
+            assertFalse("not DONE before it is stored", b.status.value.phase == EscrowRunPhase.DONE)
+            assertFalse(buyer.record()!!.intent!!.done)
+        } finally {
+            held.countDown()
+        }
+        until("DONE once stored") { b.status.value.phase == EscrowRunPhase.DONE }
+        assertTrue(buyer.record()!!.intent!!.done)
+        chain.cancel()
+    }
+
+    @Test
+    fun settledWithoutTheDeviceShowsOnlyOnceTheRecordThatSaysSoIsStored() = runBlocking {
+        val held = java.util.concurrent.CountDownLatch(1)
+        val holding = java.util.concurrent.atomic.AtomicBoolean()
+        val runKey = EscrowRunStore.KEY_PREFIX + code
+        // Legacy rule (no statement expected): the buyer that never tapped paid, the escrow swept to the seller.
+        val (buyer, c) = closedByOthers(me = ChatRole.BUYER, prepare = { d ->
+            d.vault.beforeWrite = { k, v ->
+                if (k == runKey && "\"settledWithoutDevice\":true" in v && holding.compareAndSet(false, true)) held.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        })
+        try {
+            until("settled without the device is being saved") { holding.get() }
+            // A refresh outside the tick (the payout confirm shows its result at once) while that save is held.
+            c.run.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+            delay(300)
+            assertFalse("not shown before it is stored", c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+            assertFalse(buyer.record()!!.settledWithoutDevice)
+        } finally {
+            held.countDown()
+        }
+        until("shown once stored") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        assertTrue(buyer.record()!!.settledWithoutDevice)
     }
 
     private fun signedRuling(escrow: String, winner: String, to: List<Payout>, key: ChatIdentity): JsonObject {
