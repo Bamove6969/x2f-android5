@@ -153,10 +153,19 @@ private val nativeWalletTimer: ScheduledExecutorService = Executors.newSingleThr
  * returns an already completed result without checking).
  */
 internal suspend fun <T> onNativeWalletLane(block: () -> T): T {
-    val result = CompletableFuture.supplyAsync(block, nativeWalletThread).await()
+    val future = CompletableFuture.supplyAsync(block, nativeWalletThread)
+    nativeLaneSubmittedProbe?.invoke(future)
+    val result = future.await()
     currentCoroutineContext().ensureActive()
     return result
 }
+
+/**
+ * Tests only: runs on the caller's thread between queuing a lane call and awaiting it, so a test can let the call
+ * finish first (the await fast path that skips the caller's cancellation). Always null in the app.
+ */
+@Volatile
+internal var nativeLaneSubmittedProbe: ((CompletableFuture<*>) -> Unit)? = null
 
 /**
  * Queues [block] on the native wallet thread, where it runs whatever the caller does next (a wallet close must never
@@ -235,6 +244,8 @@ class NativeMultisigSession internal constructor(
     private val daemonUri: String? = null,
     /** PEM CA bundle for an https [daemonUri] (see [MoneroNativeBridge.walletConnect]); null: OpenSSL's defaults. */
     private val daemonCaFile: String? = null,
+    /** How long [close] waits for the native wallet thread (real time; the close still runs after it). */
+    private val closeWaitMs: Long = NATIVE_CLOSE_WAIT_MS,
 ) : MultisigSession {
 
     private data class Info(val isMultisig: Boolean, val ready: Boolean, val threshold: Int, val total: Int) {
@@ -606,7 +617,7 @@ class NativeMultisigSession internal constructor(
         if (closed) return
         closed = true
         // Queued, so it runs even when a hung call holds the lane past the wait (or the caller gives up waiting).
-        queueOnNativeWalletLane(NATIVE_CLOSE_WAIT_MS) { bridge.walletClose(walletId) }
+        queueOnNativeWalletLane(closeWaitMs) { bridge.walletClose(walletId) }
     }
 
     override fun toString(): String = "NativeMultisigSession(${network.name})"
@@ -648,14 +659,30 @@ internal fun isBoundedHex(value: String, max: Int, magicHex: String): Boolean =
 internal fun isDaemonAddress(uri: String): Boolean {
     if (uri.length > 256) return false
     val m = DAEMON_ADDRESS.matchEntire(uri) ?: return false
-    val host = m.groupValues[2]
-    if (host.endsWith(".onion")) return false
+    val port = m.groupValues[3].removePrefix(":")
+    if (port.isNotEmpty() && port.toInt() !in 1..65535) return false
+    // DNS names are case-insensitive. wallet2 gets the name as written, so the trailing (root) dot is stripped only
+    // to refuse .onion in any spelling; the http loopback allowance takes only a name without it ("localhost." skips
+    // the hosts file and goes to DNS, which could answer with a remote host).
+    val host = m.groupValues[2].lowercase(java.util.Locale.ROOT)
+    val rooted = host.trimEnd('.')
+    if (rooted.isEmpty() || rooted == "onion" || rooted.endsWith(".onion")) return false
     if (m.groupValues[1] == "https") return true
-    return host == "localhost" || LOOPBACK_V4.matches(host)
+    return host == "localhost" || isLoopbackV4(host)
+}
+
+/**
+ * 127.0.0.0/8 as a canonical dotted quad: four decimal octets 0..255 without leading zeros. Other spellings
+ * (127.999.0.1, 127.08.0.1) are not IPv4 literals to the native resolver, which would look them up in DNS.
+ */
+internal fun isLoopbackV4(host: String): Boolean {
+    val octets = host.split('.')
+    if (octets.size != 4 || octets[0] != "127") return false
+    return octets.all { CANONICAL_OCTET.matches(it) && it.toInt() <= 255 }
 }
 
 private val DAEMON_ADDRESS = Regex("^(https?)://([A-Za-z0-9.\\-]+)(:[0-9]{1,5})?/?$")
-private val LOOPBACK_V4 = Regex("^127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$")
+private val CANONICAL_OCTET = Regex("^(0|[1-9][0-9]{0,2})$")
 
 /** A primary (not sub-, not integrated) address of [network]: 95 base58 chars decoding to tag + 2 keys + checksum. */
 internal fun isPrimaryAddress(address: String, network: MoneroNetwork): Boolean {

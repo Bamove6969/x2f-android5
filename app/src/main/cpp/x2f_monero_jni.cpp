@@ -35,6 +35,8 @@
 #include <vector>
 
 #ifdef X2F_HAVE_WALLET2
+#include <arpa/inet.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -481,30 +483,24 @@ bool isOnion(const std::string& host) {
     return host.size() >= 6 && host.compare(host.size() - 6, 6, ".onion") == 0;
 }
 
+// "localhost", or an address in 127.0.0.0/8 written as a canonical dotted quad (four decimal octets 0..255, no
+// leading zeros). Anything inet_pton does not take as an IPv4 literal (127.999.0.1, 127.08.0.1) would reach DNS
+// through wallet2's resolver, so it is refused; and the literal must print back as itself, so what is checked here is
+// exactly what wallet2 parses.
 bool isLoopback(const std::string& host) {
     if (host == "localhost") return true;
-    // 127.0.0.0/8 as a dotted quad: "127." then three octets of 1 to 3 digits
-    if (host.compare(0, 4, "127.") != 0) return false;
-    int octets = 1, digits = 0;
-    for (size_t i = 4; i < host.size(); ++i) {
-        const char c = host[i];
-        if (c == '.') {
-            if (digits == 0) return false;
-            ++octets;
-            digits = 0;
-        } else if (c >= '0' && c <= '9' && digits < 3) {
-            ++digits;
-        } else {
-            return false;
-        }
-    }
-    return octets == 3 && digits > 0;
+    in_addr parsed{};
+    if (inet_pton(AF_INET, host.c_str(), &parsed) != 1) return false;
+    char back[INET_ADDRSTRLEN] = {};
+    if (inet_ntop(AF_INET, &parsed, back, sizeof back) == nullptr || host != back) return false;
+    return (ntohl(parsed.s_addr) >> 24) == 127;
 }
 
 // http(s)://host[:port][/] (isDaemonAddress in NativeMultisigSession.kt). https sets https; http only for a
 // loopback host. A .onion host is refused either way: no SOCKS proxy is wired (wallet2 would resolve it through
-// the system resolver, which leaks the name and fails). Anything else is refused.
-bool daemonTransport(const std::string& address, bool& https) {
+// the system resolver, which leaks the name and fails). Anything else is refused. canonical is the address wallet2
+// gets, rebuilt from exactly what was checked: scheme://host[:port] with the host lower-cased.
+bool daemonTransport(const std::string& address, bool& https, std::string& canonical) {
     std::string rest;
     if (address.compare(0, 8, "https://") == 0) {
         https = true;
@@ -516,19 +512,29 @@ bool daemonTransport(const std::string& address, bool& https) {
         return false;
     }
     if (!rest.empty() && rest.back() == '/') rest.pop_back();
-    std::string host = rest;
+    std::string host = rest, port;
     const size_t colon = rest.rfind(':');
     if (colon != std::string::npos) {
-        const std::string port = rest.substr(colon + 1);
+        port = rest.substr(colon + 1);
         if (port.empty() || port.size() > 5 || !std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; })) return false;
+        const unsigned long number = std::stoul(port);
+        if (number == 0 || number > 65535) return false;
         host = rest.substr(0, colon);
     }
     if (host.empty()) return false;
-    for (char c : host) {
+    for (char& c : host) {
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return false;
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');  // DNS names are case-insensitive
     }
-    if (isOnion(host)) return false;
-    return https || isLoopback(host);
+    // wallet2 gets the name as written, so the trailing (root) dot is stripped only to refuse .onion in any spelling;
+    // the http loopback allowance takes only a name without it ("localhost." skips the hosts file and goes to DNS,
+    // which could answer with a remote host).
+    std::string rooted = host;
+    while (!rooted.empty() && rooted.back() == '.') rooted.pop_back();  // "x.onion." is x.onion
+    if (rooted.empty() || rooted == "onion" || isOnion(rooted)) return false;
+    if (!https && !isLoopback(host)) return false;
+    canonical = (https ? "https://" : "http://") + host + (port.empty() ? "" : ":" + port);
+    return true;
 }
 
 bool readyTwoOfThree(Session& s) {
@@ -674,7 +680,8 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeWalletConnect(
             return err(env, "BAD_ARGUMENT", "CA file");
         }
         bool https = false;
-        if (!daemonTransport(address, https)) return err(env, "BAD_ARGUMENT", "daemon address: https, or http only to a loopback host (no .onion)");
+        std::string canonical;
+        if (!daemonTransport(address, https, canonical)) return err(env, "BAD_ARGUMENT", "daemon address: https, or http only to a loopback host (no .onion)");
         // Written only when it changes (in practice once per process, under g_lock): setenv is not safe against a
         // concurrent getenv on another thread, so it is not rewritten on every connect.
         if (https && !ca.empty()) {
@@ -683,7 +690,7 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeWalletConnect(
         }
         const epee::net_utils::ssl_options_t tls{https ? epee::net_utils::ssl_support_t::e_ssl_support_enabled
                                                        : epee::net_utils::ssl_support_t::e_ssl_support_disabled};
-        if (!s.wallet->init(address, boost::none, "", 0, false, tls)) return err(env, "DAEMON_UNAVAILABLE", "daemon address refused");
+        if (!s.wallet->init(canonical, boost::none, "", 0, false, tls)) return err(env, "DAEMON_UNAVAILABLE", "daemon address refused");
         s.wallet->set_offline(false);
         // Regtest only (as wallet2's own --regtest, wallet2::make_basic): its hard forks all start at height 1.
         if (s.regtest) s.wallet->allow_mismatched_daemon_version(true);

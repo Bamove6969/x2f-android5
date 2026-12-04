@@ -136,7 +136,16 @@ class NativeMoneroWalletEngine(
     private val daemonUri: String? = null,
     /** PEM CA bundle for an https [daemonUri] (native OpenSSL has no CA store on Android); see [MoneroNativeBridge.walletConnect]. */
     private val daemonCaFile: String? = null,
+    /**
+     * How long a create/open, and the close after a failed one, wait for the native wallet thread (real time; each
+     * bound applies once, so a cancelled create/open can take up to twice this). Tests shorten it.
+     */
+    private val nativeWaitMs: Long = NATIVE_CLOSE_WAIT_MS,
 ) : EscrowWalletEngine {
+
+    init {
+        require(nativeWaitMs > 0) { "nativeWaitMs must be positive" }
+    }
 
     override val mode: WalletEngineMode = WalletEngineMode.NATIVE_MONERO_JNI
 
@@ -296,10 +305,12 @@ class NativeMoneroWalletEngine(
      * Runs the native create/open of [walletId] and wraps it in a session. If anything fails after the call was
      * queued (an off-contract answer, the caller cancelled, the wallet thread busy past the bound), the native wallet
      * is closed before the error goes on, so no wallet (and no decrypted spend key) is left in the native heap without
-     * a session that can close it. Only a clean native refusal opened nothing.
+     * a session that can close it. Only a clean native refusal ([OPEN_REFUSALS]) opened nothing; any other `Err` (a
+     * result that did not decode, a native exception) may have opened the wallet, so it is closed too (an extra close
+     * is harmless: `WALLET_NOT_OPEN`).
      *
      * The call is queued and never cancelled once queued, and this caller waits for it (ignoring cancellation, at
-     * most [NATIVE_CLOSE_WAIT_MS] of real time): a caller cancelled while it runs must still learn whether a wallet was
+     * most [nativeWaitMs] of real time, then `WALLET_BUSY`): a caller cancelled while it runs must still learn whether a wallet was
      * opened, and must not get a session after it was cancelled (nobody would close it). [secrets] (the buffers [call]
      * passes to native) are owned by the call from here: it wipes them when it is done with them, even when it runs
      * after this caller gave up, so no caller wipes a buffer native is still reading. A failure returns only once the
@@ -307,7 +318,7 @@ class NativeMoneroWalletEngine(
      */
     private suspend fun openNative(walletId: String, secrets: List<ByteArray>, call: () -> NativeCallResult): NativeMultisigSession {
         val outcome = AtomicReference<Result<NativeCallResult>?>(null)
-        val finished = queueOnNativeWalletLane(NATIVE_CLOSE_WAIT_MS) {
+        val finished = queueOnNativeWalletLane(nativeWaitMs) {
             outcome.set(runCatching { try { call() } finally { secrets.forEach { it.fill(0) } } })
         }
         val result = if (finished) outcome.get() else null
@@ -316,12 +327,18 @@ class NativeMoneroWalletEngine(
             expectEmptyOk(result.getOrThrow())
             // Cancelled while the open ran: never hand a session to a caller that is gone.
             currentCoroutineContext().ensureActive()
-            return NativeMultisigSession(bridge, walletId, network, daemonUri, daemonCaFile)
+            return NativeMultisigSession(bridge, walletId, network, daemonUri, daemonCaFile, nativeWaitMs)
         } catch (e: Throwable) {
             // Queued behind the create/open, so it always runs after it; the wait for it is bounded in real time.
-            if (result?.getOrNull() !is NativeCallResult.Err) queueOnNativeWalletLane(NATIVE_CLOSE_WAIT_MS) { bridge.walletClose(walletId) }
+            val refused = (result?.getOrNull() as? NativeCallResult.Err)?.code in OPEN_REFUSALS
+            if (!refused) queueOnNativeWalletLane(nativeWaitMs) { bridge.walletClose(walletId) }
             throw e
         }
+    }
+
+    private companion object {
+        /** The create/open answers that mean native opened nothing (checked before any wallet is made). */
+        val OPEN_REFUSALS = setOf(NATIVE_ERR_BAD_ARGUMENT, NATIVE_ERR_BAD_SAVED_SESSION, NATIVE_ERR_NOT_BUILT)
     }
 
     /** The wallet password; a store that fails is [NativeMoneroException.PasswordStore], never a bare error. */
