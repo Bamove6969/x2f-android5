@@ -215,6 +215,11 @@ data class EscrowRunStatus(
      * pay form.
      */
     val restitution: Restitution? = null,
+    /**
+     * The seller's funding (web TradeFund `planOf(escrow.deal, …)`): escrowPlan over the VERIFIED attested deal and the
+     * seller's attested lien recovery and owed fee, set with [escrowAddress]; null for the buyer and before then.
+     */
+    val sellerFunding: SellerFundingFacts? = null,
 ) {
     /** Web EscrowStatus `paymentInstructions`: the text only when it is the attested one. */
     val paymentInstructions: String? get() = instructions?.takeIf { it.ok }?.text
@@ -742,7 +747,7 @@ class TradeEscrowRun internal constructor(
             return fail("escrow-failed")
         }
         derived = address
-        _status.update { it.copy(escrowAddress = address.address) }
+        _status.update { it.copy(escrowAddress = address.address, sellerFunding = if (role == ChatRole.SELLER) sellerFundingOf(a.terms) else null) }
         set(EscrowRunPhase.READY)
         tickNow()
     }
