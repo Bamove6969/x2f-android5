@@ -524,10 +524,12 @@ bool daemonTransport(const std::string& address, bool& https) {
         host = rest.substr(0, colon);
     }
     if (host.empty()) return false;
-    for (char c : host) {
+    for (char& c : host) {
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return false;
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');  // DNS names are case-insensitive
     }
-    if (isOnion(host)) return false;
+    while (!host.empty() && host.back() == '.') host.pop_back();  // the root dot ("x.onion." is x.onion)
+    if (host.empty() || host == "onion" || isOnion(host)) return false;
     return https || isLoopback(host);
 }
 

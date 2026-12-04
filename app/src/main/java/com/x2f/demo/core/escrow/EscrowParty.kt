@@ -232,7 +232,12 @@ class EscrowParty internal constructor(
     private val clock: () -> Long,
     /** Test seam (golden vectors): the envelopes' randomness. */
     private val random: (Int) -> ByteArray,
-    /** party.ts daemonTimeoutMs: DAEMON_TIMEOUT_MS + 5 s. */
+    /**
+     * party.ts daemonTimeoutMs: DAEMON_TIMEOUT_MS + 5 s. It does not bound the native engine's create/open: that waits
+     * for the wallet thread ignoring cancellation, up to NATIVE_CLOSE_WAIT_MS (20 s) for the create/open and, when it
+     * fails or its caller was cancelled, up to 20 s more for the close of that wallet, so a cancelled start() can take
+     * up to 40 s behind a wallet2 call that hangs (a native session's close() waits up to 20 s the same way).
+     */
     private val daemonTimeoutMs: Long = 20_000,
 ) {
     constructor(

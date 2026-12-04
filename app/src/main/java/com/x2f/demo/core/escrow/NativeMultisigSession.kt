@@ -153,10 +153,19 @@ private val nativeWalletTimer: ScheduledExecutorService = Executors.newSingleThr
  * returns an already completed result without checking).
  */
 internal suspend fun <T> onNativeWalletLane(block: () -> T): T {
-    val result = CompletableFuture.supplyAsync(block, nativeWalletThread).await()
+    val future = CompletableFuture.supplyAsync(block, nativeWalletThread)
+    nativeLaneSubmittedProbe?.invoke(future)
+    val result = future.await()
     currentCoroutineContext().ensureActive()
     return result
 }
+
+/**
+ * Tests only: runs on the caller's thread between queuing a lane call and awaiting it, so a test can let the call
+ * finish first (the await fast path that skips the caller's cancellation). Always null in the app.
+ */
+@Volatile
+internal var nativeLaneSubmittedProbe: ((CompletableFuture<*>) -> Unit)? = null
 
 /**
  * Queues [block] on the native wallet thread, where it runs whatever the caller does next (a wallet close must never
@@ -235,6 +244,8 @@ class NativeMultisigSession internal constructor(
     private val daemonUri: String? = null,
     /** PEM CA bundle for an https [daemonUri] (see [MoneroNativeBridge.walletConnect]); null: OpenSSL's defaults. */
     private val daemonCaFile: String? = null,
+    /** How long [close] waits for the native wallet thread (real time; the close still runs after it). */
+    private val closeWaitMs: Long = NATIVE_CLOSE_WAIT_MS,
 ) : MultisigSession {
 
     private data class Info(val isMultisig: Boolean, val ready: Boolean, val threshold: Int, val total: Int) {
@@ -606,7 +617,7 @@ class NativeMultisigSession internal constructor(
         if (closed) return
         closed = true
         // Queued, so it runs even when a hung call holds the lane past the wait (or the caller gives up waiting).
-        queueOnNativeWalletLane(NATIVE_CLOSE_WAIT_MS) { bridge.walletClose(walletId) }
+        queueOnNativeWalletLane(closeWaitMs) { bridge.walletClose(walletId) }
     }
 
     override fun toString(): String = "NativeMultisigSession(${network.name})"
@@ -648,8 +659,9 @@ internal fun isBoundedHex(value: String, max: Int, magicHex: String): Boolean =
 internal fun isDaemonAddress(uri: String): Boolean {
     if (uri.length > 256) return false
     val m = DAEMON_ADDRESS.matchEntire(uri) ?: return false
-    val host = m.groupValues[2]
-    if (host.endsWith(".onion")) return false
+    // DNS names are case-insensitive and may end in the root dot: check the name as a resolver sees it.
+    val host = m.groupValues[2].lowercase(java.util.Locale.ROOT).trimEnd('.')
+    if (host.isEmpty() || host == "onion" || host.endsWith(".onion")) return false
     if (m.groupValues[1] == "https") return true
     return host == "localhost" || LOOPBACK_V4.matches(host)
 }
