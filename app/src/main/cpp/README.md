@@ -1,4 +1,4 @@
-# libx2f_monero (Stage-2 native Monero, JNI contract v3)
+# libx2f_monero (Stage-2 native Monero, JNI contract v4)
 
 JNI library behind `NativeMoneroWalletEngine` (`WalletEngineMode.NATIVE_MONERO_JNI`).
 Kotlin side: `app/src/main/java/com/x2f/demo/core/escrow/`
@@ -13,7 +13,7 @@ The background and the full call map are in the X2F repo: `docs/android-monero-j
 
 ## Current state
 
-`x2f_monero_jni.cpp` implements **JNI contract v3** (v2's multisig setup + settlement). It compiles two ways:
+`x2f_monero_jni.cpp` implements **JNI contract v4** (v2's multisig setup + v3's settlement + v4's tx-key proofs). It compiles two ways:
 
 - **Without a Monero build** (`-Px2f.nativeMonero=true` alone): links no Monero code. Every wallet call returns
   `["ERR", "NOT_BUILT", ...]`, so the engine throws `NativeMoneroException.NativeError` (prepare),
@@ -23,6 +23,8 @@ The background and the full call map are in the X2F repo: `docs/android-monero-j
   for the layout): `X2F_HAVE_WALLET2` is defined and the multisig session calls run `tools::wallet2` directly.
   Since v3 that includes settlement: export/import of multisig info, build, describe, sign and submit of a
   release, and the daemon reads the party needs (refresh/balance, incoming, fee estimate, tx status, spent-by).
+  Since v4 it also has the tx-key proof reads (`MultisigChainProofs`): the outgoing view, `get_tx_key`, and a
+  `check_tx_key` over the daemon's copy of a tx.
 
 v0.18.5.1 is the Monero version monero-ts 0.11.16 binds (X2F web, `packages/escrow`), so both sides speak the
 same kex messages and saved-wallet format.
@@ -49,11 +51,11 @@ ANDROID_HOME=/opt/android-sdk gradle assembleDebug --no-daemon -Px2f.nativeMoner
 
 ABIs: `arm64-v8a`, `armeabi-v7a`, `x86_64` (see `app/build.gradle.kts`).
 
-## JNI wire contract (version 3)
+## JNI wire contract (version 4)
 
-`nativeContractVersion()` must return `JniMoneroNativeBridge.CONTRACT_VERSION` (3); any other version makes the
-library count as unavailable (`contractLoadState`), so a v1 or v2 library is never called (v2 had the setup
-calls only; describe/sign answered `NOT_BUILT`). Bump both together whenever
+`nativeContractVersion()` must return `JniMoneroNativeBridge.CONTRACT_VERSION` (4); any other version makes the
+library count as unavailable (`contractLoadState`), so a v1, v2 or v3 library is never called (v2 had the setup
+calls only; describe/sign answered `NOT_BUILT`; v3 had no tx-key proof calls). Bump both together whenever
 a signature or field order changes.
 
 The multisig calls address a wallet by id. `nativeWalletCreate` / `nativeWalletOpen` put a wallet and its
@@ -109,6 +111,9 @@ off-contract answer, a cancelled caller), the engine closes that native wallet b
 | `nativeFeeEstimate` (v3) | `walletId` | `fee`, `normalFee` (`""` if absent), `quantizationMask` | monerod json_rpc `get_fee_estimate` (10 grace blocks) via `invoke_http_json_rpc` |
 | `nativeTxStatus` (v3) | `walletId`, `txHash` | `none`/`pool`/`block`, `height` | monerod `/gettransactions`, read as the web's `txPlaceOf` (anything else `DAEMON_UNAVAILABLE`) |
 | `nativeSpentBy` (v3) | `walletId`, `txHash` | `0`/`1` | a confirmed outgoing tx of account 0 (`get_payments_out`) |
+| `nativeOutgoingTransfers` (v4) | `walletId` | `count`, then `txHash`, `height` (`""` in the pool), `spentAtomic`, `feeAtomic` (`""` if unknown) per tx | `get_payments_out` + `get_unconfirmed_payments_out` (failed ones left out) of account 0; spent = `m_amount_in - m_change`, fee = `m_amount_in - m_amount_out` (as `wallet_rpc_server` `fill_transfer_entry`); local |
+| `nativeTxKey` (v4) | `walletId`, `txHash` | `txKeyHex` (`""` when none) | `get_tx_key(txid, key, additional)`: main key, then each additional key, as hex. A secret: answered without an unwiped native copy |
+| `nativeCheckTxKey` (v4) | `walletId`, `txHash`, `txKeyHex`, `String[1..16]` addresses | `inPool`, `feeAtomic`, then `received` per address | monerod `/gettransactions` (pruned, as wallet2's `check_tx_key_helper`), the tx parsed and its hash computed from the data (wallet2's `get_pruned_tx`, v2 txs only), then `check_tx_key_helper(tx, derivation, additional, address, received)` per address; `BAD_ARGUMENT` / `TX_NOT_FOUND` / `DAEMON_UNAVAILABLE` |
 
 **`describeSet` (what a tx set pays, never trusting it).** Exactly one tx; its inputs are distinct unspent outputs
 of this wallet (wallet2's transfer indices, as `sign_multisig_tx` itself assumes), each source bound one-to-one to
@@ -178,7 +183,7 @@ the post-kex verification round) → exchange (consumes round 3: ready). That is
 | `BAD_TX_SET`, `SIGN_REFUSED` (v3) | a set that does not decode / add up / match; wallet2 refused to sign | `EscrowEngineException("payout-mismatch")` (nothing signed) |
 | `BUILD_REFUSED` (v3) | wallet2 refused to build | `build-failed` when the message is UNBUILDABLE (`destination amount is zero`), else `not-ready` (as the web) |
 | `BUILD_FAILED` (v3) | not exactly one tx, no set | `EscrowEngineException("build-failed")` |
-| `WALLET_NOT_OPEN`, `BAD_ARGUMENT`, `WALLET_ERROR`, `NOT_BUILT`, `LINK_ERROR`, `NATIVE_EXCEPTION`, `MALFORMED_RESULT`, `BAD_MULTISIG_INFO`, `TX_REJECTED` | | `NativeMoneroException.NativeError` (`native-error:<CODE>`; the party wraps a refused import as `payout-mismatch` / `bad-spend-info`) |
+| `WALLET_NOT_OPEN`, `BAD_ARGUMENT`, `WALLET_ERROR`, `NOT_BUILT`, `LINK_ERROR`, `NATIVE_EXCEPTION`, `MALFORMED_RESULT`, `BAD_MULTISIG_INFO`, `TX_REJECTED`, `TX_NOT_FOUND` (v4) | | `NativeMoneroException.NativeError` (`native-error:<CODE>`; the party wraps a refused import as `payout-mismatch` / `bad-spend-info`) |
 | any other code | outside this contract | `native-error:UNKNOWN_NATIVE_ERROR` (the code is never echoed by name) |
 
 In C++, make/exchange report wallet2's refusals (`std::runtime_error` / `std::logic_error`: CHECK_AND_ASSERT
@@ -213,17 +218,37 @@ its wallet2 share), `inputSum == balance == sum(outcome)` (a full sweep, refused
 fee bounded by `feeCeiling` over the daemon's `get_fee_estimate` (the bound of the first check is reused offline at
 sign time, as the web's review M3). Only then is `CheckedTxSet` made and the C++ sign called.
 
-**Not ported:** `MultisigChainProofs` (tx key, tx-key proofs, outgoing view, `proveTx`) for the native session.
-Without it a native *builder* never takes its DONE (`EscrowParty.keyAllows` requires a tx-key proof off the staging
-engine), so on a native seller the release lands (the buyer co-signs and broadcasts) but the seller's own settle
-stays open; the moderator's after-release reads are also missing.
+### Tx-key proofs (contract v4, `MultisigChainProofs`)
+
+The web's `MoneroMultisigSession` optional reads, so a native *builder* takes its DONE as the web's does
+(`EscrowParty.keyAllows`: its own saved tx key, from `nativeBuildMultisigTx`, must prove the tx in a block pays the
+outcome). wallet2 v0.18.5.1 gives a multisig proposer the real tx key (`transfer_selected_rct` sets `ptx.tx_key`, and
+the co-signers rebuild the tx with it); the submitter's `commit_tx` stores it (`get_tx_key`).
+
+- `chainHeight` is `nativeWalletBalance`'s chain height; `txHeight` is `nativeTxStatus`'s block height (no new calls).
+- `txKeyPays` (Kotlin) refuses before any native call a hash that is not 64 lower-case hex, a key that is not 1 to 17
+  chunks of 64 lower-case hex each a reduced non-zero scalar (`ReleaseMath.isTxKey`, the web's `isTxKey`;
+  `generate_key_derivation` asserts a reduced key), 0 or more than 16 addresses or one that is not 1 to 120 base58
+  characters, and a negative or above-2^64 known fee. C++ checks the same again, parses each address for the
+  wallet's network, and refuses additional keys unless there is exactly one per output (`check_tx_key_helper`
+  indexes them by output). `DAEMON_UNAVAILABLE` and `TX_NOT_FOUND` are `unavailable` (the web: wallet2's "Failed to
+  get transaction from daemon" covers both); every other refusal is no payment; an answer off the field contract is
+  `native-malformed-result`. A key that does not fit the tx "receives" 0 (as wallet2), which the party never
+  counts (`received > 0` per payout).
+- A tx key is a secret: no error message carries it, C++ reads it into an `epee::wipeable_string`, wipes every
+  `std::string` copy and the derivations, and answers `nativeTxKey` without leaving an unwiped copy. On the Kotlin
+  side it lives only in the party state (KeystoreVault), as it did since v3's build.
+- **Not ported:** `proveTx` (the moderator's: its `spendsEscrow` reads every input's ring from the daemon against
+  this wallet's key images). An Android party is always a trader; `proveTx` answers null, so `proveSweep` is false.
 
 ## What is verified, and what is not
 
 Verified in this repository's container:
 
 - The stub build (`-Px2f.nativeMonero=true`, NDK 26.1.10909125) compiles `-Werror` for all three ABIs and
-  exports exactly the 23 `Java_…` symbols `JniMoneroNativeBridge` declares (v3).
+  exports exactly the 23 `Java_…` symbols `JniMoneroNativeBridge` declared (v3). For v4 the stub was rebuilt on
+  the host only (`g++ -Wall -Wextra -Werror`): it exports the 26 symbols `JniMoneroNativeBridge` now declares; the
+  NDK build was not re-run.
 - A host (x86_64 Linux) build of the stub loads in a JVM: `loadState()` is `Loaded` for v2, every v2 call
   resolves and answers `NOT_BUILT`; built with version 1 it is refused (`contract-version-mismatch`).
 - **The `X2F_HAVE_WALLET2` path against real wallet2, on the host.** monero v0.18.5.1 built for Linux
@@ -263,7 +288,10 @@ reports the tests up to date without running them.
   unlock), seller and buyer exchange multisig info, the seller builds a two-payout sweep, the buyer refuses a set
   checked against another outcome, a tampered set and non-hex (all `payout-mismatch`, nothing signed), the C++
   sign gate refuses forged inputs below Kotlin (see the recipe), then the buyer checks, signs and broadcasts; the tx is in the pool, then in a block, both wallets read balance 0 and `spentBy`, and a
-  payee's own wallet receives exactly its payout minus the fee.
+  payee's own wallet receives exactly its payout minus the fee. v4 (same test): the seller's tx key (from build,
+  equal to the one the buyer's wallet stored at submit) proves through `nativeCheckTxKey` exactly what each payee
+  received and the tx's fee, another key proves 0, an unknown tx is `unavailable`, an unreduced key never reaches
+  wallet2, `txHeight`/`chainHeight` agree with the chain, and the buyer's outgoing view holds the tx at its height.
 
 ### Host regtest settlement test
 
