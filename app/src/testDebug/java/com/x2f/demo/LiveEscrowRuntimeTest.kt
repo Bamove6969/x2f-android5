@@ -1403,7 +1403,7 @@ class LiveEscrowRuntimeTest {
         val seenAt = seller.record()!!.closedSeenAt!!
         clock = seenAt + keepMs - 60_000
         val again = seller.restart()
-        until("idle again") { again.status.value.phase == EscrowRunPhase.IDLE && posts.count { it == "seller GET /v1/trades/$code/attestation" } >= 2 }
+        until("idle again") { again.status.value.phase == EscrowRunPhase.IDLE && synchronized(posts) { posts.count { it == "seller GET /v1/trades/$code/attestation" } } >= 2 }
         delay(200)
         assertEquals(seenAt, seller.record()!!.closedSeenAt)
         assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
