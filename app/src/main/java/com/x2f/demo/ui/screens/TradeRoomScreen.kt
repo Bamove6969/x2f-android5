@@ -1067,7 +1067,7 @@ internal fun PaymentProofForm(
             )
             Button(
                 onClick = {
-                    if (ready && !busy) {
+                    if (ready && !busy && !payTo.sending) {
                         busy = true
                         error = null
                         onSend(hash, txKey) { r ->
@@ -1083,7 +1083,7 @@ internal fun PaymentProofForm(
                         }
                     }
                 },
-                enabled = ready && !busy,
+                enabled = ready && !busy && !payTo.sending,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = x2f.monero, contentColor = x2f.onMonero),
             ) {

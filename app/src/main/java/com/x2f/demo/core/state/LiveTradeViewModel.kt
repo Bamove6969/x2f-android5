@@ -398,6 +398,8 @@ data class LiveTradeUiState(
      * [EscrowRunView.restitution] alone (attested terms and a statement verified on this device).
      */
     val disputeOutcome: String? = null,
+    /** A payment proof is being sent from this view model: the form stays busy (also when it is shown again mid-send). */
+    val paymentProofSending: Boolean = false,
 ) {
     /** DisputeRuling.tsx proofDue: the seller's payment-proof form shows. */
     val paymentProofDue: Boolean
@@ -487,6 +489,10 @@ class LiveTradeViewModel(
     private val escrowRuns: EscrowRunSource? = null,
     /** `POST /v1/trades/:code/payment-proof` (the seller's proof of a `seller-sends-xmr` payment). */
     private val proofSender: PaymentProofSender = api.asPaymentProofSender(),
+    /** How often the seller's dispute outcome is read again while the trade's dispute mark and state stay the same. */
+    private val disputeReadMs: Long = DISPUTE_READ_MS,
+    /** The clock of that interval. */
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
     private val code = tradeCode.trim()
@@ -497,6 +503,12 @@ class LiveTradeViewModel(
     val state: StateFlow<LiveTradeUiState> = _state.asStateFlow()
 
     private val loadLock = Mutex()
+    /** Serializes the seller's dispute reads (outside [loadLock]); declared before init starts any load. */
+    private val disputeLock = Mutex()
+    private var disputeReadFor: String? = null
+    private var disputeReadAt: Long? = null
+    /** [sendPaymentProof] is running. */
+    private val proofInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val chatLock = Mutex()
     private val actionLock = Mutex()
     private var lastEnvelopeId: String? = null
@@ -612,12 +624,22 @@ class LiveTradeViewModel(
         scope.launch { done(sendPaymentProof(txHash, txKey)) }
     }
 
-    /** Sends the seller's proof only while the form is due; reloads after the API took it. */
+    /**
+     * Sends the seller's proof only while the form is due; reloads after the API took it. One send at a time: the form
+     * that left the screen mid-send and came back (its own busy flag gone) can never send a second one meanwhile.
+     */
     suspend fun sendPaymentProof(txHash: String, txKey: String): PaymentProofResult {
         if (!_state.value.paymentProofDue) return PaymentProofResult.Refused("not-due", PaymentProofRules.proofRefusalText("wrong-state"))
-        val r = PaymentProofs.send(proofSender, code, txHash, txKey)
-        if (r is PaymentProofResult.Sent) refresh()
-        return r
+        if (!proofInFlight.compareAndSet(false, true)) return PaymentProofResult.Refused("in-flight", PaymentProofRules.proofRefusalText("proof-in-flight"))
+        _state.update { it.copy(paymentProofSending = true) }
+        try {
+            val r = PaymentProofs.send(proofSender, code, txHash, txKey)
+            if (r is PaymentProofResult.Sent) refresh()
+            return r
+        } finally {
+            proofInFlight.set(false)
+            _state.update { it.copy(paymentProofSending = false) }
+        }
     }
 
     /** "Yes, it's my wallet" on the payout prompt; [promptToken] is the [LiveTradeUiState.payoutPromptToken] it showed. */
@@ -639,39 +661,56 @@ class LiveTradeViewModel(
             applyTradeLocked(trade)
             true
         }
-        if (ok) loadChat()
+        if (ok) {
+            loadDisputeOutcome()
+            loadChat()
+        }
     }
 
     private suspend fun reloadTradeOnly() {
-        loadLock.withLock { fetchTrade()?.let { applyTradeLocked(it) } }
+        if (loadLock.withLock { fetchTrade()?.let { applyTradeLocked(it) } } != null) loadDisputeOutcome()
     }
 
     /** Writes [trade] and the escrow view under [loadLock], so a stale read never overwrites a newer one. */
     private suspend fun applyTrade(trade: TradeViewDto) {
         loadLock.withLock { applyTradeLocked(trade) }
+        loadDisputeOutcome()
     }
 
     private suspend fun applyTradeLocked(trade: TradeViewDto) {
         _state.update { it.copy(trade = trade) }
         updateEscrowView(trade)
-        loadDisputeOutcome(trade)
     }
 
-    /** The seller of a disputed trade (web DisputeScreen): the latest ruling's outcome, for the pay form only. */
-    private suspend fun loadDisputeOutcome(trade: TradeViewDto) {
-        val outcome = if (trade.role == ROLE_SELLER && (trade.dispute != null || trade.state == "disputed")) {
-            try {
-                api.disputes.get(code).ruling?.outcome
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                _state.value.disputeOutcome // kept on a failed re-read, as the web keeps its last view
+    /**
+     * The seller of a disputed trade (web DisputeScreen): the latest ruling's outcome, for the pay form only. Read
+     * outside [loadLock] (a slow dispute read never holds up the trade's own loads), at most once per
+     * [DISPUTE_READ_MS] while the trade's dispute mark and state stay the same; any change reads it at once.
+     */
+    private suspend fun loadDisputeOutcome() = disputeLock.withLock {
+        val trade = _state.value.trade ?: return@withLock
+        if (trade.role != ROLE_SELLER || (trade.dispute == null && trade.state != "disputed")) {
+            disputeReadFor = null
+            _state.update { it.copy(disputeOutcome = null) }
+            return@withLock
+        }
+        val mark = "${trade.state}|${trade.dispute}"
+        val t = clockMs()
+        val last = disputeReadAt
+        if (mark == disputeReadFor && last != null && t - last in 0 until disputeReadMs) return@withLock
+        val outcome = try {
+            api.disputes.get(code).ruling?.outcome.also {
+                disputeReadFor = mark
+                disputeReadAt = t
             }
-        } else {
-            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            _state.value.disputeOutcome // kept on a failed re-read, as the web keeps its last view
         }
         _state.update { it.copy(disputeOutcome = outcome) }
     }
+
 
     private suspend fun fetchTrade(): TradeViewDto? = try {
         api.trades.get(code)
@@ -1484,3 +1523,6 @@ class LiveTradeViewModel(
         else -> null
     }
 }
+
+/** How often the seller's dispute outcome is read again while the trade's dispute mark and state stay the same. */
+internal const val DISPUTE_READ_MS = 15_000L

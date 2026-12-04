@@ -1683,6 +1683,17 @@ class TradeEscrowRun internal constructor(
         return null
     }
 
+    /**
+     * Web emit() `restitution`: the pay form's target only while it is still this seller's own accepted amount and the
+     * attested buyer payout (a later bound, a fixed amount or a new attestation makes a target read earlier stale).
+     */
+    private fun restitutionNow(): Restitution? {
+        val r = afterRefund ?: return null
+        val payout = attested?.terms?.buyerPayout ?: return null
+        val amount = deviceAcceptedAmount() ?: return null
+        return r.takeIf { role == ChatRole.SELLER && it.amountAtomic == amount && it.address == payout }
+    }
+
     private fun refresh() {
         val v = view
         val r = current()
@@ -1705,7 +1716,7 @@ class TradeEscrowRun internal constructor(
                 handedOff = handed,
                 rulingWinner = ruling?.winner ?: r.rulingWinner,
                 instructions = instructions,
-                restitution = afterRefund,
+                restitution = restitutionNow(),
             )
         }
         if (i?.done == true && derived != null) set(EscrowRunPhase.DONE)

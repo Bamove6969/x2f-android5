@@ -55,6 +55,7 @@ object PaymentProofRules {
         "proof-pending" -> "Your earlier proof is still waiting for its confirmations."
         "too-late" -> "The time to send the proof has passed. A senior moderator now reviews the case."
         "node-unavailable" -> "The payment could not be checked right now. Try again in a moment."
+        "proof-in-flight" -> "Your proof is still being sent."
         else -> refusalText(code)
     }
 
