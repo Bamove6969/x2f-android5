@@ -390,6 +390,8 @@ class LiveEscrowRuntimeTest {
 
         /** The daemon is unreachable: every incoming() read (so funds()) fails with daemon-unavailable. */
         @Volatile var daemonDown = false
+        /** Every sync() fails as a native engine's does (EscrowEngineException), whatever the staging session would do. */
+        @Volatile var syncDown = false
         private fun wrap(staging: MultisigSession): MultisigSession {
             val s = withRealAddress(staging)
             opens.incrementAndGet()
@@ -397,6 +399,9 @@ class LiveEscrowRuntimeTest {
             val closed = java.util.concurrent.atomic.AtomicBoolean()
             val incomingFn: suspend () -> List<com.x2f.demo.core.escrow.Incoming> = {
                 if (daemonDown) throw com.x2f.demo.core.escrow.EscrowEngineException(com.x2f.demo.core.escrow.EscrowEngineException.DAEMON_UNAVAILABLE, "down") else s.incoming()
+            }
+            val syncFn: suspend () -> com.x2f.demo.core.escrow.EscrowBalance = {
+                if (syncDown) throw com.x2f.demo.core.escrow.EscrowEngineException(com.x2f.demo.core.escrow.EscrowEngineException.DAEMON_UNAVAILABLE, "sync failed") else s.sync()
             }
             val closeFn: suspend () -> Unit = {
                 if (closeDelayMs > 0) delay(closeDelayMs)
@@ -407,11 +412,13 @@ class LiveEscrowRuntimeTest {
             if (proofs) {
                 return object : MultisigSession by s, com.x2f.demo.core.escrow.MultisigChainProofs by (s as com.x2f.demo.core.escrow.MultisigChainProofs) {
                     override suspend fun incoming() = incomingFn()
+                    override suspend fun sync() = syncFn()
                     override suspend fun close() = closeFn()
                 }
             }
             return object : MultisigSession by s {
                 override suspend fun incoming() = incomingFn()
+                override suspend fun sync() = syncFn()
                 override suspend fun close() = closeFn()
             }
         }
@@ -2243,18 +2250,78 @@ class LiveEscrowRuntimeTest {
     }
 
     @Test
-    fun aVaultThatCannotForgetTheEscrowRecordKeepsTheConfirmedTradeAndTheRunRecord() = runBlocking {
+    fun aForgetCutShortAfterThePartyStateWentOnlyForgetsOnTheNextRunWhateverTheEngineDoes() = runBlocking {
         val (seller, c) = closedByOthers()
         until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
         until("closed seen") { seller.record()?.closedSeenAt != null }
         val seenAt = seller.record()!!.closedSeenAt!!
-        seller.vault.keepOnErase = listOf(LocalEscrowStore.KEY_PREFIX, LocalEscrowStore.CONFIRMED_KEY_PREFIX)
+        assertFalse("not marked before the keep rules are met", seller.record()!!.forgetting)
+        // Cut short after the party and signals states (and the escrow record) went, at the confirmed trade's erase.
+        seller.vault.throwOnErase = listOf(LocalEscrowStore.CONFIRMED_KEY_PREFIX)
+        clock = seenAt + keepMs
+        until("the run stopped") { seller.engine.live.get() == 0 }
+        until("the party state gone") { storesOf(seller).none { it.startsWith(com.x2f.demo.core.escrow.PartyStateStore.KEY_PREFIX) } }
+        delay(300)
+        assertTrue("the marker was stored before the first erase", seller.record()!!.forgetting)
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        assertTrue(storesOf(seller).none { it.startsWith(com.x2f.demo.core.escrow.SignalsStateStore.KEY_PREFIX) })
+        // The next run: a native engine whose sync() throws, and a working vault.
+        seller.vault.throwOnErase = emptyList()
+        seller.engine.syncDown = true
+        seller.engine.daemonDown = true
+        val opens = seller.engine.opens.get()
+        val transports = java.util.concurrent.CopyOnWriteArrayList<String>()
+        seller.onOpen = { transports += it }
+        val before = synchronized(posts) { posts.count { it.startsWith("seller ") } }
+        val r = seller.restart()
+        until("every store gone (${storesOf(seller)})") { storesOf(seller).isEmpty() }
+        r.awaitStopped()
+        delay(300)
+        assertNull(seller.record())
+        assertNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        assertEquals("no party started (no wallet session)", opens, seller.engine.opens.get())
+        assertTrue("no relay opened ($transports)", transports.isEmpty())
+        assertEquals("no API call", before, synchronized(posts) { posts.count { it.startsWith("seller ") } })
+        assertNull("the run did not fail", r.status.value.error)
+    }
+
+    @Test
+    fun aRunRecordFromBeforeTheForgetMarkerStillDecodes() {
+        val vault = Vault()
+        val store = EscrowRunStore(vault)
+        val rec = EscrowRunRecord(
+            code = code, role = "seller", identitySeed = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
+            identityCreatedAt = 1L, sizeAtomic = take.toString(), fundedSeen = true, closedSeenAt = 5L,
+        )
+        store.save(rec)
+        val key = EscrowRunStore.KEY_PREFIX + code
+        val stored = Json.parseToJsonElement(vault.values.getValue(key)).jsonObject
+        // As an older build wrote it: neither the forget marker nor chatPrepared.
+        vault.values[key] = JsonObject(stored - "forgetting" - "chatPrepared").toString()
+        assertFalse(vault.values.getValue(key).contains("forgetting"))
+        val loaded = store.load(code, "seller")!!
+        assertFalse(loaded.forgetting)
+        assertFalse(loaded.chatPrepared)
+        assertEquals(rec, loaded)
+        // A marked record round-trips.
+        store.save(rec.copy(forgetting = true))
+        assertTrue(store.load(code, "seller")!!.forgetting)
+    }
+
+    @Test
+    fun aVaultThatRefusesTheConfirmedTradesEraseKeepsItAndTheRunRecord() = runBlocking {
+        val (seller, c) = closedByOthers()
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        until("closed seen") { seller.record()?.closedSeenAt != null }
+        val seenAt = seller.record()!!.closedSeenAt!!
+        // Only the confirmed trade's erase is refused (answers false): everything before it goes.
+        seller.vault.keepOnErase = listOf(LocalEscrowStore.CONFIRMED_KEY_PREFIX)
         clock = seenAt + keepMs
         until("the run stopped") { seller.engine.live.get() == 0 }
         delay(300)
-        assertNotNull(seller.record())
+        assertNull("the escrow record, erased just before, went", LocalEscrowStore(seller.vault).read(code))
         assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
-        assertTrue(storesOf(seller).any { it.startsWith(LocalEscrowStore.KEY_PREFIX) })
+        assertTrue("the run record stays, marked", seller.record()!!.forgetting)
     }
 
     @Test
