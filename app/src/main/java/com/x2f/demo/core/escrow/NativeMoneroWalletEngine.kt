@@ -11,6 +11,9 @@ import com.x2f.demo.core.security.evaluateCosign
 import java.security.PublicKey
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -261,11 +264,8 @@ class NativeMoneroWalletEngine(
         val passwords = sessionPreconditions()
         val walletId = newWalletId()
         val password = passwordOf(passwords)
-        try {
-            return openNative(walletId) { bridge.walletCreate(walletId, network.code, password) }
-        } finally {
-            password.fill(0)
-        }
+        // openNative owns the password from here and wipes it once the native call is done with it.
+        return openNative(walletId, listOf(password)) { bridge.walletCreate(walletId, network.code, password) }
     }
 
     /**
@@ -288,34 +288,38 @@ class NativeMoneroWalletEngine(
             cache.fill(0)
             throw e
         }
-        try {
-            return openNative(walletId) { bridge.walletOpen(walletId, network.code, password, keys, cache) }
-        } finally {
-            password.fill(0)
-            keys.fill(0)
-            cache.fill(0)
-        }
+        // openNative owns password, keys and cache from here and wipes them once the native call is done with them.
+        return openNative(walletId, listOf(password, keys, cache)) { bridge.walletOpen(walletId, network.code, password, keys, cache) }
     }
 
     /**
-     * Runs the native create/open of [walletId] and wraps it in a session. If anything after the call is entered
-     * fails (an off-contract answer, the caller cancelled while the native call ran or while it waited for the
-     * lane), the native wallet is closed before the error goes on, so no wallet (and no decrypted spend key) is
-     * left in the native heap without a session that can close it. Only a clean native refusal opened nothing.
+     * Runs the native create/open of [walletId] and wraps it in a session. If anything fails after the call was
+     * queued (an off-contract answer, the caller cancelled, the wallet thread busy past the bound), the native wallet
+     * is closed before the error goes on, so no wallet (and no decrypted spend key) is left in the native heap without
+     * a session that can close it. Only a clean native refusal opened nothing.
+     *
+     * The call is queued and never cancelled once queued, and this caller waits for it (ignoring cancellation, at
+     * most [NATIVE_CLOSE_WAIT_MS] of real time): a caller cancelled while it runs must still learn whether a wallet was
+     * opened, and must not get a session after it was cancelled (nobody would close it). [secrets] (the buffers [call]
+     * passes to native) are owned by the call from here: it wipes them when it is done with them, even when it runs
+     * after this caller gave up, so no caller wipes a buffer native is still reading. A failure returns only once the
+     * close ran, or once its own bound expired (the close stays queued and still runs).
      */
-    private suspend fun openNative(walletId: String, call: () -> NativeCallResult): NativeMultisigSession {
-        var refused = false
+    private suspend fun openNative(walletId: String, secrets: List<ByteArray>, call: () -> NativeCallResult): NativeMultisigSession {
+        val outcome = AtomicReference<Result<NativeCallResult>?>(null)
+        val finished = queueOnNativeWalletLane(NATIVE_CLOSE_WAIT_MS) {
+            outcome.set(runCatching { try { call() } finally { secrets.forEach { it.fill(0) } } })
+        }
+        val result = if (finished) outcome.get() else null
         try {
-            onWalletLane {
-                val result = call()
-                refused = result is NativeCallResult.Err
-                expectEmptyOk(result)
-            }
+            if (result == null) throw NativeMoneroException.NativeError(NATIVE_ERR_WALLET_BUSY, "the native wallet thread is busy")
+            expectEmptyOk(result.getOrThrow())
+            // Cancelled while the open ran: never hand a session to a caller that is gone.
+            currentCoroutineContext().ensureActive()
             return NativeMultisigSession(bridge, walletId, network, daemonUri, daemonCaFile)
         } catch (e: Throwable) {
-            // Queued behind the create/open (which finishes on the wallet thread even when this caller was
-            // cancelled), so it always runs; the wait for it is bounded in real time.
-            if (!refused) queueOnNativeWalletLane(NATIVE_CLOSE_WAIT_MS) { bridge.walletClose(walletId) }
+            // Queued behind the create/open, so it always runs after it; the wait for it is bounded in real time.
+            if (result?.getOrNull() !is NativeCallResult.Err) queueOnNativeWalletLane(NATIVE_CLOSE_WAIT_MS) { bridge.walletClose(walletId) }
             throw e
         }
     }

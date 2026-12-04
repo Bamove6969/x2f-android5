@@ -262,7 +262,7 @@ class NativeSettleSessionTest {
         assertEquals(total, s[0].incoming().single().amountAtomic)
         assertFalse(s[0].spentBy("a".repeat(64)))
         // A daemon address that is not a plain http(s) host is refused the same way.
-        // So is plain http to anything but loopback or .onion (TLS is never optional off this device or Tor).
+        // So is plain http to anything but loopback (TLS is never optional off this device), and any .onion host.
         for (refused in listOf("http://user:pw@node.example:18081", "http://node.example:18081", "http://10.0.0.2:18081", "http://127.0.0.1.example:18081", "ftp://127.0.0.1:18081")) {
             val t = trio(daemon = refused)
             bridge.calls.clear()
@@ -273,11 +273,11 @@ class NativeSettleSessionTest {
     }
 
     @Test
-    fun theDaemonAddressRuleIsHttpsOrALocalOrOnionHttp() {
-        for (ok in listOf("https://node.example:18089", "https://node.example", "http://127.0.0.1:18081", "http://127.8.9.10/", "http://localhost:18081", "http://abcdefghijklmnop.onion:18081")) {
+    fun theDaemonAddressRuleIsHttpsOrALoopbackHttpAndNeverOnion() {
+        for (ok in listOf("https://node.example:18089", "https://node.example", "http://127.0.0.1:18081", "http://127.8.9.10/", "http://localhost:18081")) {
             assertTrue(ok, isDaemonAddress(ok))
         }
-        for (no in listOf("http://node.example:18081", "http://192.168.1.2:18081", "http://.onion", "http://127.0.0:18081", "https://", "https://a b", "https://user@node.example")) {
+        for (no in listOf("http://node.example:18081", "http://192.168.1.2:18081", "http://.onion", "http://abcdefghijklmnop.onion:18081", "https://abcdefghijklmnop.onion:18089", "http://127.0.0:18081", "https://", "https://a b", "https://user@node.example")) {
             assertFalse(no, isDaemonAddress(no))
         }
     }

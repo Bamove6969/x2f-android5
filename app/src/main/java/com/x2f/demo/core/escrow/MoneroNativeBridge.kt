@@ -136,7 +136,7 @@ interface MoneroNativeBridge {
     /**
      * wallet2 `init(daemonAddress, untrusted)` and `set_offline(false)`. A wallet is offline until this. TLS is never
      * autodetected: `https://` requires a certificate that verifies against the CAs with a host name check, `http://`
-     * is refused (`BAD_ARGUMENT`) unless the host is loopback or `.onion`. [caFile]: an absolute path to a PEM CA
+     * is refused (`BAD_ARGUMENT`) unless the host is loopback, and `.onion` is refused (no Tor proxy is wired). [caFile]: an absolute path to a PEM CA
      * bundle (OpenSSL `SSL_CERT_FILE`); Android gives native OpenSSL no CA store, so https needs one there.
      */
     fun walletConnect(walletId: String, daemonAddress: String, caFile: String? = null): NativeCallResult = v3Missing()

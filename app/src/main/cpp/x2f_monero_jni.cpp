@@ -477,9 +477,12 @@ constexpr size_t kMaxDaemonAddress = 256;
 constexpr size_t kMaxIncoming = 1000;
 constexpr std::uint64_t kMaxRefreshBlocks = 5000;  // per nativeWalletRefresh call
 
-bool isLoopbackOrOnion(const std::string& host) {
+bool isOnion(const std::string& host) {
+    return host.size() >= 6 && host.compare(host.size() - 6, 6, ".onion") == 0;
+}
+
+bool isLoopback(const std::string& host) {
     if (host == "localhost") return true;
-    if (host.size() > 6 && host.compare(host.size() - 6, 6, ".onion") == 0) return true;
     // 127.0.0.0/8 as a dotted quad: "127." then three octets of 1 to 3 digits
     if (host.compare(0, 4, "127.") != 0) return false;
     int octets = 1, digits = 0;
@@ -499,7 +502,8 @@ bool isLoopbackOrOnion(const std::string& host) {
 }
 
 // http(s)://host[:port][/] (isDaemonAddress in NativeMultisigSession.kt). https sets https; http only for a
-// loopback or .onion host. Anything else is refused.
+// loopback host. A .onion host is refused either way: no SOCKS proxy is wired (wallet2 would resolve it through
+// the system resolver, which leaks the name and fails). Anything else is refused.
 bool daemonTransport(const std::string& address, bool& https) {
     std::string rest;
     if (address.compare(0, 8, "https://") == 0) {
@@ -523,7 +527,8 @@ bool daemonTransport(const std::string& address, bool& https) {
     for (char c : host) {
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return false;
     }
-    return https || isLoopbackOrOnion(host);
+    if (isOnion(host)) return false;
+    return https || isLoopback(host);
 }
 
 bool readyTwoOfThree(Session& s) {
@@ -653,7 +658,7 @@ extern "C" {
 // none. A daemon that does not answer here is not an error: the calls that need it refuse (DAEMON_UNAVAILABLE).
 // TLS is never autodetected (autodetect falls back to plain text when the handshake fails): https:// requires TLS
 // verified against the system CAs with an RFC 2818 host name check (epee ssl_verification_t::system_ca), and
-// http:// is accepted only for a loopback or .onion host (Tor authenticates and encrypts it). caFile, when not
+// http:// is accepted only for a loopback host; .onion is refused (no Tor proxy is wired). caFile, when not
 // empty, is the PEM CA bundle OpenSSL's default verify paths read (SSL_CERT_FILE): an Android build has no OpenSSL
 // CA store of its own, so without one every https daemon fails the handshake (closed).
 JNIEXPORT jobjectArray JNICALL
@@ -669,8 +674,13 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeWalletConnect(
             return err(env, "BAD_ARGUMENT", "CA file");
         }
         bool https = false;
-        if (!daemonTransport(address, https)) return err(env, "BAD_ARGUMENT", "daemon address: https, or http only to a loopback or .onion host");
-        if (https && !ca.empty() && setenv("SSL_CERT_FILE", ca.c_str(), 1) != 0) return err(env, "BAD_ARGUMENT", "CA file");
+        if (!daemonTransport(address, https)) return err(env, "BAD_ARGUMENT", "daemon address: https, or http only to a loopback host (no .onion)");
+        // Written only when it changes (in practice once per process, under g_lock): setenv is not safe against a
+        // concurrent getenv on another thread, so it is not rewritten on every connect.
+        if (https && !ca.empty()) {
+            const char* current = std::getenv("SSL_CERT_FILE");
+            if ((current == nullptr || ca != current) && setenv("SSL_CERT_FILE", ca.c_str(), 1) != 0) return err(env, "BAD_ARGUMENT", "CA file");
+        }
         const epee::net_utils::ssl_options_t tls{https ? epee::net_utils::ssl_support_t::e_ssl_support_enabled
                                                        : epee::net_utils::ssl_support_t::e_ssl_support_disabled};
         if (!s.wallet->init(address, boost::none, "", 0, false, tls)) return err(env, "DAEMON_UNAVAILABLE", "daemon address refused");

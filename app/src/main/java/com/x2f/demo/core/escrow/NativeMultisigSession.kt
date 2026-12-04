@@ -9,6 +9,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withContext
 import com.x2f.demo.core.security.PayoutOutput
@@ -145,9 +147,16 @@ private val nativeWalletTimer: ScheduledExecutorService = Executors.newSingleThr
     Thread(r, "x2f-native-wallet-timer").apply { isDaemon = true }
 }
 
-/** Runs [block] on the native wallet thread; the caller's cancellation never interrupts a call that started. */
-internal suspend fun <T> onNativeWalletLane(block: () -> T): T =
-    CompletableFuture.supplyAsync(block, nativeWalletThread).await()
+/**
+ * Runs [block] on the native wallet thread; the caller's cancellation never interrupts a call that started. As
+ * withContext does, a caller cancelled meanwhile gets CancellationException, never the result (CompletableFuture.await
+ * returns an already completed result without checking).
+ */
+internal suspend fun <T> onNativeWalletLane(block: () -> T): T {
+    val result = CompletableFuture.supplyAsync(block, nativeWalletThread).await()
+    currentCoroutineContext().ensureActive()
+    return result
+}
 
 /**
  * Queues [block] on the native wallet thread, where it runs whatever the caller does next (a wallet close must never
@@ -164,6 +173,9 @@ internal suspend fun queueOnNativeWalletLane(waitMs: Long, block: () -> Unit): B
         timer.cancel(false)
     }
 }
+
+/** Kotlin-side code: a wallet create/open did not finish on the wallet thread within [NATIVE_CLOSE_WAIT_MS]. */
+const val NATIVE_ERR_WALLET_BUSY = "WALLET_BUSY"
 
 /** How long a close waits for the native wallet thread before its caller goes on (the close still runs). */
 internal const val NATIVE_CLOSE_WAIT_MS = 20_000L
@@ -629,15 +641,17 @@ internal fun isBoundedHex(value: String, max: Int, magicHex: String): Boolean =
 
 /**
  * A daemon address with a host, no credentials, no whitespace, at most 256 chars: `https://` anywhere (TLS verified
- * natively, never autodetected), `http://` only to a loopback (`localhost`, 127.0.0.0/8) or `.onion` host. The C++
+ * natively, never autodetected), `http://` only to a loopback host (`localhost`, 127.0.0.0/8). A `.onion` host is
+ * refused either way: no SOCKS proxy is wired, so wallet2 would hand the name to the system resolver. The C++
  * side (daemonTransport) applies the same rule again.
  */
 internal fun isDaemonAddress(uri: String): Boolean {
     if (uri.length > 256) return false
     val m = DAEMON_ADDRESS.matchEntire(uri) ?: return false
-    if (m.groupValues[1] == "https") return true
     val host = m.groupValues[2]
-    return host == "localhost" || host.endsWith(".onion") && host.length > 6 || LOOPBACK_V4.matches(host)
+    if (host.endsWith(".onion")) return false
+    if (m.groupValues[1] == "https") return true
+    return host == "localhost" || LOOPBACK_V4.matches(host)
 }
 
 private val DAEMON_ADDRESS = Regex("^(https?)://([A-Za-z0-9.\\-]+)(:[0-9]{1,5})?/?$")

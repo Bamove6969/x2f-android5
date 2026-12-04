@@ -137,17 +137,22 @@ passes it through.
 **TLS.** Never autodetected (epee's autodetect falls back to plain text when the handshake fails). `https://` is
 `ssl_support_t::e_ssl_support_enabled` with `ssl_verification_t::system_ca`: the chain must verify against the CAs
 and the host name is checked (RFC 2818). `http://` (`e_ssl_support_disabled`) is accepted only for a loopback host
-(`localhost`, `127.0.0.0/8`) or a `.onion` host; anything else is refused in Kotlin (`isDaemonAddress`,
+(`localhost`, `127.0.0.0/8`). A `.onion` host is refused over either scheme: no SOCKS proxy is wired, so wallet2
+would give the name to the system resolver. Anything else is refused in Kotlin (`isDaemonAddress`,
 `unsupported`) and again in C++ (`daemonTransport`, `BAD_ARGUMENT`). An Android build of OpenSSL has no CA store, so
-`daemonCaFile` must name a PEM CA bundle (exported to `SSL_CERT_FILE`, which `set_default_verify_paths` reads); with
+`daemonCaFile` must name a PEM CA bundle (exported to `SSL_CERT_FILE`, which `set_default_verify_paths` reads; it is
+written only when it changes, under the native lock, because `setenv` races a concurrent `getenv`); with
 none every https handshake fails, closed. Writing that bundle (e.g. from `AndroidCAStore`) is not done here.
 
 **The wallet thread (I15).** Every native call runs on one process-wide thread (`onNativeWalletLane`, a
 single-thread executor); the caller only waits for it. wallet2 cannot be interrupted (a hung daemon holds a call
 for `rpc_timeout`, 3.5 min, a `static constexpr`), so a caller that is cancelled or times out (the party's
 `daemonTimeoutMs`, 20 s) returns at once while the call finishes on the thread, and a call still queued when its
-caller goes away never runs. A close is queued (`queueOnNativeWalletLane`) and always runs; its caller waits at most
-`NATIVE_CLOSE_WAIT_MS` (20 s) of real time. A refresh scans at most 5000 blocks per call.
+caller goes away never runs; a caller cancelled meanwhile never gets the result (as with `withContext`). A close
+is queued (`queueOnNativeWalletLane`) and always runs; its caller waits at most `NATIVE_CLOSE_WAIT_MS` (20 s) of real
+time. A create/open is queued the same way and never cancelled once queued: the engine waits for it (bounded, else
+`WALLET_BUSY`), so a caller cancelled during it never gets the session and returns only after the close of that
+wallet ran (or its bound expired), and the call itself wipes the password/keys/cache buffers it was given. A refresh scans at most 5000 blocks per call.
 
 Every function returns `String[]`: `["OK", fields...]` or `["ERR", CODE, message]` (message: printable ASCII,
 at most 200 chars). Anything else is decoded as `MALFORMED_RESULT` and refused. No C++ exception crosses JNI.
@@ -244,7 +249,9 @@ g++ -std=c++17 -shared -fPIC -DX2F_HAVE_WALLET2 -DAUTO_INITIALIZE_EASYLOGGINGPP 
 ANDROID_HOME=/opt/android-sdk gradle testDebugUnitTest -Px2f.nativeTestLibDir=<dir> --tests '*Wallet2JniSessionTest*'
 ```
 
-Without `-Px2f.nativeTestLibDir` that test is skipped (CI never has the library).
+Without `-Px2f.nativeTestLibDir` that test is skipped (CI never has the library). Add `--rerun` (or
+`--rerun-tasks`) when only the `.so` changed: Gradle does not track the library as a test input and otherwise
+reports the tests up to date without running them.
 
 - **v3 settlement against real wallet2 and a real `monerod --regtest`** (v0.18.5.1, host build). `Wallet2JniSettleTest`:
   three host wallets make a 2-of-3, one coinbase output is mined to the escrow (plus 70 blocks for decoys and the
@@ -259,7 +266,7 @@ Without `-Px2f.nativeTestLibDir` that test is skipped (CI never has the library)
 monerod --regtest --offline --fixed-difficulty 1 --data-dir <tmp> --rpc-bind-ip 127.0.0.1 --rpc-bind-port 28181 \
         --p2p-bind-port 28180 --zmq-rpc-bind-port 28182 --no-igd --non-interactive --detach
 ANDROID_HOME=/opt/android-sdk gradle testDebugUnitTest -Px2f.nativeTestLibDir=<dir> \
-        -Px2f.regtestDaemon=http://127.0.0.1:28181 --tests '*Wallet2JniSettleTest*'
+        -Px2f.regtestDaemon=http://127.0.0.1:28181 --tests '*Wallet2JniSettleTest*' --rerun
 ```
 
 A fresh regtest chain has too few outputs for a ring (`create_transactions_2`: "not enough outputs to use"); the
