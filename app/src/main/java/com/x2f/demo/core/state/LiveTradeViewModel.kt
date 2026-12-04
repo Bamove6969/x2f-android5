@@ -659,7 +659,7 @@ class LiveTradeViewModel(
 
     /** The seller of a disputed trade (web DisputeScreen): the latest ruling's outcome, for the pay form only. */
     private suspend fun loadDisputeOutcome(trade: TradeViewDto) {
-        val outcome = if (trade.role == ROLE_SELLER && trade.dispute != null) {
+        val outcome = if (trade.role == ROLE_SELLER && (trade.dispute != null || trade.state == "disputed")) {
             try {
                 api.disputes.get(code).ruling?.outcome
             } catch (e: CancellationException) {

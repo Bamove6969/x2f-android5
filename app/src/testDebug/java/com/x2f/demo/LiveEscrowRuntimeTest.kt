@@ -323,11 +323,14 @@ class LiveEscrowRuntimeTest {
         val closes = java.util.concurrent.atomic.AtomicInteger()
         val live = java.util.concurrent.atomic.AtomicInteger()
         val maxLive = java.util.concurrent.atomic.AtomicInteger()
+        /** Every wallet session this engine handed out. */
+        val opens = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var closeDelayMs = 0L
 
         /** The daemon is unreachable: every incoming() read (so funds()) fails with daemon-unavailable. */
         @Volatile var daemonDown = false
         private fun wrap(s: MultisigSession): MultisigSession {
+            opens.incrementAndGet()
             maxLive.accumulateAndGet(live.incrementAndGet(), ::maxOf)
             val closed = java.util.concurrent.atomic.AtomicBoolean()
             val incomingFn: suspend () -> List<com.x2f.demo.core.escrow.Incoming> = {
@@ -1191,11 +1194,14 @@ class LiveEscrowRuntimeTest {
         paidAt = null
         settledStatement = settledFor(c)
         clock += 7L * 24 * 60 * 60 * 1000
+        val opened = seller.engine.opens.get()
         val again = seller.restart()
         until("stopped") { again.status.value.error == "escrow-failed" }
         val after = settledReadsOf(ChatRole.SELLER)
         delay(400)
         assertEquals(after, settledReadsOf(ChatRole.SELLER))
+        // Stopped at startup: the restart never opens the escrow wallet again.
+        assertEquals(opened, seller.engine.opens.get())
         assertEquals("escrow-failed", seller.record()!!.failed)
         assertFalse(again.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
     }
