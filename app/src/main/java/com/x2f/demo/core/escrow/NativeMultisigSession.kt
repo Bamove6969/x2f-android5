@@ -381,8 +381,9 @@ class NativeMultisigSession internal constructor(
             checkDaemonNetwork()
         } catch (e: Exception) {
             // Refused or unread: the wallet is taken off that daemon natively (best effort; the refusal stands either
-            // way and `connected` stays false, so the next call connects and checks again).
-            bridge.walletDisconnect(walletId)
+            // way and `connected` stays false, so the next call connects and checks again). A disconnect that fails
+            // or throws never replaces the refusal.
+            runCatching { bridge.walletDisconnect(walletId) }
             throw e
         }
         connected = true
