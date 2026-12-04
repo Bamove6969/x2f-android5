@@ -301,6 +301,13 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
     @Volatile
     var daemonNetwork: List<String>? = null
 
+    override fun walletDisconnect(walletId: String): NativeCallResult = call("disconnect") {
+        withWallet(walletId) { w -> w.connected = false; ok() }
+    }
+
+    /** Whether [walletId]'s wallet is connected to a daemon now (null: no such wallet). */
+    fun isConnected(walletId: String): Boolean? = wallets[walletId]?.connected
+
     override fun daemonInfo(walletId: String): NativeCallResult = call("daemonInfo") {
         withWallet(walletId) { w ->
             if (!w.connected) return@withWallet err(NATIVE_ERR_DAEMON_UNAVAILABLE, "no daemon connected")
