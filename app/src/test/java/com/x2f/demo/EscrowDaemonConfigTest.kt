@@ -2,6 +2,7 @@ package com.x2f.demo
 
 import com.x2f.demo.core.escrow.EscrowDaemonConfig
 import com.x2f.demo.core.escrow.EscrowEngineException
+import com.x2f.demo.core.escrow.MemoCaFile
 import com.x2f.demo.core.escrow.MoneroNetwork
 import com.x2f.demo.core.escrow.MultisigChainProofs
 import com.x2f.demo.core.escrow.NativeWalletPasswords
@@ -173,6 +174,229 @@ class EscrowDaemonConfigTest {
         assertTrue(bridge.daemons.isEmpty())
         assertNotNull(bridge.calls.firstOrNull { it == "create" })
         assertFalse(bridge.calls.contains("connect"))
+    }
+
+    @Test
+    fun fromBuildConfigTakesEachBuildValueIntoTheConfig() {
+        // The BuildConfig fields are the defaults; the values given here stand in for them (M16: the daemon and the
+        // relay must come from the build values, never be left out).
+        val c = LiveTradeConfig.fromBuildConfig(
+            modSigningPublic = " " + "a".repeat(64) + " ",
+            feeWallet = " fee ",
+            payrollWallet = "payroll ",
+            relayUrl = " wss://relay.x2f.example ",
+            nodeProxyUrl = " https://node.x2f.example:18089 ",
+            moneroNetwork = " stagenet ",
+        )
+        assertEquals("a".repeat(64), c.modSigningPublicHex)
+        assertEquals(FeeWallets("fee", "payroll"), c.feeWallets)
+        assertEquals("wss://relay.x2f.example", c.relayUrl)
+        assertEquals(EscrowDaemonConfig.parse("https://node.x2f.example:18089", "stagenet"), c.daemon)
+        assertTrue(c.escrowRunnable)
+        val mainnet = LiveTradeConfig.fromBuildConfig(nodeProxyUrl = "http://127.0.0.1:18081", moneroNetwork = "mainnet")
+        assertEquals(EscrowDaemonConfig.parse("http://127.0.0.1:18081", "mainnet"), mainnet.daemon)
+        // A refused proxy or network is no daemon (fail closed), whatever else is set.
+        assertNull(LiveTradeConfig.fromBuildConfig(nodeProxyUrl = "http://node.x2f.example", moneroNetwork = "mainnet").daemon)
+        assertNull(LiveTradeConfig.fromBuildConfig(nodeProxyUrl = "https://node.x2f.example", moneroNetwork = "regtest").daemon)
+        assertFalse(c.copy(daemon = null).escrowRunnable)
+        // The defaults are this build's fields (none given to unit tests).
+        val built = LiveTradeConfig.fromBuildConfig()
+        assertEquals(com.x2f.demo.BuildConfig.X2F_RELAY_URL.trim(), built.relayUrl)
+        assertEquals(EscrowDaemonConfig.parse(com.x2f.demo.BuildConfig.X2F_NODE_PROXY_URL.trim(), com.x2f.demo.BuildConfig.X2F_MONERO_NETWORK.trim()), built.daemon)
+    }
+
+    @Test
+    fun theCaBundleReplacesTheLastOneAtomically() {
+        val a = cert(CA_A)
+        val b = cert(CA_B)
+        val dir = Files.createTempDirectory("ca").toFile()
+        try {
+            val path = java.nio.file.Paths.get(SystemCaBundle.write(dir, mapOf("system:a" to a))!!)
+            val firstKey = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()
+            // A reader that opened the old bundle (a hard link stands for it) keeps the old bytes whole: the new one
+            // is a new file renamed over it, never the old file rewritten in place (M12).
+            val held = java.io.File(dir, "held.pem").toPath()
+            Files.createLink(held, path)
+            val old = held.toFile().readText()
+            assertEquals(path.toString(), SystemCaBundle.write(dir, mapOf("system:b" to b)))
+            val secondKey = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()
+            assertNotNull(firstKey)
+            assertTrue("a new file took the name", firstKey != secondKey)
+            assertEquals(old, held.toFile().readText())
+            assertEquals(SystemCaBundle.pem(mapOf("system:b" to b)), path.toFile().readText())
+            assertFalse(java.io.File(dir, SystemCaBundle.FILE_NAME + ".tmp").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aCertificateThatCannotBeEncodedIsNoBundleNeverAnException() {
+        val dir = Files.createTempDirectory("ca").toFile()
+        try {
+            assertNull(SystemCaBundle.write(dir, mapOf("system:a" to cert(CA_A), "system:z" to Unencodable())))
+            assertFalse(java.io.File(dir, SystemCaBundle.FILE_NAME).exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** An X509Certificate whose DER encoding fails (a broken platform store entry). */
+    private class Unencodable : X509Certificate() {
+        override fun getEncoded(): ByteArray = throw java.security.cert.CertificateEncodingException("broken")
+        override fun checkValidity() = Unit
+        override fun checkValidity(date: java.util.Date?) = Unit
+        override fun getVersion(): Int = 3
+        override fun getSerialNumber(): java.math.BigInteger = java.math.BigInteger.ONE
+        @Deprecated("") override fun getIssuerDN(): java.security.Principal? = null
+        @Deprecated("") override fun getSubjectDN(): java.security.Principal? = null
+        override fun getNotBefore(): java.util.Date = java.util.Date(0)
+        override fun getNotAfter(): java.util.Date = java.util.Date(0)
+        override fun getTBSCertificate(): ByteArray = ByteArray(0)
+        override fun getSignature(): ByteArray = ByteArray(0)
+        override fun getSigAlgName(): String = "none"
+        override fun getSigAlgOID(): String = "0"
+        override fun getSigAlgParams(): ByteArray? = null
+        override fun getIssuerUniqueID(): BooleanArray? = null
+        override fun getSubjectUniqueID(): BooleanArray? = null
+        override fun getKeyUsage(): BooleanArray? = null
+        override fun getBasicConstraints(): Int = -1
+        override fun verify(key: java.security.PublicKey?) = Unit
+        override fun verify(key: java.security.PublicKey?, sigProvider: String?) = Unit
+        override fun toString(): String = "Unencodable"
+        override fun getPublicKey(): java.security.PublicKey? = null
+        override fun hasUnsupportedCriticalExtension(): Boolean = false
+        override fun getCriticalExtensionOIDs(): MutableSet<String>? = null
+        override fun getNonCriticalExtensionOIDs(): MutableSet<String>? = null
+        override fun getExtensionValue(oid: String?): ByteArray? = null
+    }
+
+    @Test
+    fun theCaBundleIsMadeOnTheWalletLaneAtFirstConnectKeptOnceMadeAndMadeAgainAfterAFailure() = runBlocking {
+        val https = EscrowDaemonConfig.parse("https://node.x2f.example", "mainnet")!!
+        val bridge = FakeWallet2Bridge()
+        val threads = mutableListOf<String>()
+        val answers = ArrayDeque(listOf<() -> String?>({ null }, { throw IllegalStateException("disk full") }, { "/data/ca.pem" }))
+        val engine = selectLiveEscrowWalletEngine(https, NativeWalletPasswords(MemoryPasswordVault()), {
+            threads += Thread.currentThread().name
+            answers.removeFirst().invoke()
+        }, bridge)
+        // Making the engine (on whatever thread asks for it, often the main one) and its sessions makes no bundle.
+        val s1 = engine.createMultisigSession()
+        val s2 = engine.createMultisigSession()
+        assertTrue(threads.isEmpty())
+        try {
+            for (attempt in 1..2) {
+                try {
+                    (s1 as MultisigChainProofs).txKeyPays("a".repeat(64), "1" + "0".repeat(63), listOf("4" + "A".repeat(94)), null)
+                    fail("no bundle: nothing connects")
+                } catch (e: EscrowEngineException) {
+                    assertEquals(EscrowEngineException.DAEMON_UNAVAILABLE, e.code)
+                }
+            }
+            assertFalse(bridge.calls.contains("connect"))
+            assertEquals(TxKeyPaysUnavailable, (s1 as MultisigChainProofs).txKeyPays("a".repeat(64), "1" + "0".repeat(63), listOf("4" + "A".repeat(94)), null))
+            assertEquals(TxKeyPaysUnavailable, (s2 as MultisigChainProofs).txKeyPays("a".repeat(64), "1" + "0".repeat(63), listOf("4" + "A".repeat(94)), null))
+            // Asked three times (two failures, then made), always on the wallet lane; the made path is kept for s2.
+            assertEquals(listOf("x2f-native-wallet", "x2f-native-wallet", "x2f-native-wallet"), threads)
+            assertEquals(listOf<String?>("/data/ca.pem", "/data/ca.pem"), bridge.caFiles)
+        } finally {
+            s1.close()
+            s2.close()
+        }
+    }
+
+    @Test
+    fun aMemoCaFileKeepsOnlyAMadePath() {
+        var n = 0
+        val memo = MemoCaFile { if (++n < 3) null else "/ca/$n" }
+        assertNull(memo())
+        assertNull(memo())
+        assertEquals("/ca/3", memo())
+        assertEquals("/ca/3", memo())
+        assertEquals(3, n)
+    }
+
+    private suspend fun proofAttempt(engine: com.x2f.demo.core.escrow.EscrowWalletEngine): Any {
+        val session = engine.createMultisigSession()
+        return try {
+            (session as MultisigChainProofs).txKeyPays("a".repeat(64), "1" + "0".repeat(63), listOf("4" + "A".repeat(94)), null)
+        } catch (e: Exception) {
+            e
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun aDaemonOnAnotherNetworkIsRefusedAtConnectAndNothingIsAskedOfIt() = runBlocking {
+        val stagenet = EscrowDaemonConfig.parse("http://127.0.0.1:38081", "stagenet")!!
+        val mainnetAnswer = listOf("mainnet", "1", "0", "0")
+        val stagenetAnswer = listOf("stagenet", "0", "0", "1")
+        for ((daemon, answer) in listOf(stagenet to mainnetAnswer, EscrowDaemonConfig.parse("http://127.0.0.1:18081", "mainnet")!! to stagenetAnswer)) {
+            val bridge = FakeWallet2Bridge().apply { daemonNetwork = answer }
+            val engine = selectLiveEscrowWalletEngine(daemon, NativeWalletPasswords(MemoryPasswordVault()), { fail("no CA for http"); null }, bridge)
+            val e = proofAttempt(engine)
+            assertTrue("$e", e is EscrowEngineException && e.code == EscrowEngineException.UNSUPPORTED)
+            assertTrue(bridge.calls.containsAll(listOf("connect", "daemonInfo")))
+            assertFalse("asked a daemon of another network: ${bridge.calls}", bridge.calls.contains("checkTxKey"))
+        }
+        // Each part of the answer must agree: a nettype with another network's flag, or no flag, is refused too.
+        for (answer in listOf(
+            listOf("stagenet", "1", "0", "0"), listOf("stagenet", "0", "0", "0"), listOf("stagenet", "0", "1", "1"),
+            listOf("mainnet", "0", "0", "1"), listOf("testnet", "0", "1", "0"), listOf("fakechain", "0", "0", "0"),
+        )) {
+            val bridge = FakeWallet2Bridge().apply { daemonNetwork = answer }
+            val e = proofAttempt(selectLiveEscrowWalletEngine(stagenet, NativeWalletPasswords(MemoryPasswordVault()), { null }, bridge))
+            assertTrue("$answer: $e", e is EscrowEngineException && e.code == EscrowEngineException.UNSUPPORTED)
+            assertFalse(bridge.calls.contains("checkTxKey"))
+        }
+        // Off the field contract: malformed, never a match.
+        for (answer in listOf(listOf("stagenet", "0", "0"), listOf("stagenet", "0", "0", "1", "x"), listOf("stagenet", "0", "0", "true"), listOf("", "0", "0", "1"), listOf("Stagenet", "0", "0", "1"))) {
+            val bridge = FakeWallet2Bridge().apply { daemonNetwork = answer }
+            val e = proofAttempt(selectLiveEscrowWalletEngine(stagenet, NativeWalletPasswords(MemoryPasswordVault()), { null }, bridge))
+            assertTrue("$answer: $e", e is com.x2f.demo.core.escrow.NativeMoneroException.MalformedResult)
+            assertFalse(bridge.calls.contains("checkTxKey"))
+        }
+        // A daemon that cannot be read is asked again on the next call; once it answers its network, the call goes on.
+        val bridge = FakeWallet2Bridge()
+        bridge.queued["daemonInfo"] = ArrayDeque(listOf(com.x2f.demo.core.escrow.NativeCallResult.Err(com.x2f.demo.core.escrow.NATIVE_ERR_DAEMON_UNAVAILABLE, "daemon info: no OK answer")))
+        val engine = selectLiveEscrowWalletEngine(stagenet, NativeWalletPasswords(MemoryPasswordVault()), { null }, bridge)
+        val session = engine.createMultisigSession()
+        try {
+            try {
+                (session as MultisigChainProofs).txKeyPays("a".repeat(64), "1" + "0".repeat(63), listOf("4" + "A".repeat(94)), null)
+                fail("an unread daemon network must refuse")
+            } catch (e: EscrowEngineException) {
+                assertEquals(EscrowEngineException.DAEMON_UNAVAILABLE, e.code)
+            }
+            assertFalse(bridge.calls.contains("checkTxKey"))
+            assertEquals(TxKeyPaysUnavailable, (session as MultisigChainProofs).txKeyPays("a".repeat(64), "1" + "0".repeat(63), listOf("4" + "A".repeat(94)), null))
+            assertEquals(2, bridge.calls.count { it == "daemonInfo" })
+            assertTrue(bridge.calls.contains("checkTxKey"))
+            // Checked once per connected session: later reads do not ask again.
+            (session as MultisigChainProofs).txKeyPays("a".repeat(64), "1" + "0".repeat(63), listOf("4" + "A".repeat(94)), null)
+            assertEquals(2, bridge.calls.count { it == "daemonInfo" })
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun aV4BridgeWithoutTheNetworkReadNeverConnects() = runBlocking {
+        // A bridge without daemonInfo (the default answers NOT_BUILT) cannot pass connect.
+        val bridge = FakeWallet2Bridge().apply { overrides["daemonInfo"] = com.x2f.demo.core.escrow.NativeCallResult.Err(com.x2f.demo.core.escrow.NATIVE_ERR_NOT_BUILT, "v4") }
+        val e = proofAttempt(selectLiveEscrowWalletEngine(EscrowDaemonConfig.parse("http://localhost:18081", "mainnet")!!, NativeWalletPasswords(MemoryPasswordVault()), { null }, bridge))
+        assertTrue("$e", e is com.x2f.demo.core.escrow.NativeMoneroException.NativeError)
+        assertFalse(bridge.calls.contains("checkTxKey"))
+        val plain = object : com.x2f.demo.core.escrow.MoneroNativeBridge {
+            override fun loadState() = com.x2f.demo.core.escrow.NativeLoadState.Loaded
+            override fun prepareMultisig(tradeCode: String) = error("unused")
+            override fun makeMultisig(tradeCode: String, peerMultisigInfos: List<String>, threshold: Int) = error("unused")
+            override fun describeMultisigTxSet(tradeCode: String, unsignedTxHex: String) = error("unused")
+            override fun signMultisigTxHex(tradeCode: String, escrowAddress: String, txSet: com.x2f.demo.core.escrow.CheckedTxSet) = error("unused")
+        }
+        assertEquals(com.x2f.demo.core.escrow.NATIVE_ERR_NOT_BUILT, (plain.daemonInfo("w") as com.x2f.demo.core.escrow.NativeCallResult.Err).code)
     }
 
     private companion object {

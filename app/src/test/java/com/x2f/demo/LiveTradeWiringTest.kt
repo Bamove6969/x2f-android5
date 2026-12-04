@@ -63,6 +63,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -575,6 +576,51 @@ class LiveTradeWiringTest {
                 partyVault = party,
             )
             assertEquals(config.toString(), runs, g.escrowRuns != null)
+            g.close()
+        }
+    }
+
+    @Test
+    fun create_aCompleteBuildWhoseEscrowConfigWasRefusedGivesRoomsTheNotConfiguredState() {
+        // web worker.ts / checkedWorker.ts: a runtime that could not be made answers every trade with RUNTIME_FAILED.
+        val party = object : com.x2f.demo.core.escrow.SignalsVault {
+            val values = mutableMapOf<String, String>()
+            override fun read(key: String): String? = values[key]
+            override fun contains(key: String): Boolean = values.containsKey(key)
+            override fun write(key: String, value: String) {
+                values[key] = value
+            }
+        }
+        val relay = CONFIG.copy(relayUrl = "wss://relay.x2f.example")
+        val daemon = com.x2f.demo.core.escrow.EscrowDaemonConfig.parse("https://node.x2f.example", "stagenet")
+        fun graph(config: LiveTradeConfig, partyVault: com.x2f.demo.core.escrow.SignalsVault?) = LiveTradeGraph.create(
+            pinVault = PayoutPinStoreTest.FakePinVault(),
+            escrowVault = vault,
+            api = api(),
+            cookies = X2fCookieJar(),
+            baseUrlProvider = { "https://x2f.example" },
+            scope = scope,
+            config = config,
+            connector = { _, _ -> awaitCancellation() },
+            partyVault = partyVault,
+        )
+        // Refused: no daemon, no relay, or neither. Never the wallet-direct path (null), never a party.
+        for (config in listOf(relay, CONFIG.copy(daemon = daemon), CONFIG)) {
+            val g = graph(config, party)
+            assertNull(config.toString(), g.escrowRuns)
+            assertSame(config.toString(), com.x2f.demo.core.state.EscrowNotConfiguredRuns, g.roomEscrowRuns)
+            assertNull(g.tradeStarter)
+            g.close()
+        }
+        // Runnable: the rooms act through the party.
+        val ok = graph(relay.copy(daemon = daemon), party)
+        assertNotNull(ok.escrowRuns)
+        assertSame(ok.escrowRuns, ok.roomEscrowRuns)
+        ok.close()
+        // An incomplete build opens no live room at all (UnconfiguredBuild pane); no party vault: no escrow state here.
+        for ((config, pv) in listOf(relay.copy(daemon = daemon, modSigningPublicHex = "") to party, relay.copy(daemon = daemon) to null)) {
+            val g = graph(config, pv)
+            assertNull(g.roomEscrowRuns)
             g.close()
         }
     }

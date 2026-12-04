@@ -77,6 +77,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.security.KeyPairGenerator
 import java.security.Signature
@@ -985,6 +986,58 @@ class LiveTradeViewModelTest {
         assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
         vm.closeEscrow()
         assertEquals(listOf(CODE), runs.closed.toList())
+    }
+
+    @Test
+    fun aBuildWhoseEscrowConfigWasRefusedShowsRuntimeFailedAndRefusesEveryEscrowAction() {
+        // The facts the room's earlier (wallet-direct) path reads would allow "I've paid" and the seller's release:
+        // with EscrowNotConfiguredRuns neither path runs, and the room shows the web's RUNTIME_FAILED.
+        val buyer = LiveTradeViewModel(
+            CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = false), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
+            FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, escrowRuns = com.x2f.demo.core.state.EscrowNotConfiguredRuns,
+        )
+        loaded(buyer)
+        awaitState(buyer, "the stopped escrow") { it.escrowRun != null && it.markPaidBlock == "escrow-stopped" }
+        val run = buyer.state.value.escrowRun!!
+        assertEquals(EscrowRunPhase.ERROR, run.phase)
+        assertEquals("escrow-failed", run.error)
+        assertFalse(run.retryable)
+        assertEquals(com.x2f.demo.core.state.RUNTIME_FAILED, EscrowRunStatus(phase = run.phase, error = run.error, retryable = run.retryable))
+        assertEquals(LiveActionResult.Refused("escrow-stopped"), runBlocking { buyer.markPaid() })
+        assertEquals(LiveActionResult.Refused("no-payout-prompt"), tapConfirm(buyer))
+        assertFalse(buyer.state.value.promptPayoutConfirmation)
+        // What the room shows: a failed escrow card with the web's sentence, "I've paid" locked with the stopped text.
+        val ui = com.x2f.demo.ui.screens.tradeRoomUiOf(buyer.state.value)
+        assertEquals("Escrow stopped", ui.escrowParty!!.headline)
+        assertEquals(com.x2f.demo.ui.screens.ESCROW_CANNOT_RUN_TEXT, ui.escrowParty!!.detail)
+        assertTrue(ui.escrowParty!!.failed)
+        assertFalse(ui.markPaidEnabled)
+        assertTrue(ui.markPaidBlockedText!!.startsWith(com.x2f.demo.ui.screens.ESCROW_CANNOT_RUN_TEXT))
+        buyer.closeEscrow()
+
+        tradeJson = tradeView(role = "seller", state = "paid")
+        val seller = LiveTradeViewModel(
+            CODE, api(), events, wallet, FakeEscrow(sellerFacts(), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
+            FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, escrowRuns = com.x2f.demo.core.state.EscrowNotConfiguredRuns,
+        )
+        loaded(seller)
+        awaitState(seller, "the stopped escrow") { it.releaseGate == ReleaseGate.Blocked("escrow-failed") }
+        assertEquals(LiveActionResult.Refused("escrow-failed"), runBlocking { seller.release() })
+        assertFalse(com.x2f.demo.ui.screens.tradeRoomUiOf(seller.state.value).releaseEnabled)
+        assertEquals(0, count("/v1/trades/$CODE/events", HttpMethod.Post))
+        assertTrue(wallet.cosignCalls.isEmpty())
+        // The handle itself refuses every action.
+        runBlocking {
+            val h = com.x2f.demo.core.state.EscrowNotConfiguredRuns.open(CODE)
+            for (a in listOf(EscrowRunAction.Release, EscrowRunAction.ConfirmPayout(BUYER_PAYOUT))) {
+                try {
+                    h.act(a)
+                    fail("$a must be refused")
+                } catch (e: com.x2f.demo.core.state.EscrowRunRefused) {
+                    assertEquals("escrow-failed", e.reason)
+                }
+            }
+        }
     }
 
     private companion object {

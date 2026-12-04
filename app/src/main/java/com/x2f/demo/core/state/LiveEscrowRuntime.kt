@@ -22,6 +22,7 @@ import com.x2f.demo.core.escrow.EscrowWalletEngine
 import com.x2f.demo.core.escrow.Funds
 import com.x2f.demo.core.escrow.LocalEscrowException
 import com.x2f.demo.core.escrow.LocalEscrowStore
+import com.x2f.demo.core.escrow.MoneroNetwork
 import com.x2f.demo.core.escrow.Outcome
 import com.x2f.demo.core.escrow.PaidPayload
 import com.x2f.demo.core.escrow.PartyError
@@ -228,6 +229,31 @@ interface EscrowRunSource {
     fun close(code: String)
 }
 
+/**
+ * The status every trade gets when the escrow runtime could not be made (web `RUNTIME_FAILED`,
+ * apps/web/src/escrow/failed.ts): a stopped escrow (`escrow-failed`, not retryable: the same build fails the same way),
+ * never endless setup and never the room's earlier wallet-direct path.
+ */
+val RUNTIME_FAILED: EscrowRunStatus = EscrowRunStatus(phase = EscrowRunPhase.ERROR, error = "escrow-failed", retryable = false)
+
+/**
+ * The runs of a build whose escrow config was refused ([LiveTradeConfig.complete] but not
+ * [LiveTradeConfig.escrowRunnable]: no relay, or no node proxy and network, or one the app refused). As the web's
+ * checkedWorker / worker.ts answer every `start` and `retry` with [RUNTIME_FAILED]: every trade's run is that stopped
+ * status, and every action on it is refused ([EscrowRunRefused] `escrow-failed`). Nothing is opened, read or signed.
+ */
+object EscrowNotConfiguredRuns : EscrowRunSource {
+    private val handle = object : EscrowRunHandle {
+        override val status: StateFlow<EscrowRunStatus> = MutableStateFlow(RUNTIME_FAILED).asStateFlow()
+
+        override suspend fun act(action: EscrowRunAction) = throw EscrowRunRefused("escrow-failed")
+    }
+
+    override suspend fun open(code: String): EscrowRunHandle = handle
+
+    override fun close(code: String) = Unit
+}
+
 /** Everything a run needs (one set per process). */
 class EscrowRuntimeDeps(
     val api: EscrowRuntimeApi,
@@ -239,6 +265,8 @@ class EscrowRuntimeDeps(
     val transports: EscrowTransportFactory,
     val modSigningPublicHex: String,
     val feeWallets: FeeWallets,
+    /** The network the build's wallets are made for (`-Px2f.moneroNetwork`): the derived escrow address must be its primary address. */
+    val network: MoneroNetwork,
     val pollMs: Long = 5_000,
     val rulingPollMs: Long = 30_000,
     val partyResendMs: Long = 3_000,
@@ -663,7 +691,7 @@ class TradeEscrowRun internal constructor(
     private suspend fun commitAddress(address: DerivedEscrowAddress) {
         val a = attested ?: return
         try {
-            EscrowAddressCheck.commit(deps.localStore, address, a, confirmed)
+            EscrowAddressCheck.commit(deps.localStore, address, a, confirmed, deps.network)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

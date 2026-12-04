@@ -19,6 +19,7 @@ import com.x2f.demo.core.escrow.selectEscrowWalletEngine
 import com.x2f.demo.core.escrow.selectLiveEscrowWalletEngine
 import com.x2f.demo.core.escrow.EscrowDaemonConfig
 import com.x2f.demo.core.escrow.SystemCaBundle
+import com.x2f.demo.core.escrow.MoneroNetwork
 import java.io.File
 import com.x2f.demo.core.network.KtorSseConnector
 import com.x2f.demo.core.network.SseConnector
@@ -91,12 +92,23 @@ data class LiveTradeConfig(
     companion object {
         private val MOD_KEY = Regex("^[0-9a-f]{64}$")
 
-        /** From `-Px2f.modSigningPublic`, `-Px2f.feeWallet`, `-Px2f.payrollWallet` (empty when not given). */
-        fun fromBuildConfig(): LiveTradeConfig = LiveTradeConfig(
-            modSigningPublicHex = BuildConfig.X2F_MOD_SIGNING_PUBLIC.trim(),
-            feeWallets = FeeWallets(BuildConfig.X2F_FEE_WALLET.trim(), BuildConfig.X2F_PAYROLL_WALLET.trim()),
-            relayUrl = BuildConfig.X2F_RELAY_URL.trim(),
-            daemon = EscrowDaemonConfig.parse(BuildConfig.X2F_NODE_PROXY_URL.trim(), BuildConfig.X2F_MONERO_NETWORK.trim()),
+        /**
+         * From `-Px2f.modSigningPublic`, `-Px2f.feeWallet`, `-Px2f.payrollWallet`, `-Px2f.relayUrl`,
+         * `-Px2f.nodeProxyUrl` and `-Px2f.moneroNetwork` (empty when not given). The parameters default to those
+         * BuildConfig fields; tests pass their own values to check the plumbing.
+         */
+        fun fromBuildConfig(
+            modSigningPublic: String = BuildConfig.X2F_MOD_SIGNING_PUBLIC,
+            feeWallet: String = BuildConfig.X2F_FEE_WALLET,
+            payrollWallet: String = BuildConfig.X2F_PAYROLL_WALLET,
+            relayUrl: String = BuildConfig.X2F_RELAY_URL,
+            nodeProxyUrl: String = BuildConfig.X2F_NODE_PROXY_URL,
+            moneroNetwork: String = BuildConfig.X2F_MONERO_NETWORK,
+        ): LiveTradeConfig = LiveTradeConfig(
+            modSigningPublicHex = modSigningPublic.trim(),
+            feeWallets = FeeWallets(feeWallet.trim(), payrollWallet.trim()),
+            relayUrl = relayUrl.trim(),
+            daemon = EscrowDaemonConfig.parse(nodeProxyUrl.trim(), moneroNetwork.trim()),
         )
     }
 }
@@ -220,6 +232,12 @@ class LiveTradeGraph(
     private val onClose: () -> Unit = {},
     /** The process's escrow runs (null: this build or graph runs no escrow party; rooms then show none). */
     val escrowRuns: LiveEscrowRuntime? = null,
+    /**
+     * What each room acts on the escrow through: [escrowRuns], or [EscrowNotConfiguredRuns] when the build's escrow
+     * config was refused (every run is the web's RUNTIME_FAILED and every action refused, never the wallet-direct
+     * path). Null: the room's earlier path ([create] gives null only to a graph without a party vault).
+     */
+    val roomEscrowRuns: EscrowRunSource? = escrowRuns,
     /** The one LocalEscrowStore the room and the runtime share; the trade start records into it (null: no start). */
     private val confirmedStore: LocalEscrowStore? = null,
     /** The trade start's escrow hand-off (default: [escrowRuns]' starter; tests pass their own). */
@@ -442,7 +460,7 @@ class LiveTradeGraph(
             rulingVerifier = rulingVerifier,
             payoutPins = payoutPins,
             scope = scope,
-            escrowRuns = escrowRuns,
+            escrowRuns = roomEscrowRuns,
         )
     }
 
@@ -535,8 +553,10 @@ class LiveTradeGraph(
             val wallet = lazy(walletFactory)
             val localStore = LocalEscrowStore(escrowVault) // one store (one lock) for the room and the runtime
             val pins = PayoutPinStore(pinVault)
-            // The escrow party runs only with a complete build config, a relay and a durable vault (fail closed).
-            val runtime = if (partyVault != null && config.complete && (transports != null || config.escrowRunnable)) {
+            // The escrow party runs only with a complete build config, a relay, a node proxy and network, and a durable
+            // vault (fail closed).
+            val runnable = config.complete && (transports != null || config.escrowRunnable)
+            val runtime = if (partyVault != null && runnable) {
                 LiveEscrowRuntime(
                     EscrowRuntimeDeps(
                         api = api.asEscrowRuntimeApi(),
@@ -547,12 +567,17 @@ class LiveTradeGraph(
                         transports = transports ?: EscrowTransportFactory.relay(config.relayUrl),
                         modSigningPublicHex = config.modSigningPublicHex,
                         feeWallets = config.feeWallets,
+                        // escrowRunnable has a daemon; only an injected transport (tests) can run without one.
+                        network = config.daemon?.network ?: MoneroNetwork.MAINNET,
                     ),
                     scope,
                 )
             } else {
                 null
             }
+            // A complete build whose relay or daemon config was refused: an explicit "escrow not configured" state
+            // (web RUNTIME_FAILED), never a silent fall back to the room's wallet-direct path.
+            val roomRuns: EscrowRunSource? = runtime ?: if (partyVault != null && config.complete && !runnable) EscrowNotConfiguredRuns else null
             val streamClient = if (connector == null) X2fEventStream.createHttpClient() else null
             val stream = X2fEventStream(connector ?: KtorSseConnector(streamClient!!, baseUrlProvider, cookies::cookieHeaderFor))
             return LiveTradeGraph(
@@ -566,6 +591,7 @@ class LiveTradeGraph(
                 startStream = { stream.start(scope) },
                 newRoomScope = { CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job])) },
                 escrowRuns = runtime,
+                roomEscrowRuns = roomRuns,
                 confirmedStore = localStore,
                 onClose = {
                     stream.stop()
