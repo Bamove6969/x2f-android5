@@ -153,7 +153,7 @@ data class CheckedWallets(val listed: List<PickWallet>, val addressSwapped: Bool
 /**
  * Quote.tsx: a listed wallet that is a swap of an address typed on this device (walletRecord.ts
  * `matchesRecord`: another address for a recorded id, or a look-alike ending) is not offered or picked,
- * even as the default.
+ * even as the default. Throws when the device's records cannot be read (the wallet load fails, Trade off).
  */
 fun checkedWalletsOf(wallets: List<PickWallet>, records: WalletRecords): CheckedWallets {
     val listed = wallets.filter { records.matchesRecord(it.id, it.address) }

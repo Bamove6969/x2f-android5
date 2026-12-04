@@ -65,6 +65,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -515,10 +516,14 @@ class LiveQuoteFlowTest {
 
     private class MemVault : WalletRecordVault {
         val map = mutableMapOf<String, String>()
-        @Volatile var fail = false
-        override fun read(key: String): String? = if (fail) error("keystore") else map[key]
+        @Volatile var failReads = false
+        @Volatile var failWrites = false
+        var fail: Boolean
+            get() = failReads && failWrites
+            set(v) { failReads = v; failWrites = v }
+        override fun read(key: String): String? = if (failReads) error("keystore") else map[key]
         override fun write(key: String, value: String) {
-            if (fail) error("keystore")
+            if (failWrites) error("keystore")
             map[key] = value
         }
     }
@@ -548,9 +553,57 @@ class LiveQuoteFlowTest {
         val again = WalletRecordStore(vault)
         assertFalse(again.matchesRecord(W1, addr('C', "QWE789")))
         assertFalse(again.toString().contains("XYZ123"))
-        // The vault failing: what this process recorded is still checked (memory), never "no records".
+        // The vault failing: no answer at all, never "no records" (fails closed).
         vault.fail = true
-        assertFalse(store.matchesRecord(W2, addr('C', "XYZ123")))
+        assertThrows(Exception::class.java) { store.matchesRecord(W2, addr('C', "XYZ123")) }
+        assertThrows(Exception::class.java) { store.matchesRecord(W2, addr('C', "QWE789")) }
+        Unit
+    }
+
+    @Test
+    fun walletRecords_aNewStoreWhoseReadThrows_failsTheWallets_andTrustsNoLookAlike() = runBlocking {
+        val vault = MemVault()
+        WalletRecordStore(vault).recordTypedAddress(W3, addr('B', ADDRESS.takeLast(6)))
+        // A new process: the vault read throws. The look-alike of the address typed here is not trusted...
+        vault.failReads = true
+        val fresh = WalletRecordStore(vault)
+        assertThrows(Exception::class.java) { fresh.matchesRecord(W1, ADDRESS) }
+        assertThrows(Exception::class.java) { checkedWalletsOf(pickWalletsOf(listOf(wallet(W1))), fresh) }
+        // ...and the quote's wallets fail, so there is no take.
+        val vm = vm(FakeApi(), records = fresh)
+        vm.setText("412.50")
+        awaitTrue("wallets failed") { vm.state.value.wallets == QuoteLoad.Failed }
+        assertNull(vm.view().takeQuote)
+        assertFalse(vm.view().addressSwapped)
+        vm.close()
+        // An entry that does not decode is unreadable too, never "no records".
+        vault.failReads = false
+        vault.map[WalletRecordStore.KEY] = "not json"
+        assertThrows(Exception::class.java) { WalletRecordStore(vault).matchesRecord(W1, ADDRESS) }
+        Unit
+    }
+
+    @Test
+    fun walletRecords_aRecordDuringAFailingRead_leavesTheEarlierRecordsIntact() = runBlocking {
+        val vault = MemVault()
+        val first = addr('B', "XYZ123")
+        WalletRecordStore(vault).recordTypedAddress(W1, first)
+        val before = vault.map.toMap()
+        // The read fails while another address is recorded: nothing is written, and the caller is told.
+        vault.failReads = true
+        val store = WalletRecordStore(vault)
+        assertThrows(Exception::class.java) { runBlocking { store.recordTypedAddress(W2, addr('C', "QWE789")) } }
+        assertThrows(Exception::class.java) { runBlocking { store.recordStagedAddress(addr('D', "QQQ999")) } }
+        assertEquals(before, vault.map)
+        // Read back later, the earlier record still guards W1 and its ending.
+        vault.failReads = false
+        val later = WalletRecordStore(vault)
+        assertFalse(later.matchesRecord(W1, addr('C', "QWE789")))
+        assertFalse(later.matchesRecord(W2, addr('C', "XYZ123")))
+        // A failed write is surfaced too.
+        vault.failWrites = true
+        assertThrows(Exception::class.java) { runBlocking { later.recordTypedAddress(W3, addr('E', "RTY456")) } }
+        assertEquals(before, vault.map)
     }
 
     @Test

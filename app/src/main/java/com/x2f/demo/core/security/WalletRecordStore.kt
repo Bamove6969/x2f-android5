@@ -15,29 +15,48 @@ import kotlinx.serialization.json.Json
  * Still trusted, as on the web: a wallet added on another device or before this check, and any address
  * whose ending differs from every address typed here (the screen shows a different ending).
  *
- * Kept in the Android Keystore vault (KeystoreVault, AES-256-GCM: CLAUDE.md, never plaintext on disk), in
- * memory as the fallback when the vault throws. Never sent to the API. Recording an address also pins it
- * as the person's own payout ([PayoutPinStore.pinTypedPayout], web pinTypedPayout).
+ * Kept in the Android Keystore vault (KeystoreVault, AES-256-GCM: CLAUDE.md, never plaintext on disk) and
+ * never sent to the API. Recording an address also pins it as the person's own payout
+ * ([PayoutPinStore.pinTypedPayout], web pinTypedPayout).
+ *
+ * Fails closed (PR #37 re-review). Records that cannot be read are never "no records":
+ *  - a vault read that throws, or an entry that does not decode, makes every check throw, so the quote's
+ *    wallet load fails (QuoteLoad.Failed) and Trade stays off;
+ *  - an entry the Keystore can never decrypt again (corrupt, or sealed with a key that no longer exists:
+ *    [KeystoreVault.getSecretOrThrow] returns null for it) is treated the same: [asWalletRecordVault]
+ *    throws [WalletRecordsUnreadable] while the entry exists. Nothing here clears it, so a device in that
+ *    state cannot take a live quote with a listed wallet; that is the choice, as any wallet could be a
+ *    swap of an address typed here;
+ *  - recording reads first and writes nothing when that read fails (the earlier records are never
+ *    overwritten by "nothing + the new one"), and a failed write is thrown to the caller.
+ * What this process recorded is also held in memory, and checked alongside the vault.
  */
 
 /** The vault the records live in (a fake in tests; [asWalletRecordVault] in production). */
 interface WalletRecordVault {
+    /** The entry under [key], or null when there is none. Throws when an entry exists but cannot be read. */
     fun read(key: String): String?
+
+    /** Stores [value] under [key]; throws when it was not written. */
     fun write(key: String, value: String)
 }
+
+/** The device's wallet records exist but cannot be read (now, or ever again); see WalletRecordStore. */
+class WalletRecordsUnreadable(message: String) : IllegalStateException(message)
 
 fun KeystoreVault.asWalletRecordVault(): WalletRecordVault {
     val vault = this
     return object : WalletRecordVault {
-        override fun read(key: String): String? = vault.getSecretOrThrow(key)
-        override fun write(key: String, value: String) = vault.putSecret(key, value)
+        override fun read(key: String): String? =
+            vault.getSecretOrThrow(key) ?: if (vault.contains(key)) throw WalletRecordsUnreadable("wallet records undecryptable") else null
+        override fun write(key: String, value: String) = vault.putSecret(key, value, sync = true)
         override fun toString(): String = "KeystoreWalletRecordVault"
     }
 }
 
 /** What the quote asks of the records (walletRecord.ts `matchesRecord`). */
 fun interface WalletRecords {
-    /** False when this wallet's listed [address] is a swap of an address typed on this device. */
+    /** False when this wallet's listed [address] is a swap of an address typed on this device; throws when that cannot be known. */
     fun matchesRecord(id: String, address: String): Boolean
 }
 
@@ -53,49 +72,52 @@ class WalletRecordStore(
     private val memoryIds = LinkedHashMap<String, String>()
     private val memoryStaged = LinkedHashSet<String>()
 
-    private fun stored(): Records = try {
+    /** The vault's records; none only when there is no entry. Throws when the entry cannot be read or decoded. */
+    private fun stored(): Records =
         vault.read(KEY)?.let { JSON.decodeFromString(Records.serializer(), it) } ?: Records()
-    } catch (_: Exception) {
-        Records() // unreadable: memory below is what this process knows
-    }
 
-    private fun save(r: Records) {
-        try {
-            vault.write(KEY, JSON.encodeToString(Records.serializer(), r))
-        } catch (_: Exception) {
-            // Memory still remembers it for this process.
-        }
-    }
+    private fun save(r: Records) = vault.write(KEY, JSON.encodeToString(Records.serializer(), r))
 
-    /** Records that [address] (trimmed, as sent) was typed on this device for the wallet [id], and pins it. */
+    /**
+     * Records that [address] (trimmed, as sent) was typed on this device for the wallet [id], and pins it.
+     * Throws when the records could not be read (nothing is written then) or the write failed; the pin
+     * and this process's memory of it are kept either way.
+     */
     suspend fun recordTypedAddress(id: String, address: String) {
-        synchronized(lock) {
-            memoryIds[id] = address
-            val r = stored()
-            save(r.copy(ids = r.ids + (id to address)))
+        try {
+            synchronized(lock) {
+                memoryIds[id] = address
+                val r = stored()
+                save(r.copy(ids = r.ids + (id to address)))
+            }
+        } finally {
+            pins?.pinTypedPayout(address)
         }
-        pins?.pinTypedPayout(address)
     }
 
-    /** Records [address] typed here for an add staged for review (no id yet), and pins it. */
+    /** Records [address] typed here for an add staged for review (no id yet), and pins it. Throws as [recordTypedAddress]. */
     suspend fun recordStagedAddress(address: String) {
-        synchronized(lock) {
-            memoryStaged += address
-            val r = stored()
-            if (address !in r.staged) save(r.copy(staged = r.staged + address))
+        try {
+            synchronized(lock) {
+                memoryStaged += address
+                val r = stored()
+                if (address !in r.staged) save(r.copy(staged = r.staged + address))
+            }
+        } finally {
+            pins?.pinTypedPayout(address)
         }
-        pins?.pinTypedPayout(address)
     }
 
-    /** Every address typed on this device, with or without an id. */
+    /** Every address typed on this device, with or without an id. Throws when the records cannot be read. */
     fun recordedAddresses(): Set<String> = synchronized(lock) {
         val r = stored()
         memoryIds.values.toSet() + memoryStaged + r.ids.values + r.staged
     }
 
-    /** The address typed on this device for wallet [id], or null when none was recorded here. */
-    fun typedAddressOf(id: String): String? = synchronized(lock) { memoryIds[id] ?: stored().ids[id] }
+    /** The address typed on this device for wallet [id], or null when none was recorded here. Throws as [recordedAddresses]. */
+    fun typedAddressOf(id: String): String? = synchronized(lock) { stored().ids[id] ?: memoryIds[id] }
 
+    /** Throws when the records cannot be read: the caller must not trust the wallet then (fails closed). */
     override fun matchesRecord(id: String, address: String): Boolean {
         val typed = typedAddressOf(id)
         if (typed != null && typed != address) return false
