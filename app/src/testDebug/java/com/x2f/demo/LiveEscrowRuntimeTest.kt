@@ -2064,6 +2064,60 @@ class LiveEscrowRuntimeTest {
         assertFalse(b.status.value.intentKind == "mutual-cancel")
     }
 
+    /** The run's own save (private `persist`), as a tick or a signals seq calls it: it queues on the run's save lock. */
+    private suspend fun saveRun(run: TradeEscrowRun) {
+        val m = TradeEscrowRun::class.java.getDeclaredMethod("persist", kotlin.coroutines.Continuation::class.java).apply { isAccessible = true }
+        kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<Any?> { c -> m.invoke(run, c) }
+    }
+
+    @Test
+    fun aSaveQueuedBehindAFailedCancelSaveNeverStoresTheTap() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        val signalsChannel = ChatProtocolV2.channelFor(code, "signals")
+        val modSocket = relay.open(signalsChannel, ChatRole.MOD)
+        val guard = com.x2f.demo.core.crypto.ChatReplayGuard(signalsChannel)
+        fund()
+        val runKey = EscrowRunStore.KEY_PREFIX + code
+        // The tap's own save is held (a slow disk) and then fails; every other write goes through.
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val failing = java.util.concurrent.atomic.AtomicBoolean()
+        buyer.vault.beforeWrite = { k, v ->
+            if (k == runKey && "buyer-cancel" in v && failing.compareAndSet(false, true)) {
+                entered.countDown()
+                release.await(20, java.util.concurrent.TimeUnit.SECONDS)
+                throw java.io.IOException("write failed")
+            }
+        }
+        // A save queued on the lock meanwhile (web: "one already queued behind the failed one"); the gate lets it run
+        // as soon as the failed save lets go of the lock, before the tap returns.
+        val queuedDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        b.tapSaveFailedGate = { queuedDone.await() }
+        val tap = kotlinx.coroutines.CompletableDeferred<Throwable?>()
+        launch(Dispatchers.Default) { tap.complete(runCatching { b.act(EscrowRunAction.BuyerCancel) }.exceptionOrNull()) }
+        until("the tap's save is under way") { entered.count == 0L }
+        launch(Dispatchers.Default) {
+            saveRun(b)
+            queuedDone.complete(Unit)
+        }
+        release.countDown()
+        assertEquals("not-saved", (tap.await() as? EscrowRunRefused)?.reason)
+        assertTrue("the queued save ran", queuedDone.isCompleted)
+        // Neither the queued save nor the restored record's save stored the tap, and trade.cancel never left.
+        assertFalse(buyer.record()!!.intent?.kind == "buyer-cancel")
+        assertFalse(b.status.value.intentKind == "buyer-cancel")
+        b.tapSaveFailedGate = null
+        buyer.vault.beforeWrite = null
+        delay(400)
+        assertFalse(buyer.record()!!.intent?.kind == "buyer-cancel")
+        assertFalse("buyer trade.cancel" in modSignals(modSocket, guard))
+        // Once the disk is back, the same tap is saved and sent.
+        b.act(EscrowRunAction.BuyerCancel)
+        assertEquals("buyer-cancel", buyer.record()!!.intent!!.kind)
+    }
+
     @Test
     fun acceptingAMutualCancelIsSavedFirstAndBuiltOnlyOnceTheTradeSettlesAsOne() = bounded {
         val buyer = Device(ChatRole.BUYER)

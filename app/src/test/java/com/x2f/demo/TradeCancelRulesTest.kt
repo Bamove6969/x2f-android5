@@ -344,4 +344,46 @@ class TradeCancelRulesTest {
         until("asked again") { p.asked.size == 2 }
         f.stop()
     }
+
+    @Test
+    fun aNewRefundStartsFromNoCountSoAnEarlierTxsCountNeverMakesConfirmReady() = runBlocking {
+        // The first tx reaches its target; the second refund's poll is refused (4xx: it stops, nothing is set).
+        val p = Poll(listOf(HttpStatusCode.OK to """{"confirmations":10,"target":10}""", HttpStatusCode.Forbidden to """{"error":"not-participant"}"""))
+        val f = flow(p)
+        f.onTrade(refunded)
+        until("the first tx's count") { p.state.confirmations == TradeConfirmationsDto(10, 10) }
+        val next = t(role = "seller", state = "refunded", settling = "buyer-cancel", txHash = "bb")
+        f.onTrade(next)
+        // Reset as the key changes, before any answer for the new tx.
+        assertNull(p.state.confirmations)
+        until("asked for the new tx") { p.asked.size == 2 }
+        delay(50)
+        assertNull(p.state.confirmations)
+        assertFalse(TradeCancelRules.sellerConfirmReady(next.copy(cancelConfirmableAt = null), p.state.confirmations))
+        // The same key again keeps what it has (no reset without a new poll).
+        p.state = p.state.copy(confirmations = TradeConfirmationsDto(3, 10))
+        f.onTrade(next)
+        assertEquals(TradeConfirmationsDto(3, 10), p.state.confirmations)
+        f.stop()
+    }
+
+    @Test
+    fun tradesAppliedFromManyThreadsAtOnceStartOnePollPerKey() = runBlocking {
+        // Each poll asks once and stops (4xx), so the number of asks is the number of polls started.
+        val p = Poll(listOf(HttpStatusCode.Forbidden to """{"error":"not-participant"}"""))
+        val f = flow(p)
+        val rounds = 40
+        val threads = 8
+        for (round in 1..rounds) {
+            f.stop()
+            val barrier = java.util.concurrent.CyclicBarrier(threads)
+            val workers = (1..threads).map { Thread { barrier.await(); f.onTrade(refunded) }.apply { start() } }
+            workers.forEach { it.join(30_000) }
+            until("round $round asked") { p.asked.size >= round }
+        }
+        delay(100)
+        assertEquals(rounds, p.asked.size)
+        f.stop()
+    }
+
 }
