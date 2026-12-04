@@ -37,6 +37,7 @@ import com.x2f.demo.core.escrow.PolicyTrade
 import com.x2f.demo.core.escrow.SettledCheck
 import com.x2f.demo.core.escrow.SettledExpected
 import com.x2f.demo.core.escrow.SettledProof
+import com.x2f.demo.core.escrow.restoredForRun
 import com.x2f.demo.core.escrow.SignalDeal
 import com.x2f.demo.core.escrow.SignalType
 import com.x2f.demo.core.escrow.SignalsChannel
@@ -545,6 +546,10 @@ class TradeEscrowRun internal constructor(
             sizeAtomic = deal.takeAmountAtomic,
             fundedSeen = false,
         ).also { r -> runStore.save(r) } // the identity is stored before it is ever registered
+        // Web run() (Plan 6 Task 18): a record restored from a backup runs only as restoredForRun makes it (a fresh
+        // export/import round before any build or co-sign, both seqs past the lost device's, R26), stored before
+        // anything else runs.
+        if (stored?.restored == true) rec = withContext(deps.ioDispatcher) { restoredForRun(deps.vault, stored) }
         // Web run(): a record stopped for good stays stopped; an escrow-failed alarm for an unproven settlement stays
         // shown, but the run goes on (read-only: [tickLocked] does nothing but the proof) for its recheck window.
         current().failed?.let { failed ->
