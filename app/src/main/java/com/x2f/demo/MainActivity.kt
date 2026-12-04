@@ -186,6 +186,7 @@ import com.x2f.demo.ui.screens.AddWalletScreen
 import com.x2f.demo.ui.screens.rememberAddWalletViewModel
 import com.x2f.demo.core.state.liveAddWalletOffered
 import com.x2f.demo.core.state.quoteDraftPicking
+import com.x2f.demo.core.state.liveAddWalletShown
 import com.x2f.demo.core.state.LiveOffersQuery
 import com.x2f.demo.core.state.LiveQuoteTarget
 import com.x2f.demo.core.state.LiveQuoteViewModel
@@ -788,11 +789,15 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             )
                         }
                     }
-                    DemoRoute.LIVE_ADD_WALLET -> {
+                    DemoRoute.LIVE_ADD_WALLET -> if (!liveAddWalletShown(appState.liveMode, signedIn, liveQuoteTarget != null)) {
+                        // Only from a live quote, signed in (the screen directory, a stale back stack: nothing to add to).
+                        LiveTradeStartPlaceholder(onBack = { popBack() })
+                    } else {
                         val vm = rememberAddWalletViewModel(appViewModel.endpoints, appViewModel.walletRecords)
                         LaunchedEffect(addWalletSession) { vm.open(addWalletSession) }
                         AddWalletScreen(
                             vm = vm,
+                            session = addWalletSession,
                             onUsable = { id ->
                                 // Back on the quote (a new view model reads the list again), this wallet picked for the trade.
                                 liveQuoteDraft = quoteDraftPicking(liveQuoteDraft, liveQuoteTarget, id)
@@ -1221,6 +1226,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                             .fillMaxWidth()
                                             .clickable {
                                                 showDirectory = false
+                                                // Each opening of Add a new address is a new form (never an earlier one's wallet).
+                                                if (route == DemoRoute.LIVE_ADD_WALLET) addWalletSession += 1
                                                 navigate(route)
                                             },
                                     ) {
