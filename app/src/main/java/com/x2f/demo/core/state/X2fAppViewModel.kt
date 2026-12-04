@@ -86,7 +86,7 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     /** The live trade room's dependencies (one stream, one PayoutPinStore), on [endpoints] and [cookies]. */
-    private val liveTradeLazy = lazy { LiveTradeGraph.create(vault, endpoints, cookies, ::usedServerUrl, viewModelScope) }
+    private val liveTradeLazy = lazy { LiveTradeGraph.create(vault, endpoints, cookies, ::usedServerUrl, viewModelScope, application.noBackupFilesDir) }
     val liveTrade: LiveTradeGraph by liveTradeLazy
 
     /** The payout addresses typed on this device (Keystore vault), checked against the API's wallet list by the live quote. */

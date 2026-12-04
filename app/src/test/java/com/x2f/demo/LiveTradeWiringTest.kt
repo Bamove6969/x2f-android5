@@ -550,6 +550,36 @@ class LiveTradeWiringTest {
     }
 
     @Test
+    fun create_runsTheEscrowPartyOnlyWithTheBuildsNodeProxyAndNetwork() {
+        // web workerConfig: without VITE_NODE_PROXY_URL / VITE_MONERO_NETWORK the escrow runtime never starts.
+        val party = object : com.x2f.demo.core.escrow.SignalsVault {
+            val values = mutableMapOf<String, String>()
+            override fun read(key: String): String? = values[key]
+            override fun contains(key: String): Boolean = values.containsKey(key)
+            override fun write(key: String, value: String) {
+                values[key] = value
+            }
+        }
+        val relay = CONFIG.copy(relayUrl = "wss://relay.x2f.example")
+        val daemon = com.x2f.demo.core.escrow.EscrowDaemonConfig.parse("https://node.x2f.example", "mainnet")
+        for ((config, runs) in listOf(relay to false, relay.copy(daemon = daemon) to true, CONFIG.copy(daemon = daemon) to false)) {
+            val g = LiveTradeGraph.create(
+                pinVault = PayoutPinStoreTest.FakePinVault(),
+                escrowVault = vault,
+                api = api(),
+                cookies = X2fCookieJar(),
+                baseUrlProvider = { "https://x2f.example" },
+                scope = scope,
+                config = config,
+                connector = { _, _ -> awaitCancellation() },
+                partyVault = party,
+            )
+            assertEquals(config.toString(), runs, g.escrowRuns != null)
+            g.close()
+        }
+    }
+
+    @Test
     fun create_wiresOneStreamAndOnePinStore_andCloseStopsThem() {
         val connects = Collections.synchronizedList(mutableListOf<String?>())
         val pinVault = PayoutPinStoreTest.FakePinVault()
