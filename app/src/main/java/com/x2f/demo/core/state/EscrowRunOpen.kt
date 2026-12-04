@@ -20,7 +20,8 @@ internal const val ESCROW_OPEN_RETRY_MAX_MS = 60_000L
 /**
  * Review F1: [EscrowRunSource.open] for [code], asked again after a failure (the wait doubles from [firstMs] up to
  * [maxMs]) for as long as the room is open. A failure is never taken for "no run here": until a real answer the purge
- * keeps waiting (fail closed). [onFailure] runs after each failed open (the room shows it has no run yet).
+ * keeps waiting (fail closed). [onFailure] runs after each failed open (the room shows it has no run yet); a failure
+ * of its own is ignored and the loop goes on.
  */
 suspend fun openEscrowRunRetrying(
     source: EscrowRunSource,
@@ -38,7 +39,13 @@ suspend fun openEscrowRunRetrying(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            onFailure()
+            // Review N1: a failing onFailure (the room's view refresh) never ends the loop, so it is never an answer.
+            try {
+                onFailure()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
         }
         delay(wait)
         wait = (wait * 2).coerceAtMost(maxMs.coerceAtLeast(1))

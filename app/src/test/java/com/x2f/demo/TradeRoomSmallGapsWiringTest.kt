@@ -1,5 +1,7 @@
 package com.x2f.demo
 
+import com.x2f.demo.core.escrow.ConfirmedDealRecord
+import com.x2f.demo.core.escrow.ConfirmedTradeRecord
 import com.x2f.demo.core.escrow.LocalEscrowStore
 import com.x2f.demo.core.escrow.LocalEscrowVault
 import com.x2f.demo.core.escrow.WalletEngineMode
@@ -14,6 +16,7 @@ import com.x2f.demo.core.state.EscrowRunHandle
 import com.x2f.demo.core.state.EscrowRunPhase
 import com.x2f.demo.core.state.EscrowRunSource
 import com.x2f.demo.core.state.EscrowRunStatus
+import com.x2f.demo.core.state.FailedEscrowRuns
 import com.x2f.demo.core.state.FeeWallets
 import com.x2f.demo.core.state.LiveTradeEventSource
 import com.x2f.demo.core.state.LiveTradeViewModel
@@ -129,6 +132,55 @@ class TradeRoomSmallGapsWiringTest {
         withTimeout(10_000) { while (vm.selfDestruct?.gone?.value != true) delay(10) }
         assertEquals(4, runs.asks.get())
         assertFalse(vault.entries.keys.any { it.contains("warned") })
+    }
+
+    /** A vault whose every read throws while [broken] (a locked or failing keystore). */
+    private class FlakyVault : LocalEscrowVault {
+        val values = java.util.concurrent.ConcurrentHashMap<String, String>()
+        @Volatile var broken = false
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        override fun read(key: String): String? {
+            reads.incrementAndGet()
+            if (broken) throw IllegalStateException("vault read failed")
+            return values[key]
+        }
+        override fun contains(key: String): Boolean {
+            if (broken) throw IllegalStateException("vault read failed")
+            return values.containsKey(key)
+        }
+        override fun write(key: String, value: String) { values[key] = value }
+    }
+
+    @Test fun failedRunsOverAVaultThatCannotBeReadPurgeNothingUntilTheVaultAnswers() = runBlocking {
+        // PR #67 review B1: `unavailable` from the confirmed-trade read is no answer, never "no run here".
+        val store = FlakyVault().also { it.broken = true }
+        val (vault, marks) = markedVault()
+        val vm = vm(marks, FailedEscrowRuns(LocalEscrowStore(store)))
+        withTimeout(10_000) { while (vm.state.value.trade == null || store.reads.get() < 5) delay(10) }
+        delay(300)
+        assertFalse(vm.selfDestruct!!.gone.value)
+        assertTrue(vault.entries.keys.any { it.contains("warned") })
+        // The vault reads again and holds no confirmed trade: now that is the answer, and the purge goes on.
+        store.broken = false
+        withTimeout(10_000) { while (vm.selfDestruct?.gone?.value != true) delay(10) }
+    }
+
+    @Test fun failedRunsOverAVaultThatCannotBeReadOpenTheRunOnceItReadsAgain() = runBlocking {
+        val store = FlakyVault()
+        runBlocking {
+            LocalEscrowStore(store).putConfirmed(
+                ConfirmedTradeRecord(code = code, role = "seller", ownAddress = "4OwnAddress", deal = ConfirmedDealRecord("seller", "1000", "USD", "15000", "15000")),
+            )
+        }
+        store.broken = true
+        val (_, marks) = markedVault()
+        val vm = vm(marks, FailedEscrowRuns(LocalEscrowStore(store)))
+        withTimeout(10_000) { while (vm.state.value.trade == null || store.reads.get() < 5) delay(10) }
+        delay(100)
+        assertNull(vm.state.value.escrowRun)
+        assertFalse(vm.selfDestruct!!.gone.value)
+        store.broken = false
+        withTimeout(10_000) { while (vm.state.value.escrowRun?.error != "escrow-failed") delay(10) }
     }
 
     @Test fun anErrorBeforeVerifyingPurgesNothing() = runBlocking {
