@@ -70,6 +70,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -429,6 +430,8 @@ class TradeEscrowRun internal constructor(
     @Volatile private var refusal: String? = null
     /** Web priorHanded: resumePrior handed the saved prior release to this run's party (once per run). */
     @Volatile private var priorHanded = false
+    /** The main loop's one waker ([poke]). */
+    private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     /** Web `this.instructions`: the last check of the view's payment instructions; null while the view has none. */
     @Volatile private var instructions: InstructionsCheck? = null
@@ -647,8 +650,13 @@ class TradeEscrowRun internal constructor(
         if (!alarm) current().intent?.let { i -> if (!i.done) i.outcome?.toOutcome()?.let { settle(it) } }
         while (!halted) {
             tick()
-            delay(deps.pollMs)
+            withTimeoutOrNull(deps.pollMs) { wake.receive() }
         }
+    }
+
+    /** Web poke(): the main loop's next tick runs now instead of after [EscrowRuntimeDeps.pollMs]. */
+    private fun poke() {
+        wake.trySend(Unit)
     }
 
     private suspend fun <T> retrying(call: suspend () -> T): T? {
@@ -1561,7 +1569,9 @@ class TradeEscrowRun internal constructor(
             throw e
         } catch (_: Exception) {
             if (!halted) fail("escrow-failed", retryable = true)
+            return
         }
+        poke()
     }
 
     private fun absorbPaid(r: EscrowRunRecord, amount: BigInteger, total: BigInteger): EscrowRunRecord {
@@ -1697,7 +1707,7 @@ class TradeEscrowRun internal constructor(
     private fun refresh() {
         val v = view
         val r = current()
-        val amount = v?.let { acceptedAmount(it) }
+        val amount = deviceAcceptedAmount() // web emit(): this device's own accepted amount
         val i = r.intent
         val handed = i?.outcome?.toOutcome()?.let { o -> runCatching { channel?.party?.settleSent(o) }.getOrNull() } ?: false
         val f = lastFunds
@@ -1813,6 +1823,9 @@ class TradeEscrowRun internal constructor(
                         paidSeen = true,
                         // A tap at the prior amount while the rebind is untaken binds the release back to it.
                         releaseBoundAtomic = if (it.releasePrior != null) amount.toString() else it.releaseBoundAtomic,
+                        // No cancel after "I've paid" (web Task 39 review I2): a cancel tapped earlier and not yet
+                        // settled is dropped, so this device never goes on signing it in `paid`.
+                        intent = it.intent?.takeUnless { x -> !x.done && (x.kind == "buyer-cancel" || x.kind == "mutual-cancel") },
                     )
                 }
                 try {
