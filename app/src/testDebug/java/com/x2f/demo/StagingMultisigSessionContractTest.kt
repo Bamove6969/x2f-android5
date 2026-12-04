@@ -12,6 +12,9 @@ class StagingMultisigSessionContractTest : MultisigSessionContract() {
 
     override suspend fun resume(saved: SavedMultisigSession): MultisigSession = StagingMultisigSession.resume(saved)
 
+    // Its round state is in the cache (tools/party-vectors' format): a keys-only save is bad-saved-session here.
+    override val resumesFromKeysOnly = false
+
     override fun signerOf(prepared: String): String = prepared.removePrefix("StagingMsigR1")
 
     override fun isEscrowAddress(address: String): Boolean =

@@ -1065,6 +1065,13 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     DemoRoute.SELF_DESTRUCT -> SelfDestructScreen(::navigate, ::popBack)
                     DemoRoute.MAINTENANCE -> MaintenanceScreen(::navigate, ::popBack)
                     DemoRoute.CANT_DO_THAT -> CantDoThatScreen(::navigate, ::popBack)
+                    DemoRoute.ESCROW_BACKUP -> if (!appState.liveMode || !signedIn) {
+                        // Backups are the live account owner's (the API answers a member's session 403 owner-only).
+                        LiveTradeStartPlaceholder(onBack = { popBack() })
+                    } else {
+                        val model = remember(appState.serverUrl) { com.x2f.demo.core.state.EscrowBackupModel(appViewModel.escrowBackup) }
+                        com.x2f.demo.ui.screens.EscrowBackupScreen(model = model, onBack = { popBack() })
+                    }
 
                     // 5. Wallets, Liens & Account (8)
                     DemoRoute.WALLETS -> WalletsScreen(

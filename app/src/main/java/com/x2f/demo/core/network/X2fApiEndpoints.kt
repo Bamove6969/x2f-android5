@@ -1962,6 +1962,7 @@ class X2fApiEndpoints(
     val webauthn = WebAuthnApi(traderTransport)
     val account = AccountAuthApi(traderTransport)
     val staff = StaffApi(staffTransport)
+    val escrowBackup = EscrowBackupApi(traderTransport)
 
     fun close() = client.close()
 }
@@ -1975,3 +1976,41 @@ val X2fApiException.retryAfterSeconds: Long?
         is X2fApiError.LienBusy -> e.retryAfterSeconds
         else -> body?.raw?.get("retryAfterSeconds")?.let { (it as? JsonPrimitive)?.longOrNull }
     }
+
+/** One of the account's PGP keys the API offers for backups (a candidate only: the device encrypts to its pin). */
+@Serializable
+data class EscrowBackupKeyDto(val fingerprint: String, val publicKey: String) {
+    override fun toString(): String = "EscrowBackupKeyDto($fingerprint)"
+}
+
+@Serializable
+data class EscrowBackupKeysDto(val keys: List<EscrowBackupKeyDto> = emptyList())
+
+/** A stored backup: the armored PGP message (ciphertext only) and its version. */
+@Serializable
+data class EscrowBackupDto(val armored: String, val version: Long) {
+    override fun toString(): String = "EscrowBackupDto(version=$version)"
+}
+
+/**
+ * The escrow-key backup routes (web backup.ts httpBackupApi; API apps/api/src/trades/backupRoutes.ts), the
+ * account owner only (a member's session gets 403 `owner-only`).
+ */
+class EscrowBackupApi internal constructor(private val t: X2fTransport) {
+    /** `GET /v1/account/escrow-backup-key`: the account's usable PGP public keys (untrusted candidates). */
+    suspend fun keys(): List<EscrowBackupKeyDto> = t.get(seg("v1", "account", "escrow-backup-key"), EscrowBackupKeysDto.serializer()).keys
+
+    /**
+     * `PUT /v1/trades/:code/escrow-backup { armored, version }`: 204; 409 `backup-version-stale` for a version not
+     * above the stored one, 413 `backup-too-large`.
+     */
+    suspend fun put(code: String, armored: String, version: Long) {
+        t.sendUnit(HttpMethod.Put, seg("v1", "trades", code, "escrow-backup"), t.encode(EscrowBackupDto.serializer(), EscrowBackupDto(armored, version)))
+    }
+
+    /** `GET /v1/trades/:code/escrow-backup`: this side's latest, or null on 204 (none). */
+    suspend fun get(code: String): EscrowBackupDto? {
+        val answer = t.exchange(HttpMethod.Get, seg("v1", "trades", code, "escrow-backup"))
+        return if (answer.status == 204 || answer.text.isBlank()) null else t.decode(EscrowBackupDto.serializer(), answer)
+    }
+}
