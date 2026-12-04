@@ -92,6 +92,13 @@ android {
         jvmTarget = "17"
     }
 
+    packaging {
+        resources {
+            // bcprov, bcutil and bcpg each carry the same multi-release OSGi manifest; none is read at run time.
+            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -126,6 +133,11 @@ dependencies {
     // Poly1305 from Bouncy Castle's lightweight API only (no JCA provider is registered). Pure Java, so
     // the same code runs on the device and in plain JVM unit tests. 1.79: Ed25519 verify fix CVE-2024-30172.
     implementation("org.bouncycastle:bcprov-jdk18on:1.79")
+
+    // Escrow-key backup (core/escrow/EscrowBackup.kt, web apps/web/src/escrow/backup.ts): OpenPGP public-key
+    // encryption to the user's pinned key, through Bouncy Castle's lightweight Bc* OpenPGP API only (no JCA provider
+    // registered), the same release as bcprov above.
+    implementation("org.bouncycastle:bcpg-jdk18on:1.79")
 
     // Ktor HTTP Client (OkHttp engine) for @x2f/api
     val ktorVersion = "2.3.12"
