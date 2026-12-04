@@ -245,6 +245,8 @@ class LiveTradeGraph(
     private val storeRetryMs: Long = STORE_RETRY_FIRST_MS,
     /** Runs in the store loop after it decided to end (tests hold it open there). */
     private val onStoreLoopExit: suspend () -> Unit = {},
+    /** The seller's funding marks, one store for every room (KeystoreVault through the party vault in production). */
+    private val fundMarks: FundMarkStore = FundMarkStore(),
 ) {
     private enum class StoreOutcome { Stored, Again, Refused }
 
@@ -460,6 +462,7 @@ class LiveTradeGraph(
             payoutPins = payoutPins,
             scope = scope,
             escrowRuns = runSource,
+            fundMarks = fundMarks,
         )
     }
 
@@ -592,6 +595,7 @@ class LiveTradeGraph(
                 escrowRuns = runtime,
                 runSource = runtime ?: failed,
                 confirmedStore = localStore,
+                fundMarks = FundMarkStore(partyVault),
                 onClose = {
                     stream.stop()
                     streamClient?.close()
