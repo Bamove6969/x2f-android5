@@ -53,6 +53,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -379,7 +380,9 @@ class EscrowBackupTest {
         var fail: Throwable? = null
         var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         override suspend fun backupKeys(): List<BackupKey> = keys.also { keyReads++ }
+        var attempts = 0
         override suspend fun putBackup(code: String, armored: String, version: Long) {
+            attempts++
             gate?.await()
             fail?.let { throw it }
             puts += Triple(code, armored, version)
@@ -400,7 +403,7 @@ class EscrowBackupTest {
     private fun status(s: Int) = X2fApiException(s, X2fApiError.Unparsed(s), null as ApiErrorBody?, "PUT", "/x")
 
     @Test
-    fun uploadsOnlyToThePinnedKeyTheApiStillOffers() = runTest {
+    fun uploadsOnlyToThePinnedKeyTheApiStillOffers() = runTest(timeout = 2.minutes) {
         val api = Api()
         var pinned: String? = null
         val up = uploader(api, pin = { pinned })
@@ -421,7 +424,7 @@ class EscrowBackupTest {
     }
 
     @Test
-    fun aSaveWhileOneRunsAsksForExactlyOneMore() = runTest {
+    fun aSaveWhileOneRunsAsksForExactlyOneMore() = runTest(timeout = 2.minutes) {
         val api = Api().also { it.gate = kotlinx.coroutines.CompletableDeferred() }
         val up = uploader(api)
         up.schedule(code)
@@ -434,7 +437,7 @@ class EscrowBackupTest {
     }
 
     @Test
-    fun anUnchangedTradeIsSkippedOnlyWhenNoSaveAskedForIt() = runTest {
+    fun anUnchangedTradeIsSkippedOnlyWhenNoSaveAskedForIt() = runTest(timeout = 2.minutes) {
         val api = Api()
         val ledger = Ledger()
         val up = uploader(api, ledger)
@@ -457,7 +460,7 @@ class EscrowBackupTest {
     }
 
     @Test
-    fun aFailedUploadIsRetriedWithBackoffAndADeterministicOneWaitsForTheNextSave() = runTest {
+    fun aFailedUploadIsRetriedWithBackoffAndADeterministicOneWaitsForTheNextSave() = runTest(timeout = 2.minutes) {
         val api = Api().also { it.fail = status(503) }
         val up = uploader(api)
         up.schedule(code)
@@ -475,8 +478,10 @@ class EscrowBackupTest {
         runCurrent()
         advanceTimeBy(BACKUP_RETRY_MS + 1)
         runCurrent()
+        val tried = api.attempts
         advanceTimeBy(2 * BACKUP_RETRY_MS - 2)
         runCurrent()
+        assertEquals("no attempt within twice the first wait", tried, api.attempts)
         api.fail = null
         assertEquals(1, api.puts.size)
         advanceTimeBy(3)
@@ -502,7 +507,7 @@ class EscrowBackupTest {
     }
 
     @Test
-    fun everyEscrowWriteOfATradeSchedulesItsBackup() = runTest {
+    fun everyEscrowWriteOfATradeSchedulesItsBackup() = runTest(timeout = 2.minutes) {
         val api = Api()
         val inner = device()
         lateinit var up: EscrowBackupUploader
