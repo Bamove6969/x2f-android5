@@ -34,6 +34,10 @@ import java.util.Collections
 
 /** Blocked.tsx and blockApi.ts, ported (BlockedUsers.kt). */
 class BlockedUsersTest {
+    /** A hang (a mutant that loops) fails the test instead of holding the build. */
+    @get:org.junit.Rule
+    val timeout: org.junit.rules.Timeout = org.junit.rules.Timeout.seconds(30)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
     private class Fake : BlockedApi {

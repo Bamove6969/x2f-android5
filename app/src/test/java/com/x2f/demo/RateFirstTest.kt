@@ -39,6 +39,10 @@ import java.util.Collections
 
 /** RateFirstSheet.tsx `RateFirst`, ReviewCard.tsx and review/api.ts, ported (RateFirst.kt). */
 class RateFirstTest {
+    /** A hang (a mutant that loops) fails the test instead of holding the build. */
+    @get:org.junit.Rule
+    val timeout: org.junit.rules.Timeout = org.junit.rules.Timeout.seconds(30)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
     private fun pr(code: String, who: String = "alice") = PendingReview(code, who, "2026-11-30T00:00:00.000Z")
@@ -111,14 +115,16 @@ class RateFirstTest {
         f.setStars(9)
         assertEquals(5, f.shownCard()!!.stars)
         f.setStars(4)
+        // Tapped in an order that is neither the board's nor its reverse.
+        f.togglePhrase("Would trade again")
         f.togglePhrase("Slow")
-        f.togglePhrase("Friendly")
         f.togglePhrase("Not a phrase")
         f.togglePhrase("Clear instructions")
         f.togglePhrase("Clear instructions")
+        f.togglePhrase("Friendly")
         f.setNote("  quick\r\nand clear  ")
         f.submit()
-        assertEquals(ReviewInput.Rated(4, listOf("Friendly", "Slow"), "quick and clear"), api.inputs.single())
+        assertEquals(ReviewInput.Rated(4, listOf("Friendly", "Would trade again", "Slow"), "quick and clear"), api.inputs.single())
         // T2 next: a fresh card for the other trade, rating a seller.
         val c2 = f.shownCard()!!
         assertEquals("T2", c2.code)

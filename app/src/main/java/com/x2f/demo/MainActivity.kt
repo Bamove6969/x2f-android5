@@ -180,6 +180,7 @@ import com.x2f.demo.core.state.escrowRouteGateOf
 import com.x2f.demo.core.state.tradeRoomPaneOf
 import com.x2f.demo.ui.screens.LiveTradeRoomPlaceholder
 import com.x2f.demo.ui.screens.LiveTradeStartPlaceholder
+import com.x2f.demo.ui.screens.LiveAddWalletPlaceholder
 import com.x2f.demo.ui.screens.LiveTradeStartScreen
 import com.x2f.demo.ui.screens.LiveOffersScreen
 import com.x2f.demo.ui.screens.LiveQuoteScreen
@@ -814,7 +815,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     }
                     DemoRoute.LIVE_ADD_WALLET -> if (!liveAddWalletShown(appState.liveMode, signedIn, liveQuoteTarget != null)) {
                         // Only from a live quote, signed in (the screen directory, a stale back stack: nothing to add to).
-                        LiveTradeStartPlaceholder(onBack = { popBack() })
+                        LiveAddWalletPlaceholder(onBack = { popBack() })
                     } else {
                         val vm = rememberAddWalletViewModel(appViewModel.endpoints, appViewModel.walletRecords)
                         LaunchedEffect(addWalletSession) { vm.open(addWalletSession) }

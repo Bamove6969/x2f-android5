@@ -45,6 +45,10 @@ import java.math.BigInteger
 
 /** cantDoCodes.ts, takeErrors.ts and CantDoThat.tsx, ported (CantDo.kt, LiveQuoteFlow.kt). */
 class CantDoTest {
+    /** A hang (a mutant that loops) fails the test instead of holding the build. */
+    @get:org.junit.Rule
+    val timeout: org.junit.rules.Timeout = org.junit.rules.Timeout.seconds(30)
+
     private fun j(s: String): JsonObject = Json.parseToJsonElement(s).jsonObject
     private val none = JsonObject(emptyMap())
     private val offer = QuoteOffer(
