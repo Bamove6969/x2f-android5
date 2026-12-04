@@ -12,6 +12,7 @@ import com.x2f.demo.core.network.X2fApiEndpoints
 import com.x2f.demo.core.network.X2fApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +50,12 @@ import kotlinx.coroutines.launch
  * Re-taking: a new take is possible only before a trade code exists in this flow (Ready, Invalid,
  * QuoteMoved, Refused, SignedOut, NotRecorded, as the web lets the person tap Trade again). Once the
  * device holds a trade it never sends another take; Retry only repeats the step that failed.
+ *
+ * Releasing (web quoteKept.ts / useTake `busy`: a take in flight is never dropped): [release] stops a
+ * resting flow at once. A busy one ([isBusy]) is let finish the step already sent, and when the take
+ * locked its record is stored first, so a trade the server made always has the device's record (the
+ * escrow runtime resumes from it when the room opens). Nothing new starts afterwards: no further step,
+ * no take, no retry.
  */
 
 /** The take and the trade view, as the flow uses them (a fake in tests; [asTradeStartApi] in production). */
@@ -175,6 +182,37 @@ class LiveTradeStartViewModel(
     /** The record this flow holds once a take locked (never replaced: one trade per flow). */
     @Volatile private var record: ConfirmedTradeRecord? = null
 
+    /** Set by [release]: the step in flight finishes (its record stored), nothing else starts. */
+    @Volatile private var released = false
+
+    /** The step in flight, if any. Guarded by [lock] with [released]. */
+    private var job: Job? = null
+    private val lock = Any()
+
+    /**
+     * True while this flow must not be replaced or dropped from view by a new Trade: a step is in flight
+     * ([isBusy]), or the take locked but its record is not stored yet ([LiveTradeStartState.StoreFailed]).
+     */
+    val mustKeep: Boolean get() = _state.value.let { isBusy(it) || it is LiveTradeStartState.StoreFailed }
+
+    /**
+     * Ends this flow. Resting: [onStopped] runs now. Busy: the step in flight finishes (a locked take's
+     * record is stored), no later step starts, then [onStopped] runs (its scope may be cancelled there).
+     */
+    fun release(onStopped: () -> Unit) {
+        val running = synchronized(lock) {
+            released = true
+            job?.takeIf { it.isActive }
+        }
+        if (running == null) onStopped() else running.invokeOnCompletion { onStopped() }
+    }
+
+    private fun launchStep(block: suspend () -> Unit): Boolean = synchronized(lock) {
+        if (released) return false
+        job = scope.launch { block() }
+        true
+    }
+
     /*
      * One step at a time (web quoteKept `busy`): the state itself is the lock. A tap moves the state from
      * a resting state to a busy one (Taking, Recording, CheckingTrade) with compareAndSet, synchronously,
@@ -192,12 +230,15 @@ class LiveTradeStartViewModel(
      */
     fun take(quote: TakeQuote): Boolean {
         val from = _state.value
-        if (record != null || !takeable(from)) return false
+        if (released || record != null || !takeable(from)) return false
         takeQuoteProblem(quote)?.let {
             return _state.compareAndSet(from, LiveTradeStartState.Invalid(it))
         }
         if (!_state.compareAndSet(from, LiveTradeStartState.Taking)) return false
-        scope.launch { runTake(quote) }
+        if (!launchStep { runTake(quote) }) {
+            _state.compareAndSet(LiveTradeStartState.Taking, from) // released meanwhile: nothing was sent
+            return false
+        }
         return true
     }
 
@@ -207,6 +248,7 @@ class LiveTradeStartViewModel(
      */
     fun retry(): Boolean {
         val r = record ?: return false
+        if (released) return false
         val from = _state.value
         val summary = TradeStartSummary.of(r)
         val next = when (from) {
@@ -216,7 +258,10 @@ class LiveTradeStartViewModel(
             else -> return false
         }
         if (!_state.compareAndSet(from, next)) return false
-        scope.launch { continueFrom(r, stored = next !is LiveTradeStartState.Recording) }
+        if (!launchStep { continueFrom(r, stored = next !is LiveTradeStartState.Recording) }) {
+            _state.compareAndSet(next, from)
+            return false
+        }
         return true
     }
 
@@ -265,6 +310,7 @@ class LiveTradeStartViewModel(
                 return
             }
         }
+        if (released) return // the record is stored; the room resumes from it
         _state.value = LiveTradeStartState.CheckingTrade(summary)
         val view = try {
             api.trade(r.code)
@@ -281,6 +327,7 @@ class LiveTradeStartViewModel(
             _state.value = LiveTradeStartState.DealMismatch(summary)
             return
         }
+        if (released) return
         val starter = escrowStarter ?: run {
             // Unreachable while take() is gated on a starter; kept so no path hands off without one.
             _state.value = LiveTradeStartState.EscrowFailed(summary, ESCROW_RUNTIME_MISSING)
@@ -301,6 +348,10 @@ class LiveTradeStartViewModel(
     }
 
     companion object {
+        /** A step is in flight: a take sent, a record being stored, the trade view read, or the hand-off. */
+        fun isBusy(s: LiveTradeStartState): Boolean = s == LiveTradeStartState.Taking ||
+            s is LiveTradeStartState.Recording || s is LiveTradeStartState.CheckingTrade || s is LiveTradeStartState.HandingOff
+
         /** Android has no escrow runtime (trade identity, attestation, signed terms, multisig party) yet. */
         const val ESCROW_RUNTIME_MISSING = "escrow-runtime-missing"
         const val BUILD_UNCONFIGURED = "build-unconfigured"

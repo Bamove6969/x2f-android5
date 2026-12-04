@@ -10,7 +10,16 @@ import com.x2f.demo.core.network.X2fApiEndpoints
 import com.x2f.demo.core.network.X2fCookieJar
 import com.x2f.demo.core.network.X2fSite
 import com.x2f.demo.core.security.SENSITIVE_ROUTES
+import com.x2f.demo.core.network.X2fStreamSignal
+import com.x2f.demo.core.network.X2fStreamState
+import com.x2f.demo.core.security.PayoutPinStore
+import com.x2f.demo.core.state.DeviceLiveTradeEscrowSource
+import com.x2f.demo.core.state.FeeWallets
+import com.x2f.demo.core.state.LiveTradeConfig
+import com.x2f.demo.core.state.LiveTradeEventSource
+import com.x2f.demo.core.state.LiveTradeGraph
 import com.x2f.demo.core.state.LiveTradeStartState
+import com.x2f.demo.core.state.UnavailableLiveChatCodec
 import com.x2f.demo.core.state.LiveTradeStartViewModel
 import com.x2f.demo.core.state.OfferRange
 import com.x2f.demo.core.state.TakeLock
@@ -35,6 +44,10 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -137,11 +150,12 @@ class LiveTradeStartTest {
         val takes get() = synchronized(requests) { requests.count { it.url.encodedPath.endsWith("/take") } }
     }
 
-    private class Starter : TradeEscrowStarter {
-        val started = mutableListOf<Pair<String, ConfirmedTradeRecord>>()
+    private class Starter(val gate: CompletableDeferred<Unit>? = null) : TradeEscrowStarter {
+        val started: MutableList<Pair<String, ConfirmedTradeRecord>> = Collections.synchronizedList(mutableListOf())
         var fail: String? = null
         var failWith: Exception? = null
         override suspend fun start(code: String, confirmed: ConfirmedTradeRecord) {
+            gate?.await()
             failWith?.let { throw it }
             fail?.let { error(it) }
             started += code to confirmed
@@ -579,6 +593,157 @@ class LiveTradeStartTest {
         assertEquals(DemoRoute.OFFER_QUOTE, liveSecureRoute(DemoRoute.OFFER_QUOTE, liveMode = false))
         assertTrue(liveSecureRoute(DemoRoute.FLEX_OFFER_QUOTE, liveMode = true) in SENSITIVE_ROUTES)
         assertEquals(DemoRoute.FLEX_OFFER_QUOTE, liveSecureRoute(DemoRoute.FLEX_OFFER_QUOTE, liveMode = false))
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The graph's one flow: never replaced or cut off mid-step (web quoteKept.ts / useTake `busy`)
+    // -----------------------------------------------------------------------------------------
+
+    private class GraphRig(val graph: LiveTradeGraph, val store: LocalEscrowStore, val vault: MemoryVault, val scopes: MutableList<CoroutineScope>)
+
+    private fun graphRig(server: Server, starter: Starter = Starter()): GraphRig {
+        val vault = MemoryVault()
+        val store = LocalEscrowStore(vault, Dispatchers.Unconfined)
+        val scopes = Collections.synchronizedList(mutableListOf<CoroutineScope>())
+        val graph = LiveTradeGraph(
+            api = server.api,
+            events = object : LiveTradeEventSource {
+                override val state = MutableStateFlow<X2fStreamState>(X2fStreamState.Connected)
+                override val signals = MutableSharedFlow<X2fStreamSignal>(extraBufferCapacity = 16)
+                override val resync = MutableStateFlow<X2fStreamSignal.Resync?>(null)
+            },
+            escrow = DeviceLiveTradeEscrowSource(store),
+            chatCodec = UnavailableLiveChatCodec,
+            config = LiveTradeConfig("0".repeat(64), FeeWallets("feeWalletPlaceholder", "payrollWalletPlaceholder")),
+            payoutPins = PayoutPinStore(PayoutPinStoreTest.FakePinVault(), Dispatchers.Unconfined) { 1L },
+            newRoomScope = { CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it } },
+            confirmedStore = store,
+            starterOf = { starter },
+        )
+        return GraphRig(graph, store, vault, scopes)
+    }
+
+    private suspend fun awaitState(vm: LiveTradeStartViewModel, what: String, ok: (LiveTradeStartState) -> Boolean): LiveTradeStartState =
+        try {
+            withTimeout(5_000) { vm.state.first(ok) }
+        } catch (e: Exception) {
+            throw AssertionError("timed out waiting for $what; state=${vm.state.value}", e)
+        }
+
+    private suspend fun awaitTrue(what: String, ok: () -> Boolean) {
+        try {
+            withTimeout(5_000) { while (!ok()) kotlinx.coroutines.delay(5) }
+        } catch (e: Exception) {
+            throw AssertionError("timed out waiting for $what", e)
+        }
+    }
+
+    @Test
+    fun graph_aNewTradeWhileTaking_reShowsTheSameFlow_andSendsNoSecondTake() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val server = Server(takeGate = gate)
+        val rig = graphRig(server)
+        val first = rig.graph.openTradeStart()!!
+        assertTrue(first.take(quote()))
+        awaitTrue("the take sent") { server.takes == 1 }
+        // Left through the bottom bar mid-take, back on the quote, Trade again.
+        val again = rig.graph.openTradeStart()!!
+        val tappedAgain = again.take(quote())
+        gate.complete(Unit)
+        awaitTrue("the record stored") { rig.vault.map.containsKey(LocalEscrowStore.confirmedKeyOf(CODE)) }
+        awaitState(again, "the re-shown flow settles") { !LiveTradeStartViewModel.isBusy(it) }
+        assertEquals("one POST /take, never a second", 1, server.takes)
+        assertFalse(tappedAgain)
+        assertTrue("a flow mid-take is re-shown, never replaced", again === first)
+        assertTrue(awaitState(first, "started") { it is LiveTradeStartState.Started } is LiveTradeStartState.Started)
+    }
+
+    @Test
+    fun graph_aNewTradeWhileHandingOff_reShowsTheSameFlow_aFastTapFromTheRoomsBackSendsNothing() = runBlocking {
+        val handoff = CompletableDeferred<Unit>()
+        val server = Server()
+        val rig = graphRig(server, Starter(gate = handoff))
+        val first = rig.graph.openTradeStart()!!
+        assertTrue(first.take(quote()))
+        awaitState(first, "handing off") { it is LiveTradeStartState.HandingOff }
+        assertTrue(rig.graph.openTradeStart() === first)
+        assertFalse(first.take(quote()))
+        handoff.complete(Unit)
+        awaitState(first, "started") { it is LiveTradeStartState.Started }
+        assertEquals(1, server.takes)
+        // Handed to the room (released): back from the room to the quote, Trade is a new flow, one new take.
+        rig.graph.releaseTradeStart()
+        val next = rig.graph.openTradeStart()!!
+        assertFalse(next === first)
+        assertTrue(next.take(quote()))
+        awaitState(next, "the new take settles") { !LiveTradeStartViewModel.isBusy(it) }
+        assertEquals(2, server.takes)
+    }
+
+    @Test
+    fun graph_releaseMidTake_letsTheSentTakeFinishAndStoreItsRecord_thenStops() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val server = Server(takeGate = gate)
+        val starter = Starter()
+        val rig = graphRig(server, starter)
+        val vm = rig.graph.openTradeStart()!!
+        assertTrue(vm.take(quote()))
+        awaitTrue("the take sent") { server.takes == 1 }
+        // A mode switch / session change / back mid-take: the flow is hidden at once ...
+        rig.graph.releaseTradeStart()
+        assertNull(rig.graph.tradeStart)
+        val scope = rig.scopes.single()
+        assertTrue("the take in flight is not cancelled", scope.coroutineContext[Job]!!.isActive)
+        // ... but the server's answer is still recorded: a trade made on the server always has the device's record.
+        gate.complete(Unit)
+        awaitTrue("the record stored") { rig.vault.map.containsKey(LocalEscrowStore.confirmedKeyOf(CODE)) }
+        awaitTrue("the scope ends after the step") { !scope.coroutineContext[Job]!!.isActive }
+        // Nothing new started after the release: no trade-view read, no hand-off, no retry, no take.
+        assertEquals(listOf("POST /v1/offers/$OFFER/take"), server.requests.map { "${it.method.value} ${it.url.encodedPath}" })
+        assertTrue(starter.started.isEmpty())
+        assertFalse(vm.retry())
+        assertFalse(vm.take(quote()))
+    }
+
+    @Test
+    fun graph_releaseWhileResting_cancelsAtOnce() = runBlocking {
+        val server = Server(take = HttpStatusCode.Conflict to """{"error":"ad-busy"}""")
+        val rig = graphRig(server)
+        val vm = rig.graph.openTradeStart()!!
+        assertTrue(vm.take(quote()))
+        awaitState(vm, "refused") { it is LiveTradeStartState.Refused }
+        // A resting flow is replaced by the next Trade, and its scope is cancelled with it.
+        val next = rig.graph.openTradeStart()!!
+        assertFalse(next === vm)
+        assertFalse(rig.scopes.first().coroutineContext[Job]!!.isActive)
+        assertFalse(vm.take(quote()))
+    }
+
+    @Test
+    fun graph_sessionServerOrModeChange_leavesNoFlowVisible_aRecreationKeepsIt() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val server = Server(takeGate = gate)
+        val rig = graphRig(server)
+        assertFalse(rig.graph.bindSession("true|https://x2f.example|true|alice"))
+        val vm = rig.graph.openTradeStart()!!
+        assertTrue(vm.take(quote()))
+        awaitTrue("the take sent") { server.takes == 1 }
+        // An Activity recreation binds the same key: the flow mid-take stays, the screen rebinds to it.
+        assertFalse(rig.graph.bindSession("true|https://x2f.example|true|alice"))
+        assertTrue(rig.graph.tradeStart === vm)
+        for (changed in listOf(
+            "true|https://x2f.example|true|bob", // another account signed in here
+            "true|https://other.example|true|bob", // another server
+            "true|https://other.example|false|", // the session ended
+            "false|https://other.example|false|", // demo mode
+        )) {
+            rig.graph.openTradeStart() // a flow, if one may open, before each change
+            assertTrue(changed, rig.graph.bindSession(changed))
+            assertNull(changed, rig.graph.tradeStart)
+        }
+        // The first flow's take still finished and stored its record.
+        gate.complete(Unit)
+        awaitTrue("the record stored") { rig.vault.map.containsKey(LocalEscrowStore.confirmedKeyOf(CODE)) }
     }
 
     private fun dto(

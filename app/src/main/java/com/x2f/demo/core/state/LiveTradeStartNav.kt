@@ -38,15 +38,16 @@ sealed interface LiveTradeStartEntry {
 }
 
 /**
- * Trade on a quote, in the web's order (useTake.tsx `take`): demo mode keeps the demo trade; signed out
- * goes to log in before anything else (as the web checks the session before the wallet and the quote);
- * otherwise only a full [TakeQuote] opens the start. The ban and Terms gates are the server's
- * (siteBanAllows, terms-required): the take's refusal is routed by [liveTradeStartRedirectOf].
+ * Trade on a quote: demo mode keeps the demo trade. A quote that names no take has no Trade at all
+ * (NoLiveQuote, the "isn't available" banner), signed in or not, since signing in could not make it
+ * takeable. On a takeable quote, the web's order (useTake.tsx `take`): signed out goes to log in before
+ * anything is sent; signed in opens the start. The ban and Terms gates are the server's (siteBanAllows,
+ * terms-required): the take's refusal is routed by [liveTradeStartRedirectOf].
  */
 fun liveTradeStartEntryOf(liveMode: Boolean, signedIn: Boolean, quote: TakeQuote?): LiveTradeStartEntry = when {
     !liveMode -> LiveTradeStartEntry.DemoEscrow
-    !signedIn -> LiveTradeStartEntry.LogIn
     quote == null -> LiveTradeStartEntry.NoLiveQuote
+    !signedIn -> LiveTradeStartEntry.LogIn
     else -> LiveTradeStartEntry.Open(quote)
 }
 
@@ -95,7 +96,12 @@ enum class LiveTradeStartBack {
     /** The take is in flight: back is held, so no second take can start before the answer is known. */
     Hold,
 
-    /** A trade exists: never back to a quote that could take again; to My Trades, where the trade is listed. */
+    /**
+     * The flow holds a trade that is not handed to the room yet: back goes to My Trades (where the trade
+     * is listed), not to the quote. Once handed off the start screen is gone; back from the room is the
+     * quote, as the web's push, and a Trade there is a new take ([LiveTradeGraph.openTradeStart] keeps a
+     * flow that is still busy, so a fast tap cannot send a second take for it).
+     */
     ToMyTrades,
 }
 
@@ -118,12 +124,11 @@ fun liveTradeStartHandoffOf(state: LiveTradeStartState): String? =
 /**
  * The back stack once the start hands over to the room: the start screen is replaced by
  * [DemoRoute.TRADE_ROOM], so back from the room is the quote, as the web's push from the quote to
- * `/trade/:code`. A stack not showing the start screen gains the room on top.
+ * `/trade/:code`. Only while the start screen is on top: when the person has gone elsewhere (the bottom
+ * bar, the directory) the stack is left as it is (null), and the trade is only selected for the room.
  */
-fun backStackAfterHandoff(stack: List<DemoRoute>): List<DemoRoute> {
-    val base = if (stack.lastOrNull() == DemoRoute.LIVE_TRADE_START) stack.dropLast(1) else stack
-    return base + DemoRoute.TRADE_ROOM
-}
+fun backStackAfterHandoff(stack: List<DemoRoute>): List<DemoRoute>? =
+    if (stack.lastOrNull() == DemoRoute.LIVE_TRADE_START) stack.dropLast(1) + DemoRoute.TRADE_ROOM else null
 
 /**
  * The back stack once the start redirects to [target] ([liveRouteOf]): the start screen is replaced by

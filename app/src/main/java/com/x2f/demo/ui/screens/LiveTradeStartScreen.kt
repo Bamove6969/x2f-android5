@@ -26,7 +26,7 @@ import java.math.BigDecimal
  * The live trade start's progress ([LiveTradeStartViewModel]). It shows only what this device confirmed
  * (the deal at the rate that locked, the last 6 characters of the picked wallet) and the step it is on.
  * It never shows a deposit address: none exists on this device until its own party derived one.
- * Behind FLAG_SECURE in live mode (liveSecureRoute maps the live quote to a sensitive route).
+ * Behind FLAG_SECURE: [com.x2f.demo.model.DemoRoute.LIVE_TRADE_START] is in SENSITIVE_ROUTES.
  */
 @Composable
 fun LiveTradeStartScreen(

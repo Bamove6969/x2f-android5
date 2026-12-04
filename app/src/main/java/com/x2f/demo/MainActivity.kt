@@ -51,6 +51,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -177,6 +182,7 @@ import com.x2f.demo.ui.screens.LiveTradeStartScreen
 import com.x2f.demo.core.state.LiveTradeStartBack
 import com.x2f.demo.core.state.LiveTradeStartEntry
 import com.x2f.demo.core.state.LiveTradeStartPane
+import com.x2f.demo.core.state.LiveTradeStartState
 import com.x2f.demo.core.state.LiveTradeStartViewModel
 import com.x2f.demo.core.state.TakeQuote
 import com.x2f.demo.core.state.backStackAfterHandoff
@@ -236,7 +242,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     var directoryQuery by remember { mutableStateOf("") }
     var directorySection by remember { mutableStateOf<DemoSection?>(null) }
 
-    val backStack = remember { mutableStateListOf(DemoRoute.BROWSE) }
+    // Saved across Activity recreation (uiMode, locale, font scale), so a recreation keeps the screen.
+    val backStack = rememberSaveable(saver = BACK_STACK_SAVER) { mutableStateListOf(DemoRoute.BROWSE) }
     val currentRoute = backStack.lastOrNull() ?: DemoRoute.BROWSE
 
     val foldSignals = rememberFoldSignals()
@@ -254,19 +261,13 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     val trades = remember { mutableStateListOf(*DemoFixtures.tradeHistory.toTypedArray()) }
     // Live API mode: the selected real trade (null: none) and the caller's trades from the API. The list
     // reloads on a tap, on a server URL change (after typing settles) and when the session comes or goes.
-    var liveTradeCode by remember { mutableStateOf<String?>(null) }
+    var liveTradeCode by rememberSaveable { mutableStateOf<String?>(null) }
     var liveTradesReload by remember { mutableIntStateOf(0) }
     val cookieRevision by appViewModel.cookies.revision.collectAsState()
     val signedIn = remember(cookieRevision, appState.serverUrl) { hasTraderSession(appViewModel.cookies, appState.serverUrl) }
-    // The open live trade start (LiveTradeStartNav.kt), held by the graph so it survives recomposition.
-    var tradeStartVm by remember { mutableStateOf<LiveTradeStartViewModel?>(null) }
-    LaunchedEffect(appState.liveMode, appState.serverUrl, signedIn) {
-        // Another server, another session or demo mode: the open room and trade start belong to none of them.
-        liveTradeCode = null
-        appViewModel.liveTrade.releaseRoom()
-        appViewModel.liveTrade.releaseTradeStart()
-        tradeStartVm = null
-    }
+    // The open live trade start (LiveTradeStartNav.kt). The graph (in the app ViewModel) holds it, so after an
+    // Activity recreation this binds the same flow again, mid-take or not.
+    var tradeStartVm by remember { mutableStateOf(appViewModel.liveTrade.tradeStart) }
     val liveTradesList by produceState<LiveTradesListState>(
         LiveTradesListState.Loading, appState.liveMode, liveTradesReload, appState.serverUrl, signedIn,
     ) {
@@ -310,7 +311,10 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
         backStack.addAll(next)
     }
 
-    /** Trade on a live quote that names a take: a new start flow (one take per flow), then the take. */
+    /**
+     * Trade on a live quote that names a take: a new start flow (one take per flow), then the take. A flow
+     * still busy is shown again instead (the graph keeps it; its take() refuses), never a second take.
+     */
     fun openLiveTradeStart(quote: TakeQuote) {
         val vm = appViewModel.liveTrade.openTradeStart()
         tradeStartVm = vm
@@ -318,18 +322,23 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
         vm?.take(quote)
     }
 
+    /** The start handed over to the room: the room shows [code]; the stack changes only if the start is on top. */
+    fun handOffToRoom(code: String) {
+        liveTradeCode = code
+        backStackAfterHandoff(backStack.toList())?.let(::replaceBackStack)
+        appViewModel.liveTrade.releaseTradeStart()
+        tradeStartVm = null
+    }
+
     // The start's state drives the hand-off to the room (web useTake.tsx: navigate('/trade/:code') once
     // recorded) and the redirects for who the person is (401 → log in), as the web's quote does.
-    val tradeStartState = tradeStartVm?.state?.collectAsState()?.value
+    val tradeStartState = (tradeStartVm?.state ?: NO_TRADE_START).collectAsState().value
     LaunchedEffect(tradeStartState, appState.liveMode) {
         val s = tradeStartState ?: return@LaunchedEffect
         if (!appState.liveMode) return@LaunchedEffect
         val code = liveTradeStartHandoffOf(s)
         if (code != null) {
-            liveTradeCode = code
-            replaceBackStack(backStackAfterHandoff(backStack.toList()))
-            appViewModel.liveTrade.releaseTradeStart()
-            tradeStartVm = null
+            handOffToRoom(code)
             return@LaunchedEffect
         }
         if (backStack.lastOrNull() != DemoRoute.LIVE_TRADE_START) return@LaunchedEffect
@@ -359,6 +368,16 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     // only on its FLAG_SECURE route; a finished sign-in leaves the onboarding screens.
     val liveAuth = rememberLiveAuth(appViewModel.endpoints)
     val liveAuthState by liveAuth.state.collectAsState()
+    // The live session the open room and trade start belong to: the mode, the server, the session cookie and
+    // the account signed in here (a login as someone else changes it). On a change both are released (a busy
+    // start finishes the step it sent first) and hidden; an Activity recreation binds the same key and keeps them.
+    val liveSessionKey = listOf(
+        appState.liveMode, appState.serverUrl, signedIn, (liveAuthState.phase as? LiveAuthPhase.SignedIn)?.me?.tradeTag,
+    ).joinToString("|")
+    LaunchedEffect(liveSessionKey) {
+        if (appViewModel.liveTrade.bindSession(liveSessionKey)) liveTradeCode = null
+        tradeStartVm = appViewModel.liveTrade.tradeStart
+    }
     // Re-checked on every route change too, so no route ever strands a secret phase off its secure screen.
     LaunchedEffect(liveAuthState.phase, appState.liveMode, currentRoute) {
         if (!appState.liveMode) return@LaunchedEffect
@@ -639,12 +658,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 onRetry = { vm.retry() },
                                 onRequote = { liveTradeStartBack() },
                                 onLogIn = { replaceBackStack(backStackAfterRedirect(backStack.toList(), DemoRoute.LOGIN)) },
-                                onOpenRoom = { code ->
-                                    liveTradeCode = code
-                                    replaceBackStack(backStackAfterHandoff(backStack.toList()))
-                                    appViewModel.liveTrade.releaseTradeStart()
-                                    tradeStartVm = null
-                                },
+                                onOpenRoom = { code -> handOffToRoom(code) },
                                 onBack = { liveTradeStartBack() },
                             )
                         }
@@ -1116,3 +1130,12 @@ private fun FilterChipPill(
 
 /** How long a server URL edit must settle before the live trades list reloads. */
 private const val LIVE_LIST_SETTLE_MS = 400L
+
+/** The trade-start state while no flow is open (collected unconditionally). */
+private val NO_TRADE_START: StateFlow<LiveTradeStartState?> = MutableStateFlow(null)
+
+/** The back stack as route names, for rememberSaveable. */
+private val BACK_STACK_SAVER = listSaver<SnapshotStateList<DemoRoute>, String>(
+    save = { stack -> stack.map { it.name } },
+    restore = { names -> mutableStateListOf(*names.mapNotNull { n -> DemoRoute.entries.firstOrNull { it.name == n } }.ifEmpty { listOf(DemoRoute.BROWSE) }.toTypedArray()) },
+)

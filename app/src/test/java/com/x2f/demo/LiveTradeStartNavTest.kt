@@ -160,10 +160,16 @@ class LiveTradeStartNavTest {
     }
 
     @Test
-    fun entry_signedOut_logsInFirst_evenWithATakeableQuote() {
-        // The web checks the session before the wallet or the quote: signed out, nothing is taken.
+    fun entry_signedOut_logsInFirst_onATakeableQuote() {
+        // The web checks the session before the wallet: signed out, nothing is taken.
         assertEquals(LiveTradeStartEntry.LogIn, liveTradeStartEntryOf(liveMode = true, signedIn = false, quote = quote()))
-        assertEquals(LiveTradeStartEntry.LogIn, liveTradeStartEntryOf(liveMode = true, signedIn = false, quote = null))
+    }
+
+    @Test
+    fun entry_noTakeQuote_keepsTheUnavailableBanner_signedInOrOut() {
+        // Signing in cannot make a quote that names no take takeable: no Trade, the banner stays.
+        assertEquals(LiveTradeStartEntry.NoLiveQuote, liveTradeStartEntryOf(liveMode = true, signedIn = false, quote = null))
+        assertEquals(LiveTradeStartEntry.NoLiveQuote, liveTradeStartEntryOf(liveMode = true, signedIn = true, quote = null))
     }
 
     @Test
@@ -278,8 +284,9 @@ class LiveTradeStartNavTest {
             listOf(DemoRoute.BROWSE, DemoRoute.OFFER_QUOTE, DemoRoute.TRADE_ROOM),
             backStackAfterHandoff(listOf(DemoRoute.BROWSE, DemoRoute.OFFER_QUOTE, DemoRoute.LIVE_TRADE_START)),
         )
-        // Left for My Trades while the hand-off ran: the room opens on top.
-        assertEquals(listOf(DemoRoute.MY_TRADES, DemoRoute.TRADE_ROOM), backStackAfterHandoff(listOf(DemoRoute.MY_TRADES)))
+        // Left for elsewhere while the hand-off ran: the stack stays as it is (the trade is only selected).
+        assertNull(backStackAfterHandoff(listOf(DemoRoute.MY_TRADES)))
+        assertNull(backStackAfterHandoff(listOf(DemoRoute.BROWSE, DemoRoute.OFFER_QUOTE)))
     }
 
     @Test

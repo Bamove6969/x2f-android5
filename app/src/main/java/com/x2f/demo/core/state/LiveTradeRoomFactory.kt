@@ -147,9 +147,11 @@ class LiveTradeGraph(
     val escrowRuns: LiveEscrowRuntime? = null,
     /** The one LocalEscrowStore the room and the runtime share; the trade start records into it (null: no start). */
     private val confirmedStore: LocalEscrowStore? = null,
+    /** The trade start's escrow hand-off (default: [escrowRuns]' starter; tests pass their own). */
+    private val starterOf: (LiveEscrowRuntime?) -> TradeEscrowStarter? = { it?.starter() },
 ) {
     /** The live trade start's hand-off to the escrow runtime, or null when no party can run here. */
-    val tradeStarter: TradeEscrowStarter? get() = escrowRuns?.starter()
+    val tradeStarter: TradeEscrowStarter? get() = starterOf(escrowRuns)
 
     private class Start(val vm: LiveTradeStartViewModel, val scope: CoroutineScope?)
 
@@ -160,13 +162,18 @@ class LiveTradeGraph(
     val tradeStart: LiveTradeStartViewModel? get() = currentStart?.vm
 
     /**
-     * A new live trade start (one take per flow), replacing any previous one; null when this graph has no
-     * escrow store to record into. Its escrow hand-off is [tradeStarter] (null: the flow stays Unavailable).
+     * The live trade start for a Trade tap: a new flow (one take per flow), replacing a resting one; null when
+     * this graph has no escrow store to record into. Its escrow hand-off is [tradeStarter] (null: the flow
+     * stays Unavailable). While the open flow [LiveTradeStartViewModel.mustKeep] (a take in flight, a record
+     * not stored yet) it is returned as it is, never replaced: its take() then refuses, so a second Trade
+     * (after leaving through the bottom bar, the logo or the directory) sends no second take
+     * (web quoteKept.ts / useTake `busy`).
      */
     @Synchronized
     fun openTradeStart(): LiveTradeStartViewModel? {
         check(!closed) { "closed" }
         val store = confirmedStore ?: return null
+        currentStart?.let { if (it.vm.mustKeep) return it.vm }
         releaseTradeStart()
         val scope = newRoomScope?.invoke()
         val vm = LiveTradeStartViewModel(api.asTradeStartApi(), store, tradeStarter, config.complete, scope)
@@ -174,11 +181,34 @@ class LiveTradeGraph(
         return vm
     }
 
-    /** Ends the open trade start (handed to the room, left for My Trades, or the session changed). */
+    /**
+     * Ends the open trade start (handed to the room, back to the quote, or the session changed): it is no
+     * longer [tradeStart] at once. A resting flow's scope is cancelled now; a busy one finishes the step it
+     * already sent (a locked take's record is stored) and its scope is cancelled after
+     * ([LiveTradeStartViewModel.release]), so no take or putConfirmed is ever cut off partway.
+     */
     @Synchronized
     fun releaseTradeStart() {
-        currentStart?.scope?.cancel()
+        val start = currentStart ?: return
         currentStart = null
+        start.vm.release { start.scope?.cancel() }
+    }
+
+    private var session: String? = null
+
+    /**
+     * The live session the open room and trade start belong to ([key]: mode, server, session, account).
+     * When it changes, both are released and true is returned (the caller drops its trade code). The graph
+     * outlives the Activity, so a recreation (uiMode, locale, font scale) binds the same key and keeps them.
+     */
+    @Synchronized
+    fun bindSession(key: String): Boolean {
+        val previous = session
+        session = key
+        if (previous == null || previous == key) return false
+        releaseRoom()
+        releaseTradeStart()
+        return true
     }
 
     /** One wallet engine for the process (native calls are serialised on one lane anyway). */
