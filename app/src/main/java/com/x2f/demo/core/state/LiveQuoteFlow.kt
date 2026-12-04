@@ -3,13 +3,16 @@ package com.x2f.demo.core.state
 import com.x2f.demo.core.network.LienPreviewDto
 import com.x2f.demo.core.network.MethodListsDto
 import com.x2f.demo.core.network.PriceDto
-import com.x2f.demo.core.network.SiteDto
 import com.x2f.demo.core.network.WalletDto
 import com.x2f.demo.core.network.X2fApiException
+import com.x2f.demo.core.security.WalletRecords
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import java.math.BigInteger
+import java.time.OffsetDateTime
 
 /*
  * The live quote screen's rules, pure, 1:1 with apps/web/src/screens/quote/Quote.tsx (and BuyQuote.tsx,
@@ -86,6 +89,8 @@ fun marketOf(dto: PriceDto, currency: String): MarketNow {
     val cents = dto.centsPerXmr.takeIf { FIGURE.matches(it) }?.let(::BigInteger) ?: throw IllegalArgumentException("price.centsPerXmr")
     require(cents.signum() > 0) { "price.centsPerXmr" }
     val usd = dto.usdCentsPerXmr?.let { u -> u.takeIf { FIGURE.matches(it) }?.let(::BigInteger) ?: throw IllegalArgumentException("price.usdCentsPerXmr") }
+    // api.ts: `Date.parse(at)` must read a time (the route sends an ISO instant).
+    require(runCatching { OffsetDateTime.parse(dto.at) }.isSuccess) { "price.at" }
     return MarketNow(cents, dto.exponent, usd)
 }
 
@@ -109,10 +114,17 @@ data class QuoteSite(val tradingPaused: Boolean, val minTradeAtomic: BigInteger?
 
 private val MIN_TRADE = Regex("^[1-9]\\d{0,12}$")
 
-fun quoteSiteOf(dto: SiteDto): QuoteSite = QuoteSite(
-    tradingPaused = dto.tradingPaused == true,
-    minTradeAtomic = dto.minTradeAtomic?.takeIf { MIN_TRADE.matches(it) }?.let(::BigInteger)?.takeIf { it <= ATOMIC_PER_XMR },
-)
+/**
+ * `GET /v1/site` field by field, as parseSite: only well-formed parts are kept, anything else reads as off,
+ * and one bad field never hides another (a malformed minimum still leaves the trading stop read).
+ */
+fun quoteSiteOf(raw: JsonElement): QuoteSite {
+    val o = raw as? JsonObject ?: return QuoteSite(tradingPaused = false, minTradeAtomic = null)
+    val paused = (o["tradingPaused"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true
+    val min = (o["minTradeAtomic"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?.takeIf { MIN_TRADE.matches(it) }?.let(::BigInteger)?.takeIf { it <= ATOMIC_PER_XMR }
+    return QuoteSite(tradingPaused = paused, minTradeAtomic = min)
+}
 
 /** A payout wallet as the quote may offer it (api.ts `PickWallet`): the full address, kept only for the take. */
 data class PickWallet(
@@ -134,6 +146,24 @@ data class PickWallet(
 fun pickWalletsOf(list: List<WalletDto>): List<PickWallet> = list.map { w ->
     PickWallet(w.id, w.app, w.label, w.address ?: throw IllegalArgumentException("wallets.address"), w.usable, w.oneTime, w.isDefault) to (w.inUseByTrade != null)
 }.filterNot { it.second }.map { it.first }
+
+/** The wallets the quote may offer, and whether any listed one was dropped as a swap (Quote.tsx `addressSwapped`). */
+data class CheckedWallets(val listed: List<PickWallet>, val addressSwapped: Boolean)
+
+/**
+ * Quote.tsx: a listed wallet that is a swap of an address typed on this device (walletRecord.ts
+ * `matchesRecord`: another address for a recorded id, or a look-alike ending) is not offered or picked,
+ * even as the default.
+ */
+fun checkedWalletsOf(wallets: List<PickWallet>, records: WalletRecords): CheckedWallets {
+    val listed = wallets.filter { records.matchesRecord(it.id, it.address) }
+    return CheckedWallets(listed, addressSwapped = listed.size != wallets.size)
+}
+
+/** addressCopy.ts `NEW_ADDRESS.mismatch`, shown when a listed wallet was dropped as a swap. */
+const val ADDRESS_SWAPPED =
+    "X2F answered with a different address from the one you typed, so it was not picked for this trade. Check Your wallets in Settings before you trade."
+
 
 private val APP_LABELS = mapOf(
     "cake" to "Cake Wallet", "edge" to "Edge", "feather" to "Feather", "monerujo" to "Monerujo", "stack" to "Stack",

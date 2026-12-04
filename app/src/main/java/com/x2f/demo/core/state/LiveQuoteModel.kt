@@ -368,43 +368,54 @@ fun maxText(o: QuoteOffer, unit: String, rate: BigInteger, exponent: Int): Strin
 fun dealMaxFiat(o: QuoteOffer, rate: BigInteger, range: OfferRange = quoteRange(o)): BigInteger = tradeMaxFiatCents(range, rate)
 
 /**
- * The browse card as the quote reads it (web quote/api.ts `quoteOffer`): the side, currency and method it
- * was listed under, that method's price change, and only the bands offered with that method. Null when
- * the card's own range is not there in its unit (web browse/api.ts parseAmounts refuses it).
+ * The browse card as the quote reads it (web quote/api.ts `quoteOffer` over browse/api.ts `parseOffers`):
+ * the side, currency and method it was listed under, that method's price change, and only the bands
+ * offered with that method. A card the web's parsers refuse is refused here too, never read with a
+ * default: its own range missing in its unit, pricing missing or not `market` (parsePricing), the
+ * method's price change missing (parseOfferMethod), any malformed band (parseTier: the whole offer
+ * fails, not the band), or an `opensAt` that is not a stage. Throws IllegalArgumentException (the
+ * quote then reads as not loaded, as the web's ApiShapeError).
  */
-fun quoteOfferOf(card: OfferCardDto, side: String, currency: String, methodId: String): QuoteOffer? {
+fun quoteOfferOf(card: OfferCardDto, side: String, currency: String, methodId: String): QuoteOffer {
     fun big(s: String?): BigInteger? = s?.takeIf { FIGURE.matches(it) }?.let(::BigInteger)
+    fun refuse(at: String): Nothing = throw IllegalArgumentException("offer.$at")
     val unit = card.amountUnit
-    if (unit != OfferRange.UNIT_XMR && unit != OfferRange.UNIT_FIAT) return null
+    if (unit != OfferRange.UNIT_XMR && unit != OfferRange.UNIT_FIAT) refuse("amountUnit")
     val minA = big(card.minAtomic)
     val maxA = big(card.maxAtomic)
     val minF = big(card.minFiatCents)
     val maxF = big(card.maxFiatCents)
     val (lo, hi) = if (unit == OfferRange.UNIT_XMR) minA to maxA else minF to maxF
-    if (lo == null || hi == null || lo.signum() <= 0 || hi < lo) return null
-    if (card.pricing.mode != "market") return null
+    if (lo == null || hi == null || lo.signum() <= 0 || hi < lo) refuse("amountUnit")
+    val pricing = card.pricing ?: refuse("pricing")
+    if (pricing.mode != "market") refuse("pricing.mode")
+    val marginBps = pricing.marginBps ?: refuse("pricing.marginBps")
+    val methods = card.methods.map { m -> m.methodId to (m.adjustBps ?: refuse("methods.adjustBps")) }
+    val tiers = card.tiers.map { t ->
+        val min = big(t.min) ?: refuse("tiers.min")
+        val max = big(t.max) ?: refuse("tiers.max")
+        if (min.signum() <= 0 || max < min) refuse("tiers.max")
+        t to QuoteTier(min, max, t.marginBps, t.minTrades)
+    }
+    val opensAt = card.opensAt?.let { if (it == "building" || it == "graduated") it else refuse("opensAt") }
     return QuoteOffer(
         id = card.id,
         side = side,
         currency = currency,
         posterTag = card.poster.tradeTag,
         posterStage = card.poster.stage,
-        pricingMode = card.pricing.mode,
-        marginBps = card.pricing.marginBps,
+        pricingMode = "market",
+        marginBps = marginBps,
         amountUnit = unit,
         minAtomic = minA,
         maxAtomic = maxA,
         minFiatCents = minF,
         maxFiatCents = maxF,
         minTrades = card.minTrades ?: 0,
-        opensAt = card.opensAt?.takeIf { it == "building" || it == "graduated" },
+        opensAt = opensAt,
         methodId = methodId,
-        adjustBps = card.methods.firstOrNull { it.methodId == methodId }?.adjustBps ?: 0,
-        tiers = card.tiers.filter { it.methodIds == null || methodId in it.methodIds }.mapNotNull { t ->
-            val min = big(t.min) ?: return@mapNotNull null
-            val max = big(t.max) ?: return@mapNotNull null
-            if (min.signum() <= 0 || max < min) null else QuoteTier(min, max, t.marginBps, t.minTrades)
-        },
+        adjustBps = methods.firstOrNull { it.first == methodId }?.second ?: 0,
+        tiers = tiers.filter { (t, _) -> t.methodIds == null || methodId in t.methodIds }.map { it.second },
         viewerTrades = card.viewerTrades,
     )
 }

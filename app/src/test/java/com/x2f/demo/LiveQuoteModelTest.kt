@@ -357,8 +357,86 @@ class LiveQuoteModelTest {
         val o = quoteOfferOf(xmrCard, "sell", "USD", "ZELLE")!!
         assertEquals(xmr / b(10), o.minAtomic)
         assertNull(o.minFiatCents)
-        // Its own range missing in its unit: not quotable.
-        assertNull(quoteOfferOf(card.copy(minFiatCents = null), "sell", "USD", "ZELLE"))
+        // Its own range missing in its unit: not quotable (refused as the web's parseAmounts).
+        refused("no range") { quoteOfferOf(card.copy(minFiatCents = null), "sell", "USD", "ZELLE") }
+    }
+
+    private fun refused(what: String, block: () -> Unit) {
+        try {
+            block()
+            fail("$what was read")
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    private val goodCard = OfferCardDto(
+        id = "o1", poster = TraderSummaryDto(tradeTag = "satoshi_ghost", stage = "graduated"), currency = "USD",
+        pricing = OfferPricingDto("market", 0), amountUnit = "fiat", minFiatCents = "5000", maxFiatCents = "150000",
+        tiers = listOf(OfferTierDto("5000", "150000", 0, null, null)),
+        methods = listOf(CardMethodDto("ZELLE", 0), CardMethodDto("PAYPAL", 300)),
+    )
+
+    @Test
+    fun card_missingOrUnknownFields_refuseTheOffer_neverADefault() {
+        quoteOfferOf(goodCard, "sell", "USD", "ZELLE")
+        // parsePricing: pricing, its mode and its margin are required, and only `market` is read.
+        refused("no pricing") { quoteOfferOf(goodCard.copy(pricing = null), "sell", "USD", "ZELLE") }
+        refused("no mode") { quoteOfferOf(goodCard.copy(pricing = OfferPricingDto(null, 0)), "sell", "USD", "ZELLE") }
+        refused("no margin") { quoteOfferOf(goodCard.copy(pricing = OfferPricingDto("market", null)), "sell", "USD", "ZELLE") }
+        refused("fixed") { quoteOfferOf(goodCard.copy(pricing = OfferPricingDto("fixed", 0)), "sell", "USD", "ZELLE") }
+        // parseOfferMethod: every method's price change is required (even another method's).
+        refused("no adjust") { quoteOfferOf(goodCard.copy(methods = listOf(CardMethodDto("ZELLE", null))), "sell", "USD", "ZELLE") }
+        refused("no adjust elsewhere") {
+            quoteOfferOf(goodCard.copy(methods = listOf(CardMethodDto("ZELLE", 0), CardMethodDto("PAYPAL", null))), "sell", "USD", "ZELLE")
+        }
+        // parseTier: one malformed band fails the whole offer, even a band of another method.
+        for (bad in listOf(OfferTierDto("0", "100", 0), OfferTierDto("abc", "100", 0), OfferTierDto("200", "100", 0), OfferTierDto("100", "x", 0))) {
+            refused(bad.toString()) { quoteOfferOf(goodCard.copy(tiers = goodCard.tiers + bad), "sell", "USD", "ZELLE") }
+            refused("$bad elsewhere") {
+                quoteOfferOf(goodCard.copy(tiers = goodCard.tiers + bad.copy(methodIds = listOf("PAYPAL"))), "sell", "USD", "ZELLE")
+            }
+        }
+        // opensAt: only a stage, else refused (never read as open).
+        refused("opensAt") { quoteOfferOf(goodCard.copy(opensAt = "tomorrow"), "sell", "USD", "ZELLE") }
+        val opens = quoteOfferOf(goodCard.copy(opensAt = "building"), "sell", "USD", "ZELLE")
+        assertEquals(Quote.OpensAt("building"), quote(opens, marketUsd, "100", "fiat"))
+    }
+
+    // --- PR #37 review: vectors that pin each rounding and boundary --------------------------
+
+    @Test
+    fun rateFor_roundsHalfUp_onANonExactMargin() {
+        assertEquals(b(6), rateFor(b(5), 1_000)) // 5.5 -> 6 (floor or half-down would give 5)
+        assertEquals(b(33_383), rateFor(b(33_333), 15)) // 33382.99995 -> 33383 (floor: 33382)
+        assertEquals(b(5), rateFor(b(5), 999)) // 5.4995 -> 5
+    }
+
+    @Test
+    fun atomicForFiat_floors() {
+        assertEquals(b(333_333_333_333), atomicForFiat(b(1), b(3)))
+        assertEquals(b(666_666_666_666), atomicForFiat(b(2), b(3)))
+    }
+
+    @Test
+    fun usdFigures_roundHalfUp() {
+        val cad = sellAd.copy(currency = "CAD", minFiatCents = b(1), maxFiatCents = b(1_000))
+        val q = ok(quote(cad, MarketNow(b(3), 2, b(1)), "0.02", "fiat"))
+        assertEquals(b(2), q.fiatCents)
+        assertEquals(b(1), q.usdCents) // (2 * 1 + 1) / 3 = 1; without the half: 0
+    }
+
+    @Test
+    fun minimumTradeSize_exactlyTheMinimumIsAllowed_oneUnderIsBelowMin() {
+        val min = b(200_000_000_000)
+        assertEquals(min, ok(quote(sellAd, marketUsd, "0.2", "xmr", min)).amountAtomic)
+        assertEquals(Quote.BelowMin(b(33_000), min + BigInteger.ONE), quote(sellAd, marketUsd, "0.2", "xmr", min + BigInteger.ONE))
+    }
+
+    @Test
+    fun bands_anAmountBetweenTwoBands_isTooHigh_neverTheBaseRate() {
+        val gapped = sellAd.copy(tiers = listOf(QuoteTier(b(5_000), b(10_000), 0, null), QuoteTier(b(20_000), b(150_000), 0, null)))
+        assertEquals(Quote.TooHigh(b(33_000)), quote(gapped, marketUsd, "150.00", "fiat"))
+        assertEquals(b(10_000), ok(quote(gapped, marketUsd, "100.00", "fiat")).fiatCents)
     }
 
     @Test

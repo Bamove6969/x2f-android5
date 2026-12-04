@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.x2f.demo.core.state.ADDRESS_SWAPPED
 import com.x2f.demo.core.state.GiftCardTerms
 import com.x2f.demo.core.state.LiveQuoteViewModel
 import com.x2f.demo.core.state.QuoteLoad
@@ -185,6 +186,8 @@ fun LiveQuoteScreen(
                     if (onAddWallet != null) TextButton(onClick = onAddWallet) { Text("Add another wallet", color = x2f.moneroInk) }
                 }
             }
+            // A listed wallet that is a swap of an address typed on this device was dropped (Quote.tsx).
+            if (v.addressSwapped) Text(ADDRESS_SWAPPED, color = x2f.danger, fontSize = 13.sp)
         } else {
             X2fCard {
                 Text(copy.walletLegend, color = x2f.ink, fontWeight = FontWeight.SemiBold)

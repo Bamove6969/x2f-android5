@@ -7,7 +7,6 @@ import com.x2f.demo.core.network.MethodRowDto
 import com.x2f.demo.core.network.OfferCardDto
 import com.x2f.demo.core.network.OfferPricingDto
 import com.x2f.demo.core.network.PriceDto
-import com.x2f.demo.core.network.SiteDto
 import com.x2f.demo.core.network.TraderSummaryDto
 import com.x2f.demo.core.network.WalletDto
 import com.x2f.demo.core.network.X2fApiEndpoints
@@ -15,6 +14,21 @@ import com.x2f.demo.core.network.X2fApiException
 import com.x2f.demo.core.network.X2fCookieJar
 import com.x2f.demo.core.network.X2fSite
 import com.x2f.demo.core.state.GiftCardTerms
+import com.x2f.demo.core.state.ADDRESS_SWAPPED
+import com.x2f.demo.core.state.QuoteDraft
+import com.x2f.demo.core.state.TradeGate
+import com.x2f.demo.core.state.canTrade
+import com.x2f.demo.core.state.checkedWalletsOf
+import com.x2f.demo.core.state.liveQuoteActive
+import com.x2f.demo.core.state.liveQuoteTargetKept
+import com.x2f.demo.core.security.WalletRecordStore
+import com.x2f.demo.core.security.WalletRecordVault
+import com.x2f.demo.core.security.WalletRecords
+import com.x2f.demo.core.network.X2fJson
+import com.x2f.demo.model.DemoRoute
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import com.x2f.demo.core.state.LiveQuoteApi
 import com.x2f.demo.core.state.LiveQuoteViewModel
 import com.x2f.demo.core.state.PickWallet
@@ -84,7 +98,12 @@ class LiveQuoteFlowTest {
         val m = marketOf(PriceDto("USD", "33000", 2, "2026-12-01T00:00:00.000Z", "33000"), "USD")
         assertEquals(b(33_000), m.centsPerXmr)
         assertEquals(2, m.exponent)
-        for (bad in listOf(PriceDto("EUR", "33000", 2, "t"), PriceDto("USD", "33000", 5, "t"), PriceDto("USD", "3.3", 2, "t"), PriceDto("USD", "0", 2, "t"))) {
+        val t = "2026-12-01T00:00:00.000Z"
+        for (bad in listOf(
+            PriceDto("EUR", "33000", 2, t), PriceDto("USD", "33000", 5, t), PriceDto("USD", "3.3", 2, t), PriceDto("USD", "0", 2, t),
+            // api.ts: `at` must read as a time.
+            PriceDto("USD", "33000", 2, "garbage"), PriceDto("USD", "33000", 2, ""),
+        )) {
             try {
                 marketOf(bad, "USD")
                 fail(bad.toString())
@@ -108,11 +127,20 @@ class LiveQuoteFlowTest {
 
     @Test
     fun site_emergencyStop_andMinimumTradeSize() {
-        assertTrue(quoteSiteOf(SiteDto(tradingPaused = true)).tradingPaused)
-        assertFalse(quoteSiteOf(SiteDto()).tradingPaused)
-        assertEquals(b(4_000_000_000), quoteSiteOf(SiteDto(minTradeAtomic = "4000000000")).minTradeAtomic)
+        fun site(json: String) = quoteSiteOf(Json.parseToJsonElement(json))
+        assertTrue(site("""{"tradingPaused":true}""").tradingPaused)
+        assertFalse(site("{}").tradingPaused)
+        assertEquals(b(4_000_000_000), site("""{"minTradeAtomic":"4000000000"}""").minTradeAtomic)
         // As parseSite: a malformed or above-1-XMR figure is no minimum (the take still checks).
-        for (bad in listOf("0", "-1", "1.5", "1000000000001", "01")) assertNull(bad, quoteSiteOf(SiteDto(minTradeAtomic = bad)).minTradeAtomic)
+        for (bad in listOf("0", "-1", "1.5", "1000000000001", "01")) assertNull(bad, site("""{"minTradeAtomic":"$bad"}""").minTradeAtomic)
+        // Field by field: one bad field never hides another (a number for the minimum, a bad banner).
+        val mixed = site("""{"tradingPaused":true,"minTradeAtomic":4000000000,"banner":7,"maintenance":"x"}""")
+        assertTrue(mixed.tradingPaused)
+        assertNull(mixed.minTradeAtomic)
+        assertTrue(site("""{"tradingPaused":true,"minTradeAtomic":null}""").tradingPaused)
+        // Only a JSON true pauses (`r.tradingPaused === true`): a string is off.
+        assertFalse(site("""{"tradingPaused":"true"}""").tradingPaused)
+        assertFalse(site("[]").tradingPaused)
     }
 
     @Test
@@ -157,6 +185,22 @@ class LiveQuoteFlowTest {
             fail("a selling taker's preview needs sellerLienRecoveryAtomic")
         } catch (_: IllegalArgumentException) {
         }
+    }
+
+    @Test
+    fun preview_aBuyersLienAbsentOrNull_isUnknown_neverNone() {
+        // Decoded as the API sends it (X2fJson coerces input values): absent or null must not read as "0".
+        for (json in listOf("""{"feeOwedAtomic":"0"}""", """{"lienRecoveryAtomic":null,"feeOwedAtomic":"0"}""")) {
+            val dto = X2fJson.decodeFromString(LienPreviewDto.serializer(), json)
+            assertNull(json, dto.lienRecoveryAtomic)
+            try {
+                takePreviewOf("sell", dto)
+                fail(json)
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        val zero = X2fJson.decodeFromString(LienPreviewDto.serializer(), """{"lienRecoveryAtomic":"0","feeOwedAtomic":"0"}""")
+        assertEquals(BigInteger.ZERO, takePreviewOf("sell", zero).lien)
     }
 
     @Test
@@ -228,21 +272,29 @@ class LiveQuoteFlowTest {
         var offers = listOf(card())
         var giftCard = false
         var price: () -> PriceDto = { PriceDto("USD", "33000", 2, "2026-12-01T00:00:00.000Z", "33000") }
-        var site = SiteDto()
+        var site: JsonElement = Json.parseToJsonElement("{}")
         var wallets = listOf(wallet(W1, isDefault = true), wallet(W2))
-        var preview: (String) -> LienPreviewDto = { LienPreviewDto(lienRecoveryAtomic = "0", sellerLienRecoveryAtomic = "0", feeOwedAtomic = "0") }
+        var preview: suspend (String) -> LienPreviewDto = { LienPreviewDto(lienRecoveryAtomic = "0", sellerLienRecoveryAtomic = "0", feeOwedAtomic = "0") }
         val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
         override suspend fun offers(adSide: String, methodId: String, currency: String): List<OfferCardDto> = offers.also { calls += "offers $adSide $methodId $currency" }
         override suspend fun methods(adSide: String, currency: String) = MethodListsDto(live = listOf(MethodRowDto("ZELLE", "Zelle", giftCard)))
         override suspend fun price(currency: String): PriceDto = price().also { calls += "price" }
-        override suspend fun site() = site
+        override suspend fun site() = site.also { calls += "site" }
         override suspend fun wallets() = wallets.also { calls += "wallets" }
         override suspend fun preview(offerId: String, amountAtomic: String, walletId: String): LienPreviewDto =
             preview(walletId).also { calls += "preview $amountAtomic $walletId" }
     }
 
-    private fun vm(api: FakeApi, adSide: String = "sell", signedIn: Boolean = true) =
-        LiveQuoteViewModel(api, adSide, "ZELLE", "USD", OFFER, signedIn, scope, refreshMs = 3_600_000)
+    private fun vm(
+        api: FakeApi,
+        adSide: String = "sell",
+        signedIn: Boolean = true,
+        records: WalletRecords = WalletRecords { _, _ -> true },
+        scope: CoroutineScope = this.scope,
+        refreshMs: Long = 3_600_000,
+        siteRefreshMs: Long = 3_600_000,
+        draft: QuoteDraft? = null,
+    ) = LiveQuoteViewModel(api, adSide, "ZELLE", "USD", OFFER, signedIn, records, scope, refreshMs, siteRefreshMs, draft)
 
     private fun awaitTrue(what: String, ok: () -> Boolean) = runBlocking {
         try {
@@ -320,14 +372,14 @@ class LiveQuoteFlowTest {
 
     @Test
     fun vm_emergencyStop_minimumTradeSize_andGiftCardTerms_gateTrade() {
-        val paused = FakeApi().apply { site = SiteDto(tradingPaused = true) }
+        val paused = FakeApi().apply { site = Json.parseToJsonElement("""{"tradingPaused":true}""") }
         val a = vm(paused)
         a.setText("412.50")
         awaitTrue("site") { a.state.value.site.tradingPaused && a.view().ok != null }
         assertFalse(a.view().canTrade)
         assertNull(a.view().takeQuote)
 
-        val min = FakeApi().apply { site = SiteDto(minTradeAtomic = "1000000000000") }
+        val min = FakeApi().apply { site = Json.parseToJsonElement("""{"minTradeAtomic":"1000000000000"}""") }
         val m = vm(min)
         m.setText("100")
         awaitTrue("below min") { m.view().quote is com.x2f.demo.core.state.Quote.BelowMin }
@@ -368,6 +420,11 @@ class LiveQuoteFlowTest {
         val g = vm(gone)
         awaitTrue("offer") { g.state.value.offer is QuoteLoad.Ready }
         assertNull((g.state.value.offer as QuoteLoad.Ready).value)
+
+        // A card the web's parsers refuse is not quoted with a default: the offer reads as not loaded.
+        val bad = FakeApi().apply { offers = listOf(card().copy(pricing = null)) }
+        val x = vm(bad)
+        awaitTrue("offer refused") { x.state.value.offer is QuoteLoad.Failed }
     }
 
     @Test
@@ -421,7 +478,7 @@ class LiveQuoteFlowTest {
         val price = api.price("USD")
         assertEquals("33000", price.centsPerXmr)
         assertTrue(api.methods("sell", "USD").live.first().giftCard == false)
-        assertEquals("4000000000", api.site().minTradeAtomic)
+        assertEquals(b(4_000_000_000), quoteSiteOf(api.site()).minTradeAtomic)
         assertEquals("5", api.preview(OFFER, "1", W1).feeOwedAtomic)
         val cards = api.offers("sell", "ZELLE", "USD")
         assertEquals("satoshi_ghost", cards.single().poster.tradeTag)
@@ -452,6 +509,171 @@ class LiveQuoteFlowTest {
         assertEquals("Someone is already taking this offer for that amount. Try again in a few minutes.", vm.state.value.refusal)
         assertEquals(prices, api.calls.count { it == "price" })
         vm.close()
+    }
+
+    // --- PR #37 review: device wallet records, the quote's lifetime, the preview key, the gate -----------
+
+    private class MemVault : WalletRecordVault {
+        val map = mutableMapOf<String, String>()
+        @Volatile var fail = false
+        override fun read(key: String): String? = if (fail) error("keystore") else map[key]
+        override fun write(key: String, value: String) {
+            if (fail) error("keystore")
+            map[key] = value
+        }
+    }
+
+    private fun addr(body: Char, end: String) = "4" + body.toString().repeat(95 - 1 - end.length) + end
+
+    @Test
+    fun walletRecords_aRecordedIdWithAnotherAddress_orALookAlikeEnding_isASwap() = runBlocking {
+        val vault = MemVault()
+        val pins = com.x2f.demo.core.security.PayoutPinStore(PayoutPinStoreTest.FakePinVault(), Dispatchers.Unconfined) { 1L }
+        val store = WalletRecordStore(vault, pins)
+        val mine = addr('B', "XYZ123")
+        store.recordTypedAddress(W1, mine)
+        assertTrue(store.matchesRecord(W1, mine))
+        // The id was recorded here with another address: a swap.
+        assertFalse(store.matchesRecord(W1, addr('C', "QWE789")))
+        // Any id, the same last 6 as an address typed here, different in full: a look-alike.
+        assertFalse(store.matchesRecord(W2, addr('C', "XYZ123")))
+        // Another ending, under an id never recorded here: still trusted (added elsewhere), as on the web.
+        assertTrue(store.matchesRecord(W2, addr('C', "QWE789")))
+        // A staged add (no id yet) counts for the look-alike check too.
+        store.recordStagedAddress(addr('D', "QQQ999"))
+        assertFalse(store.matchesRecord(W3, addr('E', "QQQ999")))
+        // Typing an address here pins it as the person's own payout (web pinTypedPayout).
+        assertTrue(pins.isPinned(mine))
+        // Kept in the vault (Keystore in production): a new store over it knows them, and never names them in toString.
+        val again = WalletRecordStore(vault)
+        assertFalse(again.matchesRecord(W1, addr('C', "QWE789")))
+        assertFalse(again.toString().contains("XYZ123"))
+        // The vault failing: what this process recorded is still checked (memory), never "no records".
+        vault.fail = true
+        assertFalse(store.matchesRecord(W2, addr('C', "XYZ123")))
+    }
+
+    @Test
+    fun wallets_aSwappedWalletIsNeverOffered_orPickedAsTheDefault() {
+        val records = WalletRecords { id, address -> !(id == W1 && address == ADDRESS) }
+        val listed = pickWalletsOf(listOf(wallet(W1, isDefault = true), wallet(W2)))
+        val checked = checkedWalletsOf(listed, records)
+        assertEquals(listOf(W2), checked.listed.map { it.id })
+        assertTrue(checked.addressSwapped)
+        assertFalse(checkedWalletsOf(listed, WalletRecords { _, _ -> true }).addressSwapped)
+
+        val api = FakeApi()
+        val vm = vm(api, records = records)
+        vm.setText("412.50")
+        awaitTrue("wallets") { vm.state.value.wallets is QuoteLoad.Ready }
+        val v = vm.view()
+        assertEquals(listOf(W2), v.usable.map { it.id })
+        assertTrue(v.addressSwapped)
+        // The default was the swapped one: nothing is picked for the person, so no take.
+        assertNull(v.pickedWallet)
+        assertNull(v.takeQuote)
+        vm.pickWallet(W1)
+        assertNull(vm.view().pickedWallet)
+        assertTrue(ADDRESS_SWAPPED.contains("different address"))
+    }
+
+    @Test
+    fun vm_close_cancelsItsWholeScope_thePriceAndSiteLoopsStop() {
+        val api = FakeApi()
+        val own = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val vm = vm(api, scope = own, refreshMs = 10, siteRefreshMs = 10)
+        awaitTrue("both loops running") { api.calls.count { it == "price" } >= 3 && api.calls.count { it == "site" } >= 3 }
+        // The site is read again on its own (the shell's 60 s re-read): an emergency stop shows without a reload.
+        api.site = Json.parseToJsonElement("""{"tradingPaused":true}""")
+        awaitTrue("site re-read") { vm.state.value.site.tradingPaused }
+        vm.close()
+        assertFalse(own.coroutineContext[kotlinx.coroutines.Job]!!.isActive)
+        val prices = api.calls.count { it == "price" }
+        val sites = api.calls.count { it == "site" }
+        Thread.sleep(150)
+        assertEquals("no price read after close", prices, api.calls.count { it == "price" })
+        assertEquals("no site read after close", sites, api.calls.count { it == "site" })
+    }
+
+    @Test
+    fun vm_aNewAmount_readsItsOwnPreview_andAStalePreviewIsNeverAccepted() {
+        val api = FakeApi()
+        val second = CompletableDeferred<Unit>()
+        var asked = 0
+        api.preview = {
+            asked++
+            if (asked > 1) second.await()
+            LienPreviewDto(lienRecoveryAtomic = "0", feeOwedAtomic = "0")
+        }
+        val vm = vm(api)
+        vm.setText("412.50")
+        awaitTrue("take quote") { vm.view().takeQuote != null }
+        vm.setText("100.00")
+        // The preview key holds the amount: the new amount asks its own preview ...
+        awaitTrue("a second preview asked") { asked == 2 }
+        // ... and until it answers, the previous amount's read is not accepted for this one.
+        assertNull(vm.view().takeQuote)
+        assertFalse(vm.view().canTrade)
+        second.complete(Unit)
+        awaitTrue("the new amount's take") { vm.view().takeQuote?.amountAtomic == b(303_030_303_030) }
+        assertTrue(api.calls.contains("preview 303030303030 $W1"))
+    }
+
+    private fun gate(
+        ok: com.x2f.demo.core.state.Quote.Ok?,
+        wallet: PickWallet? = pickWalletsOf(listOf(wallet(W1))).single(),
+        lien: BigInteger? = BigInteger.ZERO,
+        fee: BigInteger? = BigInteger.ZERO,
+    ) = TradeGate(
+        tradingPaused = false, ok = ok, giftCard = false, giftTermsOk = true, signedIn = true,
+        pickedWallet = wallet, lienAccepted = lien, feeOwedAccepted = fee,
+    )
+
+    @Test
+    fun canTrade_eachUnknownFigureOrMissingWalletKeepsTradeOff_onItsOwn() {
+        val ok = com.x2f.demo.core.state.quote(offer, com.x2f.demo.core.state.MarketNow(b(33_000), 2, null), "412.50", "fiat")
+            as com.x2f.demo.core.state.Quote.Ok
+        assertTrue(canTrade(gate(ok)))
+        assertFalse("lien unknown", canTrade(gate(ok, lien = null)))
+        assertFalse("owed fee unknown", canTrade(gate(ok, fee = null)))
+        assertFalse("no wallet picked", canTrade(gate(ok, wallet = null)))
+        assertFalse("no quote", canTrade(gate(null)))
+        assertNull(com.x2f.demo.core.state.takeQuoteOf(offer, gate(ok, lien = null)))
+        assertNull(com.x2f.demo.core.state.takeQuoteOf(offer, gate(ok, fee = null)))
+        assertNull(com.x2f.demo.core.state.takeQuoteOf(offer, gate(ok, wallet = null)))
+    }
+
+    @Test
+    fun lifetime_theTargetLivesWhileTheQuoteIsStacked_theLoopsOnlyWhileItOrItsStartIsOnTop() {
+        val quoteOnTop = listOf(DemoRoute.BROWSE, DemoRoute.LIVE_QUOTE)
+        val startOnTop = quoteOnTop + DemoRoute.LIVE_TRADE_START
+        val roomOnTop = quoteOnTop + DemoRoute.TRADE_ROOM
+        assertTrue(liveQuoteActive(quoteOnTop, liveMode = true))
+        // The start needs the quote for takeRefused.
+        assertTrue(liveQuoteActive(startOnTop, liveMode = true))
+        // Behind the room (after a hand-off) the quote is kept but nothing polls.
+        assertFalse(liveQuoteActive(roomOnTop, liveMode = true))
+        assertTrue(liveQuoteTargetKept(roomOnTop))
+        // Back from the quote (or a root): the target is cleared.
+        assertFalse(liveQuoteTargetKept(listOf(DemoRoute.BROWSE)))
+        assertFalse(liveQuoteActive(listOf(DemoRoute.BROWSE), liveMode = true))
+        assertFalse(liveQuoteActive(quoteOnTop, liveMode = false))
+    }
+
+    @Test
+    fun draft_theTypedAmountAndThePickSurviveARecreation_forThisOfferOnly() {
+        val api = FakeApi()
+        val vm = vm(api, draft = QuoteDraft(OFFER, "412.50", "fiat", W2))
+        assertEquals("412.50", vm.state.value.text)
+        assertEquals(W2, vm.state.value.picked)
+        awaitTrue("take quote") { vm.view().takeQuote != null }
+        assertEquals(W2, vm.view().takeQuote!!.walletId)
+        assertEquals(QuoteDraft(OFFER, "412.50", "fiat", W2), vm.draft())
+        val other = vm(FakeApi(), draft = QuoteDraft("another-offer", "9", "xmr", W2))
+        assertEquals("", other.state.value.text)
+        assertNull(other.state.value.picked)
+        val badUnit = vm(FakeApi(), draft = QuoteDraft(OFFER, "1", "sats", null))
+        assertEquals("fiat", badUnit.state.value.unit)
     }
 
     private val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())

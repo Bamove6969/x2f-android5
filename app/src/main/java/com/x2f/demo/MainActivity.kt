@@ -196,6 +196,9 @@ import com.x2f.demo.core.state.LiveTradeStartEntry
 import com.x2f.demo.core.state.LiveTradeStartPane
 import com.x2f.demo.core.state.LiveTradeStartState
 import com.x2f.demo.core.state.LiveSessionKey
+import com.x2f.demo.core.state.QuoteDraft
+import com.x2f.demo.core.state.liveQuoteActive
+import com.x2f.demo.core.state.liveQuoteTargetKept
 import com.x2f.demo.core.state.liveAccountOf
 import com.x2f.demo.core.state.LiveTradeStartViewModel
 import com.x2f.demo.core.state.TakeQuote
@@ -282,8 +285,20 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     // The live offers list's side, currency and method, and the live quote open now (LiveQuoteViewModel).
     var liveOffersQuery by rememberSaveable(stateSaver = LIVE_OFFERS_QUERY_SAVER) { mutableStateOf(LiveOffersQuery()) }
     var liveQuoteTarget by rememberSaveable(stateSaver = LIVE_QUOTE_TARGET_SAVER) { mutableStateOf<LiveQuoteTarget?>(null) }
-    val liveQuoteVm = remember(liveQuoteTarget, signedIn, appState.serverUrl, appState.liveMode) {
-        liveQuoteTarget?.takeIf { appState.liveMode }?.let { t ->
+    // What was typed and picked on the quote, kept across a recreation and a trip to the room and back.
+    var liveQuoteDraft by rememberSaveable(stateSaver = QUOTE_DRAFT_SAVER) { mutableStateOf<QuoteDraft?>(null) }
+    // The target lives while the quote is in the back stack; its view model (price and site loops) only while
+    // the quote or its trade start is on top (liveQuoteActive), so nothing polls behind the room or My Trades.
+    val liveQuoteKept = liveQuoteTargetKept(backStack)
+    LaunchedEffect(liveQuoteKept) {
+        if (!liveQuoteKept) {
+            liveQuoteTarget = null
+            liveQuoteDraft = null
+        }
+    }
+    val liveQuoteOn = liveQuoteActive(backStack, appState.liveMode)
+    val liveQuoteVm = remember(liveQuoteTarget, signedIn, appState.serverUrl, liveQuoteOn) {
+        liveQuoteTarget?.takeIf { liveQuoteOn }?.let { t ->
             LiveQuoteViewModel(
                 api = appViewModel.endpoints.asLiveQuoteApi(),
                 adSide = t.adSide,
@@ -291,11 +306,17 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                 currency = t.currency,
                 offerId = t.offerId,
                 signedIn = signedIn,
+                records = appViewModel.walletRecords,
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+                draft = liveQuoteDraft,
             )
         }
     }
     DisposableEffect(liveQuoteVm) { onDispose { liveQuoteVm?.close() } }
+    LaunchedEffect(liveQuoteVm) {
+        val vm = liveQuoteVm ?: return@LaunchedEffect
+        vm.state.collect { liveQuoteDraft = vm.draft(it) }
+    }
     // The open live trade start (LiveTradeStartNav.kt). The graph (in the app ViewModel) holds it, so after an
     // Activity recreation this binds the same flow again, mid-take or not.
     var tradeStartVm by remember { mutableStateOf(appViewModel.liveTrade.tradeStart) }
@@ -650,6 +671,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                     loadOffers = { q -> appViewModel.endpoints.offers.list(q.adSide, q.methodId!!, q.currency, sort = "best") },
                                     onOpenOffer = { q, offerId ->
                                         liveQuoteTarget = LiveQuoteTarget(q.adSide, q.methodId!!, q.currency, offerId)
+                                        liveQuoteDraft = null
                                         navigate(DemoRoute.LIVE_QUOTE)
                                     },
                                 )
@@ -1223,4 +1245,10 @@ private val LIVE_OFFERS_QUERY_SAVER = Saver<LiveOffersQuery, List<String>>(
 private val LIVE_QUOTE_TARGET_SAVER = Saver<LiveQuoteTarget?, List<String>>(
     save = { t -> t?.let { listOf(it.adSide, it.methodId, it.currency, it.offerId) } },
     restore = { LiveQuoteTarget(it[0], it[1], it[2], it[3]) },
+)
+
+/** The live quote's typed amount, unit and picked wallet (and the offer they belong to), for rememberSaveable. */
+private val QUOTE_DRAFT_SAVER = Saver<QuoteDraft?, List<String>>(
+    save = { d -> d?.let { listOf(it.offerId, it.text, it.unit, it.picked.orEmpty()) } },
+    restore = { QuoteDraft(it[0], it[1], it[2], it[3].ifEmpty { null }) },
 )

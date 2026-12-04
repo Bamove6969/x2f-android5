@@ -865,7 +865,8 @@ data class AccountLiensDto(val owes: List<LienOwedDto> = emptyList(), val owedTo
 /** `GET /v1/account/liens/preview`. */
 @Serializable
 data class LienPreviewDto(
-    val lienRecoveryAtomic: String = "0",
+    /** The buyer's lien recovery. Absent or null: unknown, never none (web previewTake fails closed; so does takePreviewOf). */
+    val lienRecoveryAtomic: String? = null,
     val sellerLienRecoveryAtomic: String? = null,
     /** Owed fees (docs/lien-recovery.md "Owed fees"): what this trade collects of a fee owed from an earlier trade. Absent: unknown, never none. */
     val feeOwedAtomic: String? = null,
@@ -883,8 +884,9 @@ data class LienOffPlatformDto(val status: String, val repaidOffPlatformAt: Strin
 // Offer DTOs
 // ---------------------------------------------------------------------------------------------
 
+/** Absent or null fields are unknown, never market / 0: the quote refuses such an offer (web parsePricing). */
 @Serializable
-data class OfferPricingDto(val mode: String = "market", val marginBps: Int = 0)
+data class OfferPricingDto(val mode: String? = null, val marginBps: Int? = null)
 
 /** A band as covered ranges in the unit's minor units; [methodIds] null means every method. */
 @Serializable
@@ -897,7 +899,12 @@ data class OfferTierDto(
 )
 
 @Serializable
-data class CardMethodDto(val methodId: String, val adjustBps: Int = 0, val instructions: String? = null)
+data class CardMethodDto(
+    val methodId: String,
+    /** Absent or null: unknown, never 0 (web parseOfferMethod refuses it; so does quoteOfferOf). */
+    val adjustBps: Int? = null,
+    val instructions: String? = null,
+)
 
 /** One card of `GET /v1/offers` (offers/routes.ts `OfferCard`). */
 @Serializable
@@ -907,7 +914,7 @@ data class OfferCardDto(
     val currency: String,
     val currencies: List<String> = emptyList(),
     val rate: String? = null,
-    val pricing: OfferPricingDto = OfferPricingDto(),
+    val pricing: OfferPricingDto? = null,
     /** `xmr` | `fiat`. */
     val amountUnit: String,
     val minAtomic: String? = null,
@@ -931,7 +938,7 @@ data class OfferDetailDto(
     val currency: String,
     val currencies: List<String> = emptyList(),
     val rate: String? = null,
-    val pricing: OfferPricingDto = OfferPricingDto(),
+    val pricing: OfferPricingDto? = null,
     val amountUnit: String,
     val minAtomic: String? = null,
     val maxAtomic: String? = null,
@@ -974,7 +981,7 @@ data class MyOfferDto(
     val methodName: String,
     val currency: String,
     val rate: String? = null,
-    val pricing: OfferPricingDto = OfferPricingDto(),
+    val pricing: OfferPricingDto? = null,
     val amountUnit: String,
     val minAtomic: String? = null,
     val maxAtomic: String? = null,
@@ -1499,14 +1506,6 @@ data class MethodRowDto(val id: String, val name: String, val giftCard: Boolean?
 @Serializable
 data class MethodListsDto(val live: List<MethodRowDto> = emptyList(), val all: List<MethodRowDto> = emptyList())
 
-/** `GET /v1/site` (inside the door): the emergency stop and the minimum trade size (web api/site.ts `parseSite`). */
-@Serializable
-data class SiteDto(
-    val tradingPaused: Boolean? = null,
-    /** Atomic units as a decimal string; null or absent while not set. */
-    val minTradeAtomic: String? = null,
-)
-
 /** The market, the catalog and the site: `/v1/price`, `/v1/methods`, `/v1/site`. */
 class MarketApi internal constructor(private val t: X2fTransport) {
     /** `GET /v1/price?currency` (503 `price-unavailable` while the feed is down). */
@@ -1516,8 +1515,8 @@ class MarketApi internal constructor(private val t: X2fTransport) {
     suspend fun methods(side: String, currency: String, sort: String = "az"): MethodListsDto =
         t.get(seg("v1", "methods"), MethodListsDto.serializer(), listOf("side" to side, "currency" to currency, "sort" to sort))
 
-    /** `GET /v1/site`. */
-    suspend fun site(): SiteDto = t.get(seg("v1", "site"), SiteDto.serializer())
+    /** `GET /v1/site`, raw: parsed field by field (quoteSiteOf, web api/site.ts `parseSite`), so one bad field never hides another. */
+    suspend fun site(): JsonElement = t.get(seg("v1", "site"), JsonElement.serializer())
 }
 
 /** Trader liens: `/v1/account/liens/...`. */

@@ -6,18 +6,20 @@ import com.x2f.demo.core.network.LienPreviewDto
 import com.x2f.demo.core.network.MethodListsDto
 import com.x2f.demo.core.network.OfferCardDto
 import com.x2f.demo.core.network.PriceDto
-import com.x2f.demo.core.network.SiteDto
 import com.x2f.demo.core.network.WalletDto
 import com.x2f.demo.core.network.X2fApiEndpoints
+import com.x2f.demo.core.security.WalletRecords
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.math.BigInteger
 
@@ -33,7 +35,7 @@ interface LiveQuoteApi {
     suspend fun offers(adSide: String, methodId: String, currency: String): List<OfferCardDto>
     suspend fun methods(adSide: String, currency: String): MethodListsDto
     suspend fun price(currency: String): PriceDto
-    suspend fun site(): SiteDto
+    suspend fun site(): JsonElement
     suspend fun wallets(): List<WalletDto>
     suspend fun preview(offerId: String, amountAtomic: String, walletId: String): LienPreviewDto
 }
@@ -53,6 +55,12 @@ fun X2fApiEndpoints.asLiveQuoteApi(): LiveQuoteApi {
 /** How often the market price is asked again (Quote.tsx PRICE_REFRESH_MS). */
 const val PRICE_REFRESH_MS = 60_000L
 
+/** How often the site state is read again (web api/site.ts SITE_POLL_MS: the shell's re-read). */
+const val SITE_REFRESH_MS = 60_000L
+
+/** What the person had typed and picked on a quote, kept across an Activity recreation (rememberSaveable). */
+data class QuoteDraft(val offerId: String, val text: String, val unit: String, val picked: String?)
+
 /** One read (Quote.tsx `Load`). */
 sealed interface QuoteLoad<out T> {
     data object Loading : QuoteLoad<Nothing>
@@ -70,7 +78,10 @@ data class LiveQuoteState(
     /** Ready(null): no price now (the feed is down, or the read failed: the last answer is kept while the next is on its way). */
     val market: QuoteLoad<MarketNow?> = QuoteLoad.Loading,
     val site: QuoteSite = QuoteSite(tradingPaused = false, minTradeAtomic = null),
+    /** The wallets the quote may offer: the API's list without any that is a swap of an address typed here. */
     val wallets: QuoteLoad<List<PickWallet>> = QuoteLoad.Loading,
+    /** A listed wallet was dropped as a swap (Quote.tsx `addressSwapped`: [ADDRESS_SWAPPED] is shown). */
+    val addressSwapped: Boolean = false,
     val text: String = "",
     val unit: String,
     val picked: String? = null,
@@ -95,6 +106,7 @@ data class LiveQuoteView(
     val waiting: Int,
     val pickedWallet: PickWallet?,
     val noWallet: Boolean,
+    val addressSwapped: Boolean,
     val previewKey: String?,
     /** The read preview for the key shown, or null (not read yet, or failed: [previewFailed]). */
     val preview: TakePreview?,
@@ -144,6 +156,7 @@ fun liveQuoteViewOf(s: LiveQuoteState, adSide: String, methodId: String, signedI
         waiting = listed.size - usable.size,
         pickedWallet = picked,
         noWallet = signedIn && s.wallets is QuoteLoad.Ready && usable.isEmpty(),
+        addressSwapped = s.addressSwapped,
         previewKey = key,
         preview = read?.preview,
         previewFailed = read != null && read.preview == null,
@@ -156,6 +169,9 @@ fun liveQuoteViewOf(s: LiveQuoteState, adSide: String, methodId: String, signedI
 /**
  * The quote for one offer ([offerId] on [adSide] ads, taken with [methodId] in [currency]). [signedIn] is
  * the trader session as the app knows it; signed out, nothing session-only is read (wallets, preview).
+ * [records] are the addresses typed on this device (WalletRecordStore): a listed wallet that is a swap of
+ * one is never offered. [draft] is what was typed and picked before an Activity recreation (this offer's only).
+ * The VM owns [scope]: [close] cancels it, and with it every read and loop.
  */
 class LiveQuoteViewModel(
     private val api: LiveQuoteApi,
@@ -164,27 +180,47 @@ class LiveQuoteViewModel(
     val currency: String,
     val offerId: String,
     private val signedIn: Boolean,
+    private val records: WalletRecords,
     scope: CoroutineScope? = null,
     private val refreshMs: Long = PRICE_REFRESH_MS,
+    private val siteRefreshMs: Long = SITE_REFRESH_MS,
+    draft: QuoteDraft? = null,
 ) : ViewModel() {
 
     private val scope: CoroutineScope = scope ?: viewModelScope
 
-    private val _state = MutableStateFlow(LiveQuoteState(unit = quoteCopyOf(adSide).defaultUnit))
+    private val _state = MutableStateFlow(
+        LiveQuoteState(unit = quoteCopyOf(adSide).defaultUnit).let { s ->
+            val d = draft?.takeIf { it.offerId == offerId } ?: return@let s
+            s.copy(text = d.text, unit = d.unit.takeIf { it == UNIT_FIAT || it == UNIT_XMR } ?: s.unit, picked = d.picked)
+        },
+    )
     val state: StateFlow<LiveQuoteState> = _state.asStateFlow()
 
+    /** What to keep across a recreation now. */
+    fun draft(s: LiveQuoteState = _state.value): QuoteDraft = QuoteDraft(offerId, s.text, s.unit, s.picked)
+
     private var previewJob: Job? = null
-    private var marketJob: Job? = null
 
     init {
         this.scope.launch { _state.update { it.copy(offer = read { findOffer() }) } }
         this.scope.launch { _state.update { it.copy(method = read { quoteMethodOf(api.methods(adSide, currency), methodId) }) } }
         this.scope.launch {
-            // No site answer: nothing is paused and no minimum is known (web SITE_OFF; the take checks both).
-            runCatching { quoteSiteOf(api.site()) }.getOrNull()?.let { site -> _state.update { it.copy(site = site) } }
+            // Read at start and every SITE_REFRESH_MS (the web shell's re-read). Until an answer: nothing is
+            // paused and no minimum is known (web SITE_OFF; the take checks both). A failed read keeps the last.
+            while (true) {
+                try {
+                    val site = quoteSiteOf(api.site())
+                    _state.update { it.copy(site = site) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                delay(siteRefreshMs)
+            }
         }
         if (signedIn) this.scope.launch { loadWallets() }
-        marketJob = this.scope.launch {
+        this.scope.launch {
             while (true) {
                 refreshMarketOnce()
                 delay(refreshMs)
@@ -207,8 +243,13 @@ class LiveQuoteViewModel(
     }
 
     private suspend fun loadWallets() {
-        val w = read { pickWalletsOf(api.wallets()) }
-        _state.update { it.copy(wallets = w) }
+        val checked = read { checkedWalletsOf(pickWalletsOf(api.wallets()), records) }
+        _state.update {
+            when (checked) {
+                is QuoteLoad.Ready -> it.copy(wallets = QuoteLoad.Ready(checked.value.listed), addressSwapped = checked.value.addressSwapped)
+                else -> it.copy(wallets = QuoteLoad.Failed, addressSwapped = false)
+            }
+        }
         previewIfNeeded()
     }
 
@@ -303,10 +344,9 @@ class LiveQuoteViewModel(
         }
     }
 
-    /** Stops the price refresh and any preview read (the quote left the screen). */
+    /** Stops everything this quote runs (the price and site loops, every read): its scope is cancelled. */
     fun close() {
-        marketJob?.cancel()
-        previewJob?.cancel()
+        scope.cancel()
     }
 
     override fun onCleared() {
