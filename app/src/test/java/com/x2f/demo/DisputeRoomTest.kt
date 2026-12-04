@@ -344,6 +344,7 @@ class DisputeRoomTest {
         assertTrue(f.paysThisDevice)
         assertEquals("w9Qa", f.ownAddressEnd)
         assertEquals(RulingTrust.Shown("w9Qa"), DisputeRoomRules.rulingTrust(dispute(ruling = ruling("release-to-buyer")), "buyer", f))
+        assertEquals("w9Qa", EscrowRunView.of(com.x2f.demo.core.state.EscrowRunStatus(rulingPaysOwnEnd = "w9Qa")).rulingPaysOwnEnd)
         // A run whose statement pays elsewhere: no destination.
         assertFalse(verifiedFactsOf(base.copy(trade = trade(role = "buyer"), escrowRun = run), "abcd").paysThisDevice)
         assertEquals(RulingTrust.Shown(null), DisputeRoomRules.rulingTrust(dispute(ruling = ruling("release-to-buyer")), "buyer", verifiedFactsOf(base.copy(trade = trade(role = "buyer"), escrowRun = run), "abcd")))
