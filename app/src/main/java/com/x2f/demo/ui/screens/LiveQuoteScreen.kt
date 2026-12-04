@@ -19,9 +19,11 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,7 +63,14 @@ import com.x2f.demo.core.state.quoteHelp
 import com.x2f.demo.core.state.rateOf
 import com.x2f.demo.core.state.walletName
 import com.x2f.demo.core.state.xmrText
+import com.x2f.demo.core.state.CANNOT_BLOCK_CODE
+import com.x2f.demo.core.state.CantDoSheet
+import com.x2f.demo.core.state.CantDoTitle
+import com.x2f.demo.core.state.QUOTE_BANDS_VIEWS
+import com.x2f.demo.ui.components.CantDoThat
+import com.x2f.demo.ui.components.ChipOption
 import com.x2f.demo.ui.components.X2fCard
+import com.x2f.demo.ui.components.X2fRadioChips
 import com.x2f.demo.ui.components.X2fFactRow
 import com.x2f.demo.ui.components.X2fNoticeBanner
 import com.x2f.demo.ui.components.X2fPrimaryButton
@@ -87,11 +96,19 @@ fun LiveQuoteScreen(
     onBack: () -> Unit,
     /** The signed-in trader's own Trade Tag (Block is offered for anyone else's offer), or null. */
     myTradeTag: String? = null,
+    /** The block's done line: Settings, Blocked users (BlockAction.tsx BLOCKED_PATH). */
+    onBlockedUsers: () -> Unit = {},
+    /** A refusal popup's feedback or ban-notice link (null: no live screen for it, the line is plain text). */
+    onLink: ((href: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val x2f = LocalX2fColorsCurrent()
     val s by vm.state.collectAsState()
     val v = vm.view(s)
+    // The rate-first sheet emptied after a rating at the quote tapped: the take goes again (Quote.tsx startTake).
+    LaunchedEffect(s.retake) {
+        if (s.retake) vm.consumeRetake()?.let(onTrade)
+    }
     val copy = v.copy
     val offer = v.offer
 
@@ -293,7 +310,16 @@ fun LiveQuoteScreen(
         }
 
         if (blockOffered(signedIn, myTradeTag, offer.posterTag)) {
-            LiveQuoteBlock(offer.posterTag, s.block, onAsk = vm::askBlock, onCancel = vm::cancelBlock, onBlock = vm::block)
+            LiveQuoteBlock(
+                offer.posterTag,
+                s.block,
+                onAsk = vm::askBlock,
+                onCancel = vm::cancelBlock,
+                onBlock = vm::block,
+                onRefusedClosed = vm::closeBlockRefused,
+                onBlockedUsers = onBlockedUsers,
+                onLink = onLink,
+            )
         }
 
         if (s.site.tradingPaused) {
@@ -304,14 +330,20 @@ fun LiveQuoteScreen(
             )
         }
         if (v.backLine) Text(QUOTE_BACK_LINE, color = x2f.ink, fontSize = 13.sp)
-        s.refusal?.let { Text(it, color = x2f.danger, fontSize = 13.sp) }
+        // A refusal by a rule opens CantDoThat (review-pending: the rate-first sheet) until closed; others stay inline.
+        v.inlineRefusal?.let { Text(it, color = x2f.danger, fontSize = 13.sp) }
+        val sheet = s.rateFirst
+        if (v.rateFirstOpen && sheet != null) {
+            RateFirstSheet(sheet, onClose = vm::closeCantDo, onLink = onLink)
+        }
+        v.cantDoSheet?.let { CantDoThat(it, onClose = vm::closeCantDo, onLink = onLink) }
         if (v.noWallet && onAddWallet != null) {
             // Quote.tsx: Add a wallet with no usable wallet records the pending take (addWalletHref(true)).
             X2fPrimaryButton("Add a wallet", onClick = { onAddWallet(true) }, modifier = Modifier.fillMaxWidth())
         } else if (v.noWallet) {
             X2fNoticeBanner("Add a wallet", "You have no wallet that can be picked yet. Add one in Your wallets on the X2F website, then come back.", x2f.caution)
         } else {
-            X2fPrimaryButton("Trade", onClick = { onTrade(v.takeQuote) }, enabled = v.canTrade, modifier = Modifier.fillMaxWidth())
+            X2fPrimaryButton("Trade", onClick = { onTrade(vm.tapTrade()) }, enabled = v.canTrade, modifier = Modifier.fillMaxWidth())
         }
         Text("Taking an offer is free. No X2F fee is added.", color = x2f.inkMuted, fontSize = 12.sp)
     }
@@ -364,18 +396,12 @@ private fun LiveQuoteBands(offer: QuoteOffer, q: Quote?, market: MarketNow?) {
     X2fCard {
         Text(QuoteBandsCopy.TITLE, color = x2f.ink, fontWeight = FontWeight.SemiBold)
         Text(QuoteBandsCopy.SUB, color = x2f.inkMuted, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(true to QuoteBandsCopy.WITH, false to QuoteBandsCopy.WITHOUT).forEach { (on, label) ->
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { withMarkup = on }) {
-                    RadioButton(
-                        selected = withMarkup == on,
-                        onClick = { withMarkup = on },
-                        colors = RadioButtonDefaults.colors(selectedColor = x2f.monero, unselectedColor = x2f.inkMuted),
-                    )
-                    Text(label, color = x2f.ink, fontSize = 13.sp)
-                }
-            }
-        }
+        X2fRadioChips(
+            QuoteBandsCopy.VIEWS_LABEL,
+            QUOTE_BANDS_VIEWS.map { (on, label) -> ChipOption(on, label) },
+            withMarkup,
+            onChange = { withMarkup = it },
+        )
         b.rows.forEach { r ->
             Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -404,12 +430,23 @@ private fun LiveQuoteBands(offer: QuoteOffer, q: Quote?, market: MarketNow?) {
 
 /** BlockAction.tsx on the quote: asks once (with an optional private note), then blocks. */
 @Composable
-private fun LiveQuoteBlock(name: String, ui: BlockUi, onAsk: () -> Unit, onCancel: () -> Unit, onBlock: (String) -> Unit) {
+private fun LiveQuoteBlock(
+    name: String,
+    ui: BlockUi,
+    onAsk: () -> Unit,
+    onCancel: () -> Unit,
+    onBlock: (String) -> Unit,
+    onRefusedClosed: () -> Unit,
+    onBlockedUsers: () -> Unit,
+    onLink: ((String) -> Unit)?,
+) {
     val x2f = LocalX2fColorsCurrent()
-    var note by rememberSaveable { mutableStateOf("") }
+    // Review of #45 (nit): the private note is never put in the saved Bundle.
+    var note by remember { mutableStateOf("") }
     when (ui) {
         is BlockUi.Done -> {
             Text(BlockCopy.done(name) + if (ui.noteFailed) " ${BlockCopy.NOTE_FAILED}" else "", color = x2f.ink, fontSize = 13.sp)
+            TextButton(onClick = onBlockedUsers) { Text(BlockCopy.MANAGE, color = x2f.inkMuted) }
             return
         }
         BlockUi.Asking, BlockUi.Busy -> X2fCard {
@@ -443,7 +480,10 @@ private fun LiveQuoteBlock(name: String, ui: BlockUi, onAsk: () -> Unit, onCance
             }
         }
         BlockUi.Idle, BlockUi.Refused, BlockUi.Failed -> {
-            if (ui == BlockUi.Refused) Text(BlockCopy.CANNOT_BLOCK, color = x2f.danger, fontSize = 13.sp)
+            // BlockAction.tsx: a block the API refuses (yourself, a closed account) is CantDoThat's.
+            if (ui == BlockUi.Refused) {
+                CantDoThat(CantDoSheet(CantDoTitle.BLOCK, BlockCopy.CANNOT_BLOCK, CANNOT_BLOCK_CODE), onClose = onRefusedClosed, onLink = onLink)
+            }
             if (ui == BlockUi.Failed) Text(BlockCopy.failed(name), color = x2f.danger, fontSize = 13.sp)
             TextButton(onClick = onAsk) { Text(BlockCopy.action(name), color = x2f.inkMuted) }
         }

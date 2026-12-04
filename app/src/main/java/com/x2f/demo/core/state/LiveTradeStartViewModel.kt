@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 
 /*
  * The live trade start (Track 6, slice 1): Trade on a live quote → `POST /v1/offers/:id/take` → the
@@ -128,8 +129,11 @@ sealed interface LiveTradeStartState {
     /** 409 price-changed / lien-recovery-changed / fee-owed-changed: re-quote and ask for a fresh tap. */
     data class QuoteMoved(val errorCode: String) : LiveTradeStartState
 
-    /** Any other refusal (or no answer): [errorCode] is the API's code, or `network`. */
-    data class Refused(val errorCode: String) : LiveTradeStartState
+    /**
+     * Any other refusal (or no answer): [errorCode] is the API's code, or `network`; [extra] the body's fields
+     * its words read (TAKE_REFUSAL_FIELDS: a stage, a cap, a trade ban's reason and end), nothing else.
+     */
+    data class Refused(val errorCode: String, val extra: JsonObject = JsonObject(emptyMap())) : LiveTradeStartState
 
     /** The take answered, but this device records nothing ([TakeLock.Refused.reason]); the trade cannot start here. */
     data class NotRecorded(val reason: String) : LiveTradeStartState
@@ -369,7 +373,7 @@ class LiveTradeStartViewModel(
         fun refusalOf(e: X2fApiException): LiveTradeStartState = when {
             e.status == 401 -> LiveTradeStartState.SignedOut
             e.status == 409 && e.error.code in QUOTE_MOVED -> LiveTradeStartState.QuoteMoved(e.error.code)
-            else -> LiveTradeStartState.Refused(e.error.code)
+            else -> LiveTradeStartState.Refused(e.error.code, takeRefusalExtra(e.body?.raw))
         }
     }
 }

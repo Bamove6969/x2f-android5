@@ -127,11 +127,13 @@ fun X2fSecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     accent: Color? = null,
+    enabled: Boolean = true,
 ) {
     val x2f = LocalX2fColors.current
     val fg = accent ?: x2f.ink
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, (accent ?: x2f.line).copy(alpha = 0.5f)),
         modifier = modifier

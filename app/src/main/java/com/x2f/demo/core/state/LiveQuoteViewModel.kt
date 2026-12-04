@@ -57,7 +57,9 @@ fun X2fApiEndpoints.asLiveQuoteApi(): LiveQuoteApi {
         override suspend fun wallets() = api.wallets.list()
         override suspend fun preview(offerId: String, amountAtomic: String, walletId: String) = api.liens.preview(offerId, amountAtomic, walletId)
         override suspend fun block(tradeTag: String) = api.blocks.block(tradeTag)
-        override suspend fun blockNote(tradeTag: String, text: String) = api.blocks.setNote(tradeTag, text)
+        override suspend fun blockNote(tradeTag: String, text: String) {
+            api.blocks.setNote(tradeTag, text)
+        }
     }
 }
 
@@ -80,7 +82,20 @@ data class QuoteDraft(
     val picked: String?,
     val resume: String? = null,
     val blockedPoster: Boolean = false,
+    /** quoteKept.ts `back`: "You're back" stays across a recreation. */
+    val back: Boolean = false,
 )
+
+/** [QuoteDraft] as the Bundle keeps it (MainActivity's saver): strings only, no address. */
+fun quoteDraftFields(d: QuoteDraft): List<String> =
+    listOf(d.offerId, d.text, d.unit, d.picked.orEmpty(), d.resume.orEmpty(), if (d.blockedPoster) "1" else "", if (d.back) "1" else "")
+
+/** The draft back from [quoteDraftFields] (an older, shorter list reads its missing fields as unset). */
+fun quoteDraftOf(f: List<String>): QuoteDraft =
+    QuoteDraft(f[0], f[1], f[2], f[3].ifEmpty { null }, f.getOrNull(4)?.ifEmpty { null }, f.getOrNull(5) == "1", f.getOrNull(6) == "1")
+
+/** Quote.tsx `tapped`: the rate and the fiat total the Trade tap was at. */
+data class Tapped(val centsPerXmr: BigInteger, val fiatCents: BigInteger)
 
 /** One read (Quote.tsx `Load`). */
 sealed interface QuoteLoad<out T> {
@@ -116,8 +131,16 @@ data class LiveQuoteState(
     val giftTicked: Set<String> = emptySet(),
     val preview: PreviewRead? = null,
     val previewNonce: Int = 0,
-    /** The last take's refusal as words (shown on the quote when it comes back), or null. */
-    val refusal: String? = null,
+    /** The last take's error (useTake.tsx `state.error`), shown on the quote when it comes back, or null. */
+    val error: TakeError? = null,
+    /** The [TakeError.n] whose popup was closed (quoteKept.ts `closedError`). */
+    val closedError: Int? = null,
+    /** The rate and total the person last tapped Trade at (quoteKept.ts `tapped`). */
+    val tapped: Tapped? = null,
+    /** The rate-first sheet's content while it is open (RateFirstSheet's RateFirst), else null. */
+    val rateFirst: RateFirstFlow? = null,
+    /** The rate-first sheet emptied after a rating at the quote tapped: the screen takes again ([consumeRetake]). */
+    val retake: Boolean = false,
     /** Back from log in or Add a wallet with a matching pending take (quoteKept.ts `back`): "You're back". */
     val back: Boolean = false,
     /** The pending take's nonce while it is unread, or the one just recorded when sending the person away. */
@@ -151,6 +174,18 @@ data class LiveQuoteView(
     val takeQuote: TakeQuote?,
     /** Quote.tsx: "You're back. Check the total, then tap Trade." while back and no refusal is shown. */
     val backLine: Boolean,
+    /** The last take's refusal as words (takeErrors.ts `takeRefusal`), or null. */
+    val refusal: String?,
+    /** The refusal code when a rule refused the take (takeErrors.ts `takeCantDo`), or null. */
+    val cantDo: String?,
+    /** Its popup (or the rate-first sheet) is open: not closed since that error came. */
+    val cantDoOpen: Boolean,
+    /** The refusal shown inline in the footer (Quote.tsx: while its popup is not open). */
+    val inlineRefusal: String?,
+    /** The rate-first sheet is open (a `review-pending` refusal). */
+    val rateFirstOpen: Boolean,
+    /** The CantDoThat popup for any other rule refusal, while open. */
+    val cantDoSheet: CantDoSheet?,
 )
 
 fun liveQuoteViewOf(s: LiveQuoteState, adSide: String, methodId: String, signedIn: Boolean): LiveQuoteView {
@@ -170,6 +205,9 @@ fun liveQuoteViewOf(s: LiveQuoteState, adSide: String, methodId: String, signedI
     val read = s.preview?.takeIf { key != null && it.key == key }
     val lienAccepted: BigInteger? = if (key == null) BigInteger.ZERO else read?.preview?.lien
     val feeAccepted: BigInteger? = if (key == null) BigInteger.ZERO else read?.preview?.feeOwed
+    val refusal = s.error?.let { takeRefusalOf(it, offer) }
+    val cantDo = takeCantDo(s.error)
+    val cantDoOpen = cantDo != null && s.closedError != s.error?.n
     val gate = TradeGate(
         tradingPaused = s.site.tradingPaused,
         ok = ok,
@@ -201,7 +239,17 @@ fun liveQuoteViewOf(s: LiveQuoteState, adSide: String, methodId: String, signedI
         gate = gate,
         canTrade = canTrade(gate),
         takeQuote = offer?.let { takeQuoteOf(it, gate) },
-        backLine = s.back && s.refusal == null,
+        backLine = s.back && s.error == null,
+        refusal = refusal,
+        cantDo = cantDo,
+        cantDoOpen = cantDoOpen,
+        inlineRefusal = refusal?.takeIf { !cantDoOpen },
+        rateFirstOpen = cantDoOpen && cantDo == REVIEW_PENDING_CODE,
+        cantDoSheet = if (cantDoOpen && cantDo != REVIEW_PENDING_CODE && cantDo != null && refusal != null) {
+            CantDoSheet(TAKE_CANT_TITLE, refusal, cantDo, banNotice = true)
+        } else {
+            null
+        },
     )
 }
 
@@ -240,6 +288,7 @@ class LiveQuoteViewModel(
     draft: QuoteDraft? = null,
     private val pendingTakes: PendingTakes = NoPendingTakes,
     private val now: () -> Long = System::currentTimeMillis,
+    private val reviews: ReviewApi = NoReviews,
 ) : ViewModel() {
 
     private val scope: CoroutineScope = scope ?: viewModelScope
@@ -253,13 +302,14 @@ class LiveQuoteViewModel(
                 picked = d.picked,
                 resume = d.resume,
                 blockedPoster = d.blockedPoster,
+                back = d.back,
             )
         },
     )
     val state: StateFlow<LiveQuoteState> = _state.asStateFlow()
 
     /** What to keep across a recreation now. */
-    fun draft(s: LiveQuoteState = _state.value): QuoteDraft = QuoteDraft(offerId, s.text, s.unit, s.picked, s.resume, s.blockedPoster)
+    fun draft(s: LiveQuoteState = _state.value): QuoteDraft = QuoteDraft(offerId, s.text, s.unit, s.picked, s.resume, s.blockedPoster, s.back)
 
     private var previewJob: Job? = null
 
@@ -406,13 +456,15 @@ class LiveQuoteViewModel(
      * Trade signed out, a 401 from the take, or Add a wallet with no usable wallet (Quote.tsx `resumeHref`):
      * records the pending take for this offer and amount, and hands [onSent] the draft carrying its nonce
      * (null nonce when it could not be stored: the quote then comes back filled in, waiting for a tap). This
-     * quote never reads the nonce it recorded itself.
+     * quote never reads the nonce it recorded itself. [writer]: where the write and [onSent] run (default: this quote's scope).
      */
-    fun sendAway(onSent: (QuoteDraft) -> Unit) {
+    fun sendAway(writer: CoroutineScope? = null, onSent: (QuoteDraft) -> Unit) {
         resumed = true
         val s = _state.value
         val pending = PendingTake(offerId, s.unit, s.text)
-        scope.launch {
+        // Review of #45 (L): the write and the hand-off run in [writer] (the app's scope) when given, so the tap
+        // still sends the person on if this quote is closed or made again meanwhile.
+        (writer ?: scope).launch {
             val n = try {
                 pendingTakes.remember(pending, now())
             } catch (e: CancellationException) {
@@ -475,7 +527,9 @@ class LiveQuoteViewModel(
 
     /** What was typed. */
     fun setText(text: String) {
-        _state.update { it.copy(text = text, refusal = null) }
+        // A new amount clears the last refusal (and closes a rate-first sheet still open).
+        if (_state.value.error != null) setError(null)
+        _state.update { it.copy(text = text) }
         previewIfNeeded()
     }
 
@@ -507,15 +561,86 @@ class LiveQuoteViewModel(
     }
 
     /**
-     * The take came back refused (LiveTradeStartViewModel): its words are shown here, and a moved price, lien
-     * or owed fee reads the price and the preview again before a fresh tap (Quote.tsx `onTakeRefused`).
+     * Trade (Quote.tsx `startTake`): records the rate and total tapped at, and hands back the take for the
+     * quote shown now (null signed out: log in first).
      */
-    fun takeRefused(errorCode: String) {
-        val offer = view().offer
-        val words = offer?.let { takeRefusalText(errorCode, JsonObject(emptyMap()), it) }
-            ?: if (errorCode == "price-changed") PRICE_MOVED else null
-        _state.update { it.copy(refusal = words) }
+    fun tapTrade(): TakeQuote? {
+        val v = view()
+        v.ok?.let { ok -> _state.update { it.copy(tapped = Tapped(ok.rate, ok.fiatCents)) } }
+        return v.takeQuote
+    }
+
+    private var errorSerial = 0
+
+    /**
+     * The take came back refused (LiveTradeStartViewModel, useTake.tsx's error branch): [errorCode] and the
+     * fields its words read ([extra], cut to [TAKE_REFUSAL_FIELDS]). A rule refusal opens CantDoThat (or, for
+     * `review-pending`, the rate-first sheet); a moved price, lien or owed fee reads them again before a fresh
+     * tap (Quote.tsx `onTakeRefused`).
+     */
+    fun takeRefused(errorCode: String, extra: JsonObject = JsonObject(emptyMap())) {
+        val e = TakeError(++errorSerial, errorCode, takeRefusalExtra(extra))
+        setError(e)
         if (errorCode in REQUOTE_CODES) requote()
+    }
+
+    /** A new error on the quote: the rate-first sheet opens for `review-pending` (a fresh one each time). */
+    private fun setError(e: TakeError?) {
+        _state.value.rateFirst?.close()
+        val sheet = if (takeCantDo(e) == REVIEW_PENDING_CODE) RateFirstFlow(reviews, scope, ::rateFirstCleared) else null
+        _state.update { it.copy(error = e, rateFirst = sheet, retake = false) }
+        sheet?.start()
+    }
+
+    /** OK on CantDoThat, or the rate-first sheet closed: the refusal stays as the inline line. */
+    fun closeCantDo() {
+        val s = _state.value
+        s.rateFirst?.close()
+        _state.update { it.copy(closedError = it.error?.n, rateFirst = null) }
+    }
+
+    /**
+     * The rate-first sheet emptied (Quote.tsx `onRateFirstCleared`). The take goes again by itself only after a
+     * rating, only while the quote shows exactly the rate and total the Trade tap was at (lead, 18 Nov, M1), and
+     * only when Trade itself would be on; a moved quote shows the moved-price line and takes nothing. A gate
+     * cleared by Skip review alone takes nothing either; its stale rate-first line goes.
+     */
+    fun rateFirstCleared(how: RateFirstCleared) {
+        closeCantDo()
+        when (how) {
+            RateFirstCleared.Empty -> return
+            RateFirstCleared.Skipped -> {
+                setError(null)
+                return
+            }
+            RateFirstCleared.Rated -> Unit
+        }
+        val v = view()
+        val tapped = _state.value.tapped
+        val ok = v.ok
+        val same = ok != null && tapped != null && ok.rate == tapped.centsPerXmr && ok.fiatCents == tapped.fiatCents
+        if (!same) {
+            setError(TakeError(++errorSerial, null, moved = true))
+            return
+        }
+        if (!v.canTrade) {
+            setError(null)
+            return
+        }
+        setError(null)
+        _state.update { it.copy(retake = true) }
+    }
+
+    /** The screen takes the retake once: the take at the quote now (re-checked), or null. */
+    fun consumeRetake(): TakeQuote? {
+        if (!_state.value.retake) return null
+        _state.update { it.copy(retake = false) }
+        return tapTrade()
+    }
+
+    /** OK on the block's CantDoThat: back to "Block <name>". */
+    fun closeBlockRefused() {
+        _state.update { if (it.block == BlockUi.Refused) it.copy(block = BlockUi.Idle) else it }
     }
 
     /** Reads the price and the preview again (Quote.tsx `onTakeRefused`: refreshMarket + lienNonce). */
