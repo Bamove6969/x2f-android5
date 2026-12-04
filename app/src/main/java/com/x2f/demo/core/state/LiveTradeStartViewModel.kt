@@ -195,6 +195,9 @@ class LiveTradeStartViewModel(
      */
     val mustKeep: Boolean get() = _state.value.let { isBusy(it) || it is LiveTradeStartState.StoreFailed }
 
+    /** The locked take's record while it is not stored ([LiveTradeStartState.StoreFailed]): the only copy, never dropped. */
+    val unstoredRecord: ConfirmedTradeRecord? get() = record?.takeIf { _state.value is LiveTradeStartState.StoreFailed }
+
     /**
      * Ends this flow. Resting: [onStopped] runs now. Busy: the step in flight finishes (a locked take's
      * record is stored), no later step starts, then [onStopped] runs (its scope may be cancelled there).
