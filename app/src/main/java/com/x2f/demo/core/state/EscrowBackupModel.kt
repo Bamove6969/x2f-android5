@@ -94,6 +94,8 @@ class EscrowBackupService(
         ledger = object : EscrowBackupLedgerStore {
             override fun last(code: String): String? = ledger.last(code)
             override fun mark(code: String, digest: String) = ledger.mark(code, digest)
+            override fun failed(): Set<String> = ledger.failed()
+            override fun saveFailed(codes: Set<String>) = ledger.saveFailed(codes)
         },
         // Vault reads and the PGP encryption never on the caller's (main) thread.
         scope = CoroutineScope(scope.coroutineContext + io),

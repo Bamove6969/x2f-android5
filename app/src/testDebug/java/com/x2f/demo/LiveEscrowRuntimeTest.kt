@@ -429,13 +429,13 @@ class LiveEscrowRuntimeTest {
             }
         }
         override suspend fun createMultisigSession(): MultisigSession = wrap(inner.createMultisigSession())
-        override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = wrap(inner.resumeMultisigSession(saved))
+        override suspend fun resumeMultisigSession(saved: SavedMultisigSession, keysOnlyAllowed: Boolean): MultisigSession = wrap(inner.resumeMultisigSession(saved, keysOnlyAllowed))
     }
 
     /** [withRealAddress] for every session of [inner] (the moderator's engine, which counts nothing). */
     private class RealAddresses(val inner: StagingEscrowWalletEngine) : EscrowWalletEngine by inner {
         override suspend fun createMultisigSession(): MultisigSession = withRealAddress(inner.createMultisigSession())
-        override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = withRealAddress(inner.resumeMultisigSession(saved))
+        override suspend fun resumeMultisigSession(saved: SavedMultisigSession, keysOnlyAllowed: Boolean): MultisigSession = withRealAddress(inner.resumeMultisigSession(saved, keysOnlyAllowed))
     }
 
     /** The moderator's own party (its service is a fake here): sets up, and builds the ruling's set. */

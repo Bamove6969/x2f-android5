@@ -37,6 +37,7 @@ import com.x2f.demo.core.escrow.PolicyTrade
 import com.x2f.demo.core.escrow.SettledCheck
 import com.x2f.demo.core.escrow.SettledExpected
 import com.x2f.demo.core.escrow.SettledProof
+import com.x2f.demo.core.escrow.partyHasCache
 import com.x2f.demo.core.escrow.restoredForRun
 import com.x2f.demo.core.escrow.SignalDeal
 import com.x2f.demo.core.escrow.SignalType
@@ -641,6 +642,11 @@ class TradeEscrowRun internal constructor(
             rec = withContext(deps.ioDispatcher) { restoredForRun(deps.vault, stored) }
             saved = rec // as restoredForRun stored it
         }
+        // N5: once the restored party stored its wallet's cache, an empty cache no longer opens (fail closed).
+        if (current().restoredKeysOnly && withContext(deps.ioDispatcher) { partyHasCache(deps.vault, code) }) {
+            mutate { it.copy(restoredKeysOnly = false) }
+            persist()
+        }
         // Web run(): a record stopped for good stays stopped; an escrow-failed alarm for an unproven settlement stays
         // shown, but the run goes on (read-only: [tickLocked] does nothing but the proof) for its recheck window.
         current().failed?.let { failed ->
@@ -835,6 +841,7 @@ class TradeEscrowRun internal constructor(
                 }
             },
             resendMs = deps.partyResendMs,
+            keysOnlyResume = current().restoredKeysOnly,
         )
         // Adopted and started only if no halt began (atomically with beginHalt): a halt that begins afterwards finds
         // [channel] and stops it; one that began before never sees a party start (its wallet is never opened).

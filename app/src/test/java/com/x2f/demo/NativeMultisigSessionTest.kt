@@ -134,6 +134,26 @@ class NativeMultisigSessionTest {
     }
 
     @Test
+    fun anEmptyCacheOpensOnlyForARestoredTrade() = runBlocking {
+        val s = engine.createMultisigSession()
+        val saved = s.save()
+        (s as NativeMultisigSession).close()
+        val keysOnly = saved.copy(cache = "")
+        // N5: outside a restore an empty cache is a save that lost its cache (and with it the nonces it used).
+        val before = synchronized(bridge.calls) { bridge.calls.toList() }
+        assertEquals(EscrowEngineException.BAD_SAVED_SESSION, code { engine.resumeMultisigSession(keysOnly) })
+        assertEquals(EscrowEngineException.BAD_SAVED_SESSION, code { engine.resumeMultisigSession(keysOnly, keysOnlyAllowed = false) })
+        assertEquals("never asked native", before, synchronized(bridge.calls) { bridge.calls.toList() })
+        assertEquals(0, bridge.keysOnlyOpens)
+        // A restored trade: its keys alone open it.
+        val reopened = engine.resumeMultisigSession(keysOnly, keysOnlyAllowed = true)
+        assertEquals(1, bridge.keysOnlyOpens)
+        (reopened as NativeMultisigSession).close()
+        // A save with its cache opens either way.
+        (engine.resumeMultisigSession(saved) as NativeMultisigSession).close()
+    }
+
+    @Test
     fun withoutTheLibraryOrAPasswordStoreSessionsAreUnsupportedAndNativeIsNeverCalled() = runBlocking {
         bridge.state = NativeLoadState.Unavailable("contract-version-mismatch: native=1 kotlin=2")
         for (call in listOf<suspend () -> Unit>({ engine.createMultisigSession() }, { engine.resumeMultisigSession(SavedMultisigSession(1, "AAAA", "AAAA")) })) {

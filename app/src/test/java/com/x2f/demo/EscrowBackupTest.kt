@@ -32,6 +32,7 @@ import com.x2f.demo.core.escrow.makeBackup
 import com.x2f.demo.core.escrow.normalFingerprint
 import com.x2f.demo.core.escrow.readBackup
 import com.x2f.demo.core.escrow.restoreInto
+import com.x2f.demo.core.escrow.partyHasCache
 import com.x2f.demo.core.escrow.restoredForRun
 import com.x2f.demo.core.escrow.storedBackupContent
 import com.x2f.demo.core.escrow.withoutWalletCache
@@ -176,7 +177,7 @@ class EscrowBackupTest {
     }
 
     private companion object {
-        fun ring(created: Date = Date(), expiresSeconds: Long = 0, encryptFlag: Boolean = true, subExpiresSeconds: Long = 0, subFlags: Boolean = true): Ring {
+        fun ring(created: Date = Date(), expiresSeconds: Long = 0, encryptFlag: Boolean = true, subExpiresSeconds: Long = 0, subFlags: Boolean = true, hash: Int = HashAlgorithmTags.SHA256): Ring {
             val kpg = RSAKeyPairGenerator().apply { init(RSAKeyGenerationParameters(BigInteger.valueOf(0x10001), SecureRandom(), 2048, 12)) }
             val primary = BcPGPKeyPair(PGPPublicKey.RSA_GENERAL, kpg.generateKeyPair(), created)
             val sub = BcPGPKeyPair(PGPPublicKey.RSA_GENERAL, kpg.generateKeyPair(), created)
@@ -193,7 +194,7 @@ class EscrowBackupTest {
             val sha1 = BcPGPDigestCalculatorProvider().get(HashAlgorithmTags.SHA1)
             val gen = PGPKeyRingGenerator(
                 PGPSignature.POSITIVE_CERTIFICATION, primary, "backup test <t@example.org>", sha1, primaryAttrs.generate(), null,
-                BcPGPContentSignerBuilder(primary.publicKey.algorithm, HashAlgorithmTags.SHA256), null,
+                BcPGPContentSignerBuilder(primary.publicKey.algorithm, hash), null,
             )
             gen.addSubKey(sub, subAttrs.generate(), null)
             fun armor(write: (java.io.OutputStream) -> Unit): String = ByteArrayOutputStream().also { o -> ArmoredOutputStream(o).use(write) }.toString("US-ASCII")
@@ -324,6 +325,61 @@ class EscrowBackupTest {
         g.init(PGPSignature.POSITIVE_CERTIFICATION, attacker.primary.privateKey)
         val forgedSelf = PGPPublicKey.addCertification(stripped, id, g.generateCertification(id, stripped))
         assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(PGPPublicKeyRing.insertPublicKey(k.publicRing, forgedSelf)), k.fingerprint) })
+    }
+
+    /** [k]'s subkey with its binding replaced by one [k]'s own primary made with [hash]. */
+    private fun rebound(k: Ring, hash: Int): PGPPublicKeyRing {
+        val bare = k.subkey.signatures.asSequence().fold(k.subkey) { acc, sig -> PGPPublicKey.removeCertification(acc, sig as PGPSignature) ?: acc }
+        val g = PGPSignatureGenerator(BcPGPContentSignerBuilder(k.primary.publicKey.algorithm, hash), k.primary.publicKey)
+        g.init(PGPSignature.SUBKEY_BINDING, k.primary.privateKey)
+        g.setHashedSubpackets(PGPSignatureSubpacketGenerator().apply { setSignatureCreationTime(false, Date()); setKeyFlags(false, KeyFlags.ENCRYPT_COMMS or KeyFlags.ENCRYPT_STORAGE) }.generate())
+        return PGPPublicKeyRing.insertPublicKey(k.publicRing, PGPPublicKey.addCertification(bare, g.generateCertification(k.publicRing.publicKey, bare)))
+    }
+
+    /** [k]'s primary with its user ID certification replaced by one it made itself with [hash]. */
+    private fun recertified(k: Ring, hash: Int): PGPPublicKeyRing {
+        val p = k.publicRing.publicKey
+        val id = p.userIDs.next()
+        val stripped = PGPPublicKey.removeCertification(p, id) ?: p
+        val g = PGPSignatureGenerator(BcPGPContentSignerBuilder(k.primary.publicKey.algorithm, hash), k.primary.publicKey)
+        g.init(PGPSignature.POSITIVE_CERTIFICATION, k.primary.privateKey)
+        g.setHashedSubpackets(PGPSignatureSubpacketGenerator().apply { setSignatureCreationTime(false, Date()); setKeyFlags(false, KeyFlags.SIGN_DATA or KeyFlags.CERTIFY_OTHER) }.generate())
+        return PGPPublicKeyRing.insertPublicKey(k.publicRing, PGPPublicKey.addCertification(stripped, id, g.generateCertification(id, stripped)))
+    }
+
+    @Test
+    fun aWeakHashNeverVouchesForAKey() {
+        // N1 (openpgp.js rejectHashAlgorithms): MD5, RIPEMD-160 and SHA-1 self-signatures and bindings count for nothing.
+        val c = content()
+        val k = ring()
+        for (weak in listOf(HashAlgorithmTags.MD5, HashAlgorithmTags.RIPEMD160, HashAlgorithmTags.SHA1)) {
+            assertEquals("binding $weak", EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(rebound(k, weak)), k.fingerprint) })
+            assertEquals("self-signature $weak", EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(recertified(k, weak)), k.fingerprint) })
+        }
+        val weakRing = ring(hash = HashAlgorithmTags.SHA1)
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, weakRing.publicArmored, weakRing.fingerprint) })
+        // The same rebuilt with SHA-256 or SHA-512: used.
+        for (strong in listOf(HashAlgorithmTags.SHA256, HashAlgorithmTags.SHA512)) {
+            assertEquals(k.subkey.keyID, recipient(makeBackup(c, armored(rebound(k, strong)), k.fingerprint)))
+            assertEquals(k.subkey.keyID, recipient(makeBackup(c, armored(recertified(k, strong)), k.fingerprint)))
+        }
+    }
+
+    @Test
+    fun aSelfSignatureOfARevokedUserIdVouchesForNothing() {
+        // N2: the primary revoked its only user ID; its certification of that ID no longer counts.
+        val c = content()
+        val k = ring()
+        val p = k.publicRing.publicKey
+        val id = p.userIDs.next()
+        fun revokedBy(by: Ring): PGPPublicKeyRing {
+            val g = PGPSignatureGenerator(BcPGPContentSignerBuilder(by.primary.publicKey.algorithm, HashAlgorithmTags.SHA256), by.primary.publicKey)
+            g.init(PGPSignature.CERTIFICATION_REVOCATION, by.primary.privateKey)
+            return PGPPublicKeyRing.insertPublicKey(k.publicRing, PGPPublicKey.addCertification(p, id, g.generateCertification(id, p)))
+        }
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(revokedBy(k)), k.fingerprint) })
+        // A revocation another key made revokes nothing.
+        assertEquals(k.subkey.keyID, recipient(makeBackup(c, armored(revokedBy(other)), k.fingerprint)))
     }
 
     @Test
@@ -536,8 +592,31 @@ class EscrowBackupTest {
         assertFalse(EscrowRunStore(v).load(code, "seller")!!.restored)
         assertEquals(freshRoundAfterRestore(withoutWalletCache(party, code), escrowChannel), v.values[PartyStateStore.KEY_PREFIX + escrowChannel])
         assertEquals(7 + RESTORE_SEQ_GAP, SignalsStateStore(v).load(signalsChannel).seq)
+        // N5: its party's wallet may open from its keys alone, and the record says so.
+        assertTrue(out.restoredKeysOnly)
+        assertTrue(EscrowRunStore(v).load(code, "seller")!!.restoredKeysOnly)
+        assertFalse(partyHasCache(v, code))
         val keys = v.writes.takeLast(3)
         assertEquals("the restored mark is cleared last", EscrowRunStore.KEY_PREFIX + code, keys.last())
+    }
+
+    @Test
+    fun onlyARestoredPartyMayOpenFromItsKeysAlone() {
+        // A restore without a party: nothing to open from keys.
+        val v = Vault()
+        restoreInto(v, NativeWalletPasswords(v), content(device(withParty = false)))
+        assertFalse(restoredForRun(v, EscrowRunStore(v).load(code, "seller")!!).restoredKeysOnly)
+        // A record from before this field reads as not restored.
+        assertFalse(runRecord().restoredKeysOnly)
+        // partyHasCache: a stored cache, none, no party, or a party that does not read.
+        val w = device()
+        assertTrue("the test vector carries a cache", session(party).getValue("cache").jsonPrimitive.content.isNotEmpty())
+        assertTrue(partyHasCache(w, code))
+        w.write(PartyStateStore.KEY_PREFIX + escrowChannel, withoutWalletCache(party, code))
+        assertFalse(partyHasCache(w, code))
+        w.write(PartyStateStore.KEY_PREFIX + escrowChannel, "{")
+        assertFalse(partyHasCache(w, code))
+        assertFalse(partyHasCache(Vault(), code))
     }
 
     // ── the uploader ────────────────────────────────────────────────
@@ -560,9 +639,16 @@ class EscrowBackupTest {
 
     private class Ledger : EscrowBackupLedgerStore {
         val m = HashMap<String, String>()
+        var saved: Set<String> = emptySet()
+        var saves = 0
         override fun last(code: String): String? = m[code]
         override fun mark(code: String, digest: String) {
             m[code] = digest
+        }
+        override fun failed(): Set<String> = saved
+        override fun saveFailed(codes: Set<String>) {
+            saved = codes
+            saves++
         }
     }
 
@@ -671,6 +757,58 @@ class EscrowBackupTest {
         runCurrent()
         assertEquals(3, api.puts.size)
         assertEquals(emptySet<String>(), up.failed.value)
+    }
+
+    @Test
+    fun aFinalFailureIsKeptAcrossARestartUntilABackupGoesUp() = runTest(timeout = 2.minutes) {
+        // N4: the settings screen stays honest after a restart.
+        val ledger = Ledger()
+        val api = Api().also { it.fail = status(403) }
+        val up = uploader(api, ledger)
+        up.schedule(code)
+        runCurrent()
+        assertEquals(setOf(code), up.failed.value)
+        assertEquals(setOf(code), ledger.saved)
+        // A retried failure saves nothing new.
+        val saves = ledger.saves
+        api.fail = status(503)
+        up.schedule(code)
+        runCurrent()
+        assertEquals(saves, ledger.saves)
+        // The restarted uploader starts from what was saved.
+        api.fail = null
+        val again = uploader(api, ledger)
+        assertEquals(setOf(code), again.failed.value)
+        again.schedule(code)
+        runCurrent()
+        assertEquals(emptySet<String>(), again.failed.value)
+        assertEquals(emptySet<String>(), ledger.saved)
+        // A ledger that cannot be read starts empty (the uploader still runs).
+        val broken = object : EscrowBackupLedgerStore {
+            override fun last(code: String): String? = null
+            override fun mark(code: String, digest: String) {}
+            override fun failed(): Set<String> = throw IllegalStateException("vault")
+        }
+        assertEquals(emptySet<String>(), EscrowBackupUploader(api, { "aa".repeat(20) }, { _, _ -> content() }, broken, this).failed.value)
+    }
+
+    @Test
+    fun theLedgerKeepsFailedTradeCodesOnlyAndAPurgeDropsTheTrade() {
+        val v = Vault()
+        val ledger = EscrowBackupLedger(v)
+        val other = "WXYZ-EFGH-JKMN-PQRS"
+        assertEquals(emptySet<String>(), ledger.failed())
+        ledger.saveFailed(setOf(code, other, "not a code", "abcd-efgh-jkmn-pqrs"))
+        assertEquals(setOf(code, other), ledger.failed())
+        assertEquals("$code\n$other", v.values[EscrowBackupLedger.FAILED_KEY])
+        // What is stored is read back strictly.
+        v.values[EscrowBackupLedger.FAILED_KEY] = "$code\nnot a code\n"
+        assertEquals(setOf(code), ledger.failed())
+        ledger.saveFailed(setOf(code, other))
+        ledger.forget(code)
+        assertEquals(setOf(other), ledger.failed())
+        ledger.saveFailed(emptySet())
+        assertFalse(EscrowBackupLedger.FAILED_KEY in v.values)
     }
 
     @Test

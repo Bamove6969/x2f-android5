@@ -255,6 +255,13 @@ class EscrowParty internal constructor(
         clock: () -> Long = System::currentTimeMillis,
     ) : this(role, channel, me, participants, engine, store, sendFrame, closeTransport, listener, resendMs, resendMaxMs, clock, ChatSodium::randomBytes)
 
+    /**
+     * Android (N5): the saved session may be opened from its keys alone (an empty cache). Only for a trade restored
+     * from a backup whose fresh round restoredForRun applied (EscrowRunRecord.restoredKeysOnly); anything else with an
+     * empty cache is `bad-saved-session` (fail closed: a cache that went missing could have held used nonces).
+     */
+    @Volatile var keysOnlyResume: Boolean = false
+
     init {
         require(ChatProtocolV2.isValidTrade(channel)) { "party: invalid channel" }
         require(me.signPublic == participants[role].signPublic && me.boxPublic == participants[role].boxPublic) { "party: identity is not this role's" }
@@ -376,7 +383,7 @@ class EscrowParty internal constructor(
             } catch (_: IllegalArgumentException) { // SerializationException included
                 throw LocalEscrowException(LocalEscrowException.BAD_RECORD)
             }
-            session = engine.resumeMultisigSession(state.session)
+            session = engine.resumeMultisigSession(state.session, keysOnlyAllowed = keysOnlyResume)
             guard = ChatReplayGuard(channel, state.guardSeen)
         } else {
             session = engine.createMultisigSession()

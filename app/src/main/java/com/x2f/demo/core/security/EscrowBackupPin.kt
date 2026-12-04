@@ -73,12 +73,27 @@ class EscrowBackupLedger(private val vault: BackupPinVault) {
         val k = LEDGER_PREFIX + code
         vault.remove(k)
         if (vault.read(k) != null) throw IllegalStateException("a backup digest was kept")
+        if (code in failed()) saveFailed(failed() - code)
+    }
+
+    /**
+     * The trades whose last backup failed for good (EscrowBackupUploader.failed), kept so the settings screen stays
+     * honest across restarts: trade codes only, one per line. A stored value that does not read, or a line that is
+     * not a trade code, is left out.
+     */
+    fun failed(): Set<String> = vault.read(FAILED_KEY)?.split('\n')?.filter { it.isNotEmpty() && normalizeTradeCode(it) == it }?.toSet().orEmpty()
+
+    /** Durable before it returns; an empty set removes the entry. */
+    fun saveFailed(codes: Set<String>) {
+        val clean = codes.filter { normalizeTradeCode(it) == it }.sorted()
+        if (clean.isEmpty()) vault.remove(FAILED_KEY) else vault.write(FAILED_KEY, clean.joinToString("\n"))
     }
 
     override fun toString(): String = "EscrowBackupLedger"
 
     companion object {
         const val LEDGER_PREFIX = "escrow_backup_uploaded/v1/"
+        const val FAILED_KEY = "escrow_backup_failed/v1"
     }
 }
 
