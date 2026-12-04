@@ -549,6 +549,14 @@ class LiveChatFlowTest {
         val g = ChatPrivateLanes.verifyChatGrant(sent[1].getValue("grant"), channel, participants())
         assertEquals(ChatRole.BUYER, g.by)
         assertEquals(keyRecord!!.getValue("tkh").jsonPrimitive.content, g.tkh)
+        // The attested moderator opens the wrap with its own box secret, and finds the very key the chat uses
+        // (the one the seller reads from the key record); the seller's box secret does not open it.
+        val wrap = sent[1].getValue("grant").jsonObject["wrap"]
+        val modTk = ChatProtocolV2.unwrapChatKey(mod, wrap, g.tkh)
+        val chatTk = ChatProtocolV2.chatKeyOf(keyRecord!!, channel, ChatRole.SELLER, seller, participants())
+        assertTrue(modTk.contentEquals(chatTk))
+        assertEquals(g.tkh, ChatProtocolV2.chatKeyHash(modTk))
+        assertTrue(runCatching { ChatProtocolV2.unwrapChatKey(seller, wrap, g.tkh) }.isFailure)
         assertEquals("ABCDEFGHJ", vm.state.value.openedDispute?.incidentId)
     }
 

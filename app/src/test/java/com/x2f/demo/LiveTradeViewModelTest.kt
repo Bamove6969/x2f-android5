@@ -150,6 +150,10 @@ class LiveTradeViewModelTest {
     @Volatile private var envelopesJson = """{"envelopes":[],"more":false}"""
     @Volatile private var rulingJson: String? = null
     @Volatile private var disputeJson: String? = null
+    /** When set, POST /dispute answers this refusal (status to error code) instead of [disputeJson]. */
+    @Volatile private var disputePostRefusal: Pair<HttpStatusCode, String>? = null
+    /** When set, POST /dispute waits for it before answering. */
+    @Volatile private var disputePostGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     @Volatile private var tradeStatus = HttpStatusCode.OK
     @Volatile private var tradeError = ""
 
@@ -176,6 +180,11 @@ class LiveTradeViewModelTest {
                 path == "/v1/trades/$CODE/chat" -> respond("""{"chat":"chat1","role":"buyer"}""", HttpStatusCode.OK, json)
                 path == "/v1/chats/chat1/envelopes" && req.method == HttpMethod.Post -> respond("""{"id":"e9"}""", HttpStatusCode.Created, json)
                 path == "/v1/chats/chat1/envelopes" -> respond(envelopesJson, HttpStatusCode.OK, json)
+                path == "/v1/trades/$CODE/dispute" && req.method == HttpMethod.Post && (disputePostRefusal != null || disputePostGate != null) -> {
+                    disputePostGate?.await()
+                    disputePostRefusal?.let { (status, code) -> respond("""{"error":"$code"}""", status, json) }
+                        ?: respond(disputeJson!!, HttpStatusCode.OK, json)
+                }
                 path == "/v1/trades/$CODE/dispute" -> disputeJson?.let { respond(it, HttpStatusCode.OK, json) } ?: respond("""{"error":"not-found"}""", HttpStatusCode.NotFound, json)
                 path == "/v1/trades/$CODE/ruling-statement" ->
                     rulingJson?.let { respond(it, HttpStatusCode.OK, json) } ?: respond("", HttpStatusCode.NoContent)
@@ -942,6 +951,52 @@ class LiveTradeViewModelTest {
         assertEquals(LiveActionResult.Failed("not-found"), runBlocking { vm.openDispute("paid", "") })
         assertNull(vm.state.value.openedDispute)
         assertEquals("not-found", vm.state.value.lastError)
+    }
+
+    @Test
+    fun aConflictOnOpeningIsReportedAndTheTradeReadAgain() {
+        tradeJson = tradeView(role = "seller", state = "secured")
+        disputePostRefusal = HttpStatusCode.Conflict to "dispute-exists"
+        val vm = vm()
+        loaded(vm)
+        val reads = count("/v1/trades/$CODE")
+        assertEquals(LiveActionResult.Failed("dispute-exists"), runBlocking { vm.openDispute("paid", "") })
+        assertEquals(1, disputePosts().size)
+        assertNull(vm.state.value.openedDispute)
+        assertEquals("dispute-exists", vm.state.value.lastError)
+        assertEquals("the trade is read again on a 409", reads + 1, count("/v1/trades/$CODE"))
+    }
+
+    @Test
+    fun aRefusalOtherThanAConflictDoesNotReadTheTradeAgain() {
+        tradeJson = tradeView(role = "seller", state = "secured")
+        disputePostRefusal = HttpStatusCode.BadRequest to "bad-request"
+        val vm = vm()
+        loaded(vm)
+        val reads = count("/v1/trades/$CODE")
+        assertEquals(LiveActionResult.Failed("bad-request"), runBlocking { vm.openDispute("paid", "") })
+        assertEquals(reads, count("/v1/trades/$CODE"))
+    }
+
+    @Test
+    fun aSecondOpenWhileTheFirstIsInFlightIsRefusedBusyAndSendsNothing_andTheFirstFinishesInTheViewModel() {
+        tradeJson = tradeView(role = "seller", state = "secured")
+        disputeJson = disputeWith("no-action")
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        disputePostGate = gate
+        val vm = vm()
+        loaded(vm)
+        val first = kotlinx.coroutines.CompletableDeferred<LiveActionResult>()
+        // The UI's path: the open runs in the view model's scope, not the screen's.
+        vm.onOpenDispute("paid", "") { first.complete(it) }
+        runBlocking { withTimeout(5_000) { while (disputePosts().isEmpty()) delay(10) } }
+        assertEquals(LiveActionResult.Refused("busy"), runBlocking { vm.openDispute("silent", "") })
+        assertEquals(1, disputePosts().size)
+        assertFalse(first.isCompleted)
+        gate.complete(Unit)
+        assertEquals(LiveActionResult.Done, runBlocking { withTimeout(5_000) { first.await() } })
+        assertEquals(1, disputePosts().size)
+        assertEquals("i1", vm.state.value.openedDispute?.incidentId)
     }
 
     private fun disputeWith(outcome: String) = """{"incidentId":"i1","openedBy":"buyer","reason":"paid","openedAt":"t","afterRefund":true,"goalAt":"t","replyDueAt":"t","round":1,"status":"ruled","ruling":{"round":1,"outcome":"$outcome","reason":"r","moderatorName":"m","ruledAt":"t"},"serverNow":"t"}"""

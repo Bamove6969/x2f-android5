@@ -1090,6 +1090,11 @@ class LiveTradeViewModel(
 
     // ----- Actions --------------------------------------------------------------------------
 
+    /** The open form's "Open dispute": runs [openDispute] in the view model's scope, so it completes whatever the screen does. */
+    fun onOpenDispute(reason: String, note: String, done: (LiveActionResult) -> Unit) {
+        scope.launch { done(openDispute(reason, note)) }
+    }
+
     /**
      * Opens a dispute (web DisputeScreen `onOpen` over dispute/api.ts `openDispute`): only while the trade allows one
      * now by the server's clock ([DisputeOpenRules.entry]), with one of this side's reasons and a note of at most

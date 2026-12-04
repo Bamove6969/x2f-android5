@@ -26,7 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,7 +43,6 @@ import com.x2f.demo.core.state.EscrowRunView
 import com.x2f.demo.core.state.LiveActionResult
 import com.x2f.demo.ui.theme.LocalX2fColors
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * The room's way into a dispute (web DisputeEntry.tsx, with trade/DisputeLocked.tsx for the paid wait): "Open dispute"
@@ -93,15 +92,19 @@ internal fun LiveDisputeOpenForm(
     nowMs: Long,
     escrowRun: EscrowRunView?,
     busy: Boolean,
-    onOpen: suspend (reason: String, note: String) -> LiveActionResult,
+    /** Runs the view model's checked open in its own scope (it completes even if this form leaves); [done] gets the result. */
+    onOpen: (reason: String, note: String, done: (LiveActionResult) -> Unit) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val x2f = LocalX2fColors.current
-    val scope = rememberCoroutineScope()
     var reason by rememberSaveable(trade.code) { mutableStateOf("paid") }
-    var note by rememberSaveable(trade.code) { mutableStateOf("") }
-    var sending by rememberSaveable(trade.code) { mutableStateOf(false) }
+    // The note lives in [remember] only, never rememberSaveable (as the tx-key form, PaymentProofForm): it can hold
+    // account details and must never reach the saved-state Bundle.
+    var note by remember(trade.code) { mutableStateOf("") }
+    // Not saveable either: a send is the view model's (it finishes whatever the screen does), so a rotation mid-send
+    // never brings the button back dead.
+    var sending by remember(trade.code) { mutableStateOf(false) }
     var error by rememberSaveable(trade.code) { mutableStateOf<String?>(null) }
     // web DisputeScreen DEVICE_WAIT_MS: the buyer's paid trade waits a moment for this device's escrow record.
     val holdable = trade.role == "buyer" && trade.state == "paid"
@@ -211,8 +214,7 @@ internal fun LiveDisputeOpenForm(
                 if (!allowed || sending || busy) return@Button
                 sending = true
                 error = null
-                scope.launch {
-                    val r = onOpen(reason, note)
+                onOpen(reason, note) { r ->
                     sending = false
                     when (r) {
                         LiveActionResult.Done -> onBack()

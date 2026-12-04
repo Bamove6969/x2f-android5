@@ -573,7 +573,7 @@ fun TradeRoomScreen(
             nowMs = now,
             escrowRun = state.escrowRun,
             busy = state.busy != null,
-            onOpen = viewModel::openDispute,
+            onOpen = viewModel::onOpenDispute,
             onBack = { disputing = false },
             modifier = modifier,
         )
@@ -587,7 +587,8 @@ fun TradeRoomScreen(
         onSendChat = { text, expectPrivate -> viewModel.onSendChat(text, expectPrivate) },
         onRefresh = viewModel::refresh,
         onConfirmPayout = viewModel::onConfirmPayout,
-        onOpenDispute = { disputing = true },
+        // Without the server's time nothing time-bound is offered (web useServerClock): no button at all.
+        onOpenDispute = if (trade != null && now != null) ({ disputing = true }) else null,
         modifier = modifier,
         dispute = if (trade != null && now != null) LiveDisputeSlot(trade, entry, now) else null,
         onDraftReturned = viewModel::onReturnedDraftTaken,

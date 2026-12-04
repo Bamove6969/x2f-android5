@@ -150,12 +150,24 @@ object DisputeOpenRules {
         return if (min < 120) "in $min min" else "in ${min / 60} h"
     }
 
-    /** web api.ts `refusalText`: the line for a refused open (codes from the API). COPY-UNSIGNED */
+    /**
+     * web api.ts `refusalText`: the line for a refused open (codes from the API), and for this device's own refusals
+     * before anything is sent (the view model's checks; no web words for those, COPY-UNSIGNED). COPY-UNSIGNED
+     */
     fun refusalText(code: String?): String = when (code) {
         "too-early" -> "It's too early to open a dispute on this trade."
         "too-late" -> "The time for this has passed."
         "dispute-exists" -> "A dispute is already open on this trade."
         "wrong-state", "wrong-party" -> "This trade can't take that right now."
+        // The trade no longer allows a dispute now, by the server's clock (as the API would answer).
+        "dispute-not-open" -> "This trade can't take that right now."
+        "bad-reason" -> "Pick what went wrong."
+        "note-too-long" -> "Keep the note to $NOTE_MAX characters."
+        // web DisputeScreen: "This trade couldn't be loaded."
+        "not-loaded" -> "This trade couldn't be loaded. Try again in a moment."
+        "busy" -> "Another step on this trade is still running. Try again when it's done."
+        // The chat key could not be granted to the moderator on this device (its chat is not set up yet).
+        GRANT_REQUIRED -> "The trade chat isn't ready on this device yet. Open the chat, then try again."
         else -> "Something went wrong. Try again in a moment."
     }
 
