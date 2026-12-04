@@ -540,7 +540,7 @@ class LiveEscrowRuntimeTest {
         until("ready after restart") { b.status.value.escrowAddress != null && s.status.value.escrowAddress != null }
         assertEquals(s.status.value.escrowAddress, b.status.value.escrowAddress)
         assertEquals(identity, registered.getValue(ChatRole.BUYER)) // never a new trade identity
-        assertEquals(1, posts.count { it == "buyer POST /v1/trades/$code/identity" })
+        assertEquals(1, synchronized(posts) { posts.count { it == "buyer POST /v1/trades/$code/identity" } })
     }
 
     @Test
@@ -606,14 +606,14 @@ class LiveEscrowRuntimeTest {
         until("ready after restart") { b.status.value.escrowAddress != null }
         clock += 1_000
         delay(600)
-        assertEquals(emptyList<String>(), seen.toList())
+        assertEquals(emptyList<String>(), synchronized(seen) { seen.toList() })
         // A statement with another winner (even signed by the moderator) is never taken: the first winner is kept.
         ruling = signedRuling(escrow, "buyer", disputePayouts(SettlementKind.DISPUTE_BUYER), modKey)
         clock += 1_000
         delay(600)
         assertEquals("seller", b.status.value.rulingWinner)
         assertEquals("seller", buyer.record()!!.rulingWinner)
-        assertEquals(emptyList<String>(), seen.toList())
+        assertEquals(emptyList<String>(), synchronized(seen) { seen.toList() })
     }
 
     @Test
