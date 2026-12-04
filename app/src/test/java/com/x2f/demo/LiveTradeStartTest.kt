@@ -746,6 +746,7 @@ class LiveTradeStartTest {
         server: String = "https://x2f.example",
         signedIn: Boolean = true,
         notSignedIn: Boolean = false,
+        attempts: Int = 0,
     ) = LiveSessionKey(
         liveMode, server, signedIn,
         when {
@@ -753,6 +754,7 @@ class LiveTradeStartTest {
             account == null -> LiveAccount.Unresolved
             else -> LiveAccount.Known(account)
         },
+        attempts,
     )
 
     /** A flow whose take locked but whose record could not be stored (the only copy is in memory). */
@@ -811,6 +813,26 @@ class LiveTradeStartTest {
         rig.graph.openTradeStart()
         assertTrue(rig.graph.bindSession(key("bob")))
         assertNull(rig.graph.tradeStart)
+    }
+
+    @Test
+    fun session_unknownThenASignInThenBob_releases_evenWhenItsLoggedOutWasNeverSeen() = runBlocking {
+        val rig = graphRig(Server())
+        // Cold start with A's cookie; the sign-in screen's session check failed (network, 5xx, 429, proof
+        // retry), so the account stays unresolved. A's flow is open.
+        assertFalse(rig.graph.bindSession(key(null)))
+        val vm = storeFailedFlow(rig)
+        // B taps sign in (attempt 1). Recomposition may never see the LoggedOut in between: B's account is
+        // still a change, and nothing of A's is shown.
+        assertEquals(LiveSessionBinding(dropTradeCode = true, tradeStart = null), rig.graph.rebind(key("bob", attempts = 1)))
+        assertFalse(rig.graph.tradeStart === vm)
+        // Seen through the LoggedOut it passes, it is a change there already, and bob after it another.
+        assertFalse(sameLiveSession(key(null), key(null, notSignedIn = true, attempts = 1)))
+        assertFalse(sameLiveSession(key(null), key(null, attempts = 1)))
+        assertFalse(sameLiveSession(key(null, attempts = 1), key("bob", attempts = 2)))
+        // A refresh with no sign-in begun still resolves into the same session (SF1).
+        assertTrue(sameLiveSession(key(null, attempts = 1), key("bob", attempts = 1)))
+        awaitTrue("A's record kept or stored") { rig.graph.unstoredCodes + rig.graph.deadCodes + storedCodes(rig) == setOf(CODE) }
     }
 
     @Test
