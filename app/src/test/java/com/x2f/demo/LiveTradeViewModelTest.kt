@@ -941,7 +941,7 @@ class LiveTradeViewModelTest {
         val first = CoroutineScope(Dispatchers.Default).async { vm.sendPaymentProof(hash, key) }
         awaitState(vm, "sending") { it.paymentProofSending }
         // The form left the screen and came back (its own busy flag is gone): the view model refuses a second send.
-        val second = runBlocking { vm.sendPaymentProof(hash, key) }
+        val second = runBlocking { withTimeout(5_000) { vm.sendPaymentProof(hash, key) } }
         assertEquals("in-flight", (second as com.x2f.demo.core.state.PaymentProofResult.Refused).code)
         assertEquals(1, sent.get())
         gate.complete(Unit)

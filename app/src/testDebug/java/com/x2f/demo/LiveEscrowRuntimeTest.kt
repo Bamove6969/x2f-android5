@@ -100,6 +100,10 @@ class LiveEscrowRuntimeTest {
     private val take = 1_000_000_000_000L
     private val rate = BigInteger("15000")
     private val maxFiat = fiatCentsOf(BigInteger.valueOf(take), rate)
+    /** The deal's (attested) fiat cap: [maxFiat] unless a test lets the trade grow. */
+    @Volatile private var dealMaxFiat = maxFiat
+    /** The trade amount the API view shows. */
+    @Volatile private var viewAmount = take
     private val now = 1_764_547_200_000L // 2025-12-01T00:00:00.000Z
 
     /** The devices' clock: fixed unless a test moves it (the ruling poll is paced by it). */
@@ -196,7 +200,7 @@ class LiveEscrowRuntimeTest {
                                 "takeAmountAtomic" to JsonPrimitive(take.toString()),
                                 "currency" to JsonPrimitive("USD"),
                                 "centsPerXmr" to JsonPrimitive(rate.toString()),
-                                "maxFiatCents" to JsonPrimitive(maxFiat.toString()),
+                                "maxFiatCents" to JsonPrimitive(dealMaxFiat.toString()),
                                 "methodId" to JsonPrimitive("sepa"),
                                 "instructionsSha256" to JsonPrimitive(goldenInstructionsSha),
                             ),
@@ -211,9 +215,9 @@ class LiveEscrowRuntimeTest {
     }
 
     private fun view(role: ChatRole): String = """{"code":"$code","role":"${role.wire}","poster":"seller","state":"$state",
-        "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"$viewMethod","amountAtomic":"$take",
+        "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"$viewMethod","amountAtomic":"$viewAmount",
         ${instructionsJson?.let { "\"paymentInstructions\":$it," } ?: ""}${securedAt?.let { "\"securedAt\":\"$it\"," } ?: ""}
-        "fiatCents":"$maxFiat","lockedRate":{"currency":"USD","centsPerXmr":"$rate"},"maxFiatCents":"$maxFiat",
+        "fiatCents":"$maxFiat","lockedRate":{"currency":"USD","centsPerXmr":"$rate"},"maxFiatCents":"$dealMaxFiat",
         "receivedAtomic":"0","releasable":$releasable,"takenAt":"$iso","payWindowMin":60,
         ${paidAt?.let { "\"paidAt\":\"$it\"," } ?: ""}${settling?.let { "\"settling\":\"$it\"," } ?: ""}${if (settledExpected) "\"settledStatementExpected\":true," else ""}"serverNow":"$iso"}"""
 
@@ -276,7 +280,7 @@ class LiveEscrowRuntimeTest {
         val own = if (role == ChatRole.BUYER) buyerPayout else sellerRefund
         val confirmed = ConfirmedTradeRecord(
             code = code, role = role.wire, ownAddress = own,
-            deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), maxFiat.toString()),
+            deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), dealMaxFiat.toString()),
         )
         /** Called as each transport of this device opens (after it opened). */
         @Volatile var onOpen: ((String) -> Unit)? = null
@@ -1416,6 +1420,22 @@ class LiveEscrowRuntimeTest {
         // The buyer never asks.
         assertEquals(0, afterRefundReads[ChatRole.BUYER]?.get() ?: 0)
         assertNull(b.status.value.restitution)
+    }
+
+    @Test
+    fun aPayFormTargetNoLongerThisSellersOwnAmountGoesAtOnceNotAtTheNextRead() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (_, s, _) = setUp(buyer, seller)
+        state = "refunded"
+        afterRefundStatement = afterRefundFor()
+        until("target") { s.status.value.restitution != null }
+        // The clock stands still: the statement is not asked again. The API's amount leaves this seller's own range, so
+        // its accepted amount is gone, and the target verified for the old one goes with it.
+        val reads = afterRefundReads[ChatRole.SELLER]?.get() ?: 0
+        viewAmount = take + 1
+        until("gone") { s.status.value.restitution == null }
+        assertEquals(reads, afterRefundReads[ChatRole.SELLER]?.get() ?: 0)
     }
 
     private fun signedRuling(escrow: String, winner: String, to: List<Payout>, key: ChatIdentity): JsonObject {
