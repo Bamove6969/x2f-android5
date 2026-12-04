@@ -150,3 +150,30 @@ enum class LiveTradeStartPane {
 
 fun liveTradeStartPaneOf(liveMode: Boolean, hasFlow: Boolean): LiveTradeStartPane =
     if (liveMode && hasFlow) LiveTradeStartPane.Flow else LiveTradeStartPane.NoFlow
+
+/** Which live offers the list shows: [adSide] `sell` (the person buys XMR) or `buy`, one currency, one method. */
+data class LiveOffersQuery(val adSide: String = "sell", val currency: String = "USD", val methodId: String? = null)
+
+/** The live quote open now: [offerId] from [adSide] ads, taken with [methodId] in [currency] (web `/buy|sell/:methodId/:offerId?currency`). */
+data class LiveQuoteTarget(val adSide: String, val methodId: String, val currency: String, val offerId: String)
+
+/** The quote the start screen goes back to: a moved price, lien or owed fee re-reads before a fresh tap (useTake.tsx). */
+fun requoteCodeOf(state: LiveTradeStartState): String? = when (state) {
+    is LiveTradeStartState.QuoteMoved -> state.errorCode
+    is LiveTradeStartState.Refused -> state.errorCode
+    else -> null
+}
+
+/**
+ * The live quote's target is kept while [DemoRoute.LIVE_QUOTE] is in [stack] (so back to the quote, or a
+ * recreation, finds it), and cleared once the quote has left the stack (back from it, the bottom bar, a root).
+ */
+fun liveQuoteTargetKept(stack: List<DemoRoute>): Boolean = DemoRoute.LIVE_QUOTE in stack
+
+/**
+ * The live quote's view model runs (its price and site loops) only while the quote or the trade start it
+ * opened is on top: the start needs it for takeRefused. Anywhere else (the room after a hand-off, My Trades,
+ * demo mode) it is closed, and made again from the target and the saved draft on the way back.
+ */
+fun liveQuoteActive(stack: List<DemoRoute>, liveMode: Boolean): Boolean =
+    liveMode && liveQuoteTargetKept(stack) && stack.lastOrNull().let { it == DemoRoute.LIVE_QUOTE || it == DemoRoute.LIVE_TRADE_START }

@@ -10,6 +10,8 @@ import com.x2f.demo.core.network.X2fCookieJar
 import com.x2f.demo.core.network.X2fSite
 import com.x2f.demo.core.security.KeystoreCookiePersistence
 import com.x2f.demo.core.security.KeystoreVault
+import com.x2f.demo.core.security.WalletRecordStore
+import com.x2f.demo.core.security.asWalletRecordVault
 import com.x2f.demo.model.DemoFixtures
 import com.x2f.demo.model.DemoOffer
 import com.x2f.demo.model.TradeSide
@@ -86,6 +88,9 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
     /** The live trade room's dependencies (one stream, one PayoutPinStore), on [endpoints] and [cookies]. */
     private val liveTradeLazy = lazy { LiveTradeGraph.create(vault, endpoints, cookies, ::usedServerUrl, viewModelScope) }
     val liveTrade: LiveTradeGraph by liveTradeLazy
+
+    /** The payout addresses typed on this device (Keystore vault), checked against the API's wallet list by the live quote. */
+    val walletRecords: WalletRecordStore by lazy { WalletRecordStore(vault.asWalletRecordVault(), liveTrade.payoutPins) }
 
     fun updateServerUrl(url: String) {
         // Only the text and the saved setting change here; cookies are cleared by [activeBaseUrl] when a
