@@ -171,11 +171,17 @@ fun quoteBandsOf(offer: QuoteOffer, q: Quote?, market: MarketNow?, withMarkup: B
 }
 
 /** QuoteBands.tsx's words. COPY-UNSIGNED on the web (board, 8 Nov). */
+/** QuoteBands.tsx `VIEWS`: With markup (true, the default) / Without, in that order. */
+val QUOTE_BANDS_VIEWS: List<Pair<Boolean, String>> = listOf(true to QuoteBandsCopy.WITH, false to QuoteBandsCopy.WITHOUT)
+
 object QuoteBandsCopy {
     const val TITLE = "This offer's bands"
     const val SUB = "The price changes with the amount"
     const val WITH = "With markup"
     const val WITHOUT = "Without"
+
+    /** QuoteBands.tsx: the chips' radio group name. */
+    const val VIEWS_LABEL = "Amounts in XMR"
     const val HERE = "Your amount"
     const val MARKET_RATE = "market rate"
     fun clip(c: Clip): String = "${if (c.up) "Above " else "Below "}${c.at} the rate changes to ${c.rate}."

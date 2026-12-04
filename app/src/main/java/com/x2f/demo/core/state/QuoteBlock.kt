@@ -48,6 +48,9 @@ object BlockCopy {
 
     /** cantDoCodes.ts CANNOT_BLOCK. */
     const val CANNOT_BLOCK = "That trader cannot be blocked."
+
+    /** blockCopy.ts `manage`: the done line's link to Settings, Blocked users (BlockAction.tsx BLOCKED_PATH). */
+    const val MANAGE = "Blocked users"
 }
 
 /** Quote.tsx: Block is offered to a signed-in trader whose own Trade Tag is known and is not the poster's. */

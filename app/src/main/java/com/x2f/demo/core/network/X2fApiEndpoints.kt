@@ -1533,13 +1533,43 @@ class BlocksApi internal constructor(private val t: X2fTransport) {
     suspend fun block(tradeTag: String) =
         t.sendUnit(HttpMethod.Post, seg("v1", "account", "blocks"), JsonObject(mapOf("tradeTag" to JsonPrimitive(tradeTag))))
 
-    /** `PUT /v1/account/blocks/:tradeTag/note`: sets my private note; blank text is sent as null (clears it). */
-    suspend fun setNote(tradeTag: String, text: String) =
-        t.sendUnit(
+    /**
+     * `PUT /v1/account/blocks/:tradeTag/note`: sets my private note; blank text is sent as null (clears it).
+     * Answers the stored note (blockApi.ts `setBlockNote`: `r.note ?? null`).
+     */
+    suspend fun setNote(tradeTag: String, text: String): String? {
+        val answer = t.send(
             HttpMethod.Put,
             seg("v1", "account", "blocks", tradeTag, "note"),
             JsonObject(mapOf("note" to if (text.isBlank()) kotlinx.serialization.json.JsonNull else JsonPrimitive(text))),
+            JsonElement.serializer(),
         )
+        return ((answer as? JsonObject)?.get("note") as? JsonPrimitive)?.takeIf { it.isString }?.content
+    }
+
+    /** `GET /v1/account/blocks`, raw: parsed strictly by [com.x2f.demo.core.state.parseBlocked] (blockApi.ts `fetchBlocked`). */
+    suspend fun list(): JsonElement = t.get(seg("v1", "account", "blocks"), JsonElement.serializer())
+
+    /** `DELETE /v1/account/blocks/:tradeTag` (blockApi.ts `unblockTrader`): 404 when no account has that name now. */
+    suspend fun unblock(tradeTag: String) = t.sendUnit(HttpMethod.Delete, seg("v1", "account", "blocks", tradeTag))
+}
+
+/**
+ * The reviews the rate-first gate asks for (web screens/review/api.ts, Plan 5 Task 6): the pending list, the
+ * side this trader rates on a trade, a rating and Skip review.
+ */
+class ReviewsApi internal constructor(private val t: X2fTransport) {
+    /** `GET /v1/reviews/pending`, raw: filtered by [com.x2f.demo.core.state.pendingReviewsOf]. */
+    suspend fun pending(): JsonElement = t.get(seg("v1", "reviews", "pending"), JsonElement.serializer())
+
+    /** `GET /v1/trades/:code`, raw: only its `role` is read ([com.x2f.demo.core.state.ratedSideOf]). */
+    suspend fun tradeView(code: String): JsonElement = t.get(seg("v1", "trades", code), JsonElement.serializer())
+
+    /** `POST /v1/trades/:code/review` (201): the reviewer's side and the subject come from the server. */
+    suspend fun review(code: String, body: JsonObject) = t.sendUnit(HttpMethod.Post, seg("v1", "trades", code, "review"), body)
+
+    /** `POST /v1/trades/:code/review/skip {}` (204, "Skip review": shows nothing to anyone). */
+    suspend fun skip(code: String) = t.sendUnit(HttpMethod.Post, seg("v1", "trades", code, "review", "skip"), JsonObject(emptyMap()))
 }
 
 class LiensApi internal constructor(private val t: X2fTransport) {
@@ -1847,6 +1877,7 @@ class X2fApiEndpoints(
     val wallets = WalletsApi(traderTransport)
     val liens = LiensApi(traderTransport)
     val blocks = BlocksApi(traderTransport)
+    val reviews = ReviewsApi(traderTransport)
     val alerts = AlertsApi(traderTransport, seg("v1"))
     val offers = OffersApi(traderTransport)
     val market = MarketApi(traderTransport)

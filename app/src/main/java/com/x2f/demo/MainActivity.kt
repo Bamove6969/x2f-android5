@@ -192,6 +192,12 @@ import com.x2f.demo.core.state.LiveQuoteTarget
 import com.x2f.demo.core.state.LiveQuoteViewModel
 import com.x2f.demo.core.state.asLiveQuoteApi
 import com.x2f.demo.core.state.requoteCodeOf
+import com.x2f.demo.core.state.asReviewApi
+import com.x2f.demo.core.state.asBlockedApi
+import com.x2f.demo.core.state.BlockedUsersViewModel
+import com.x2f.demo.ui.screens.LiveBlockedUsersScreen
+import com.x2f.demo.core.state.refusalExtraOf
+import com.x2f.demo.core.state.liveTradeStartReturnsToQuote
 import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -319,6 +325,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
                 draft = liveQuoteDraft,
                 pendingTakes = appViewModel.pendingTakes,
+                reviews = appViewModel.endpoints.asReviewApi(),
             )
         }
     }
@@ -436,13 +443,20 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
             LiveTradeStartBack.Hold -> Unit
             LiveTradeStartBack.ToQuote -> {
                 // A moved price, lien or owed fee: the quote reads them again and shows why (Quote.tsx onTakeRefused).
-                s?.let(::requoteCodeOf)?.let { liveQuoteVm?.takeRefused(it) }
+                s?.let(::requoteCodeOf)?.let { liveQuoteVm?.takeRefused(it, refusalExtraOf(s)) }
                 appViewModel.liveTrade.releaseTradeStart()
                 tradeStartVm = null
                 popBack()
             }
             LiveTradeStartBack.ToMyTrades -> navigateRoot(DemoRoute.MY_TRADES)
         }
+    }
+    // useTake.tsx: a refused take (or a moved quote) stays on the quote, which shows why (CantDoThat, the
+    // rate-first sheet, the moved price); the start goes back to it by itself.
+    LaunchedEffect(tradeStartState, appState.liveMode) {
+        val s = tradeStartState ?: return@LaunchedEffect
+        if (!appState.liveMode || backStack.lastOrNull() != DemoRoute.LIVE_TRADE_START) return@LaunchedEffect
+        if (liveTradeStartReturnsToQuote(s)) liveTradeStartBack()
     }
     val liveTradeStartPane = liveTradeStartPaneOf(appState.liveMode, tradeStartVm != null)
     BackHandler(enabled = currentRoute == DemoRoute.LIVE_TRADE_START && liveTradeStartPane == LiveTradeStartPane.Flow) {
@@ -786,6 +800,9 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 },
                                 onBack = { popBack() },
                                 myTradeTag = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag,
+                                onBlockedUsers = { navigate(DemoRoute.BLOCKED_USERS) },
+                                // No live feedback form or ban notice on Android yet: the popups' lines stay plain text.
+                                onLink = null,
                             )
                         }
                     }
@@ -1006,7 +1023,20 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                         onToggleTheme = { nightTheme = it },
                         onNavigate = { route -> navigate(route) },
                     )
-                    DemoRoute.BLOCKED_USERS -> BlockedUsersScreen(onBack = { popBack() })
+                    DemoRoute.BLOCKED_USERS -> if (appState.liveMode) {
+                        // Settings, Blocked users (web Blocked.tsx): a new list for each signed-in state.
+                        val vm = remember(signedIn, appState.serverUrl) {
+                            BlockedUsersViewModel(
+                                appViewModel.endpoints.asBlockedApi(),
+                                signedIn,
+                                CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+                            )
+                        }
+                        DisposableEffect(vm) { onDispose { vm.close() } }
+                        LiveBlockedUsersScreen(vm = vm, signedIn = signedIn, onLogIn = { navigate(DemoRoute.LOGIN) }, onBack = { popBack() })
+                    } else {
+                        BlockedUsersScreen(onBack = { popBack() })
+                    }
                     DemoRoute.NEWS -> NewsScreen(onBack = { popBack() })
                     DemoRoute.FAQ -> FaqScreen(::navigate, ::popBack)
                     DemoRoute.SUPPORT -> SupportScreen(onBack = { popBack() })
