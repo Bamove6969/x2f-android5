@@ -18,6 +18,9 @@ interface BackupPinVault {
 
     /** Durable before it returns. */
     fun write(key: String, value: String)
+
+    /** Removes [key]; durable before it returns, throws when the removal did not land. */
+    fun remove(key: String)
 }
 
 fun KeystoreVault.asBackupPinVault(): BackupPinVault {
@@ -25,6 +28,7 @@ fun KeystoreVault.asBackupPinVault(): BackupPinVault {
     return object : BackupPinVault {
         override fun read(key: String): String? = vault.getSecretOrThrow(key)
         override fun write(key: String, value: String) = vault.putSecret(key, value, sync = true)
+        override fun remove(key: String) = vault.remove(key, sync = true)
         override fun toString(): String = "KeystoreBackupPinVault"
     }
 }
@@ -58,6 +62,17 @@ class EscrowBackupLedger(private val vault: BackupPinVault) {
     fun mark(code: String, digest: String) {
         require(DIGEST.matches(digest)) { "not a digest" }
         vault.write(LEDGER_PREFIX + code, digest)
+    }
+
+    /**
+     * Android's own (the web's purge leaves its ledger): the trade's local purge (TradeLocalMarks) drops the digest
+     * too, so no entry here names a purged trade. The server's copy needs nothing: the API deletes a backup with its
+     * trade (escrow_backups `on delete cascade`), and offers no DELETE of its own. Throws when the entry was kept.
+     */
+    fun forget(code: String) {
+        val k = LEDGER_PREFIX + code
+        vault.remove(k)
+        if (vault.read(k) != null) throw IllegalStateException("a backup digest was kept")
     }
 
     override fun toString(): String = "EscrowBackupLedger"

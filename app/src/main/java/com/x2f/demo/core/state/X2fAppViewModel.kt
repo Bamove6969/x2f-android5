@@ -93,8 +93,15 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
 
     /** The live trade room's dependencies (one stream, one PayoutPinStore), on [endpoints] and [cookies]. */
     private val liveTradeLazy = lazy {
-        LiveTradeGraph.create(vault, endpoints, cookies, ::usedServerUrl, viewModelScope, application.noBackupFilesDir, backupUploader = { escrowBackup.uploader })
+        LiveTradeGraph.create(
+            vault, endpoints, cookies, ::usedServerUrl, viewModelScope, application.noBackupFilesDir,
+            backupUploader = { escrowBackup.uploader },
+            // A purged trade's backup digest goes with it (the API deletes the backup itself with the trade).
+            localPurges = mapOf<String, suspend (String) -> Unit>("escrow-backup" to { code -> backupLedger.forget(code) }),
+        )
     }
+
+    private val backupLedger by lazy { EscrowBackupLedger(vault.asBackupPinVault()) }
 
     /** The escrow-key backup (EscrowBackupModel.kt): the pinned PGP key, the uploader and the restore, on the vault. */
     val escrowBackup: EscrowBackupService by lazy {
@@ -103,7 +110,7 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
             vault = vault.asSignalsVault(),
             passwordVault = vault.asNativeWalletPasswordVault(),
             pinStore = EscrowBackupPin(vault.asBackupPinVault()),
-            ledger = EscrowBackupLedger(vault.asBackupPinVault()),
+            ledger = backupLedger,
             codes = { EscrowBackupService.heldCodes(vault.keys().filter { it.startsWith(LocalEscrowStore.CONFIRMED_KEY_PREFIX) }) },
             scope = viewModelScope,
         )

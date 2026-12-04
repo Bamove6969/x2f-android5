@@ -38,6 +38,7 @@ import com.x2f.demo.core.network.ApiErrorBody
 import com.x2f.demo.core.network.X2fApiError
 import com.x2f.demo.core.network.X2fApiException
 import com.x2f.demo.core.security.BackupPinVault
+import com.x2f.demo.core.security.EscrowBackupLedger
 import com.x2f.demo.core.security.EscrowBackupPin
 import com.x2f.demo.core.security.fingerprintEnd
 import com.x2f.demo.core.security.fingerprintFull
@@ -47,6 +48,8 @@ import com.x2f.demo.core.state.EscrowBackupView
 import com.x2f.demo.core.state.EscrowRestoreNote
 import com.x2f.demo.core.state.EscrowRunRecord
 import com.x2f.demo.core.state.EscrowRunStore
+import com.x2f.demo.core.state.LocalMarksVault
+import com.x2f.demo.core.state.TradeLocalMarks
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.security.SecureRandom
@@ -108,6 +111,10 @@ class EscrowBackupTest {
             writes += key
         }
         override fun erase(key: String): Boolean = values.remove(key).let { true }
+        var keepRemoved = false
+        override fun remove(key: String) {
+            if (!keepRemoved) values.remove(key)
+        }
     }
 
     private val vectors = Json.parseToJsonElement(javaClass.classLoader!!.getResourceAsStream("restore-vectors.json")!!.bufferedReader().use { it.readText() }).jsonObject
@@ -555,6 +562,35 @@ class EscrowBackupTest {
         assertEquals("ABAB ABAB ABAB ABAB", fingerprintEnd("ab".repeat(20)))
         assertEquals(10, fingerprintFull("ab".repeat(20)).split(" ").size)
         assertNull(normalFingerprint("ab".repeat(21)))
+    }
+
+    @Test
+    fun aPurgedTradesBackupDigestGoesWithIt() = runBlocking {
+        val v = Vault()
+        val ledger = EscrowBackupLedger(v)
+        val other = "WXYZ-EFGH-JKMN-PQRS"
+        ledger.mark(code, "0".repeat(64))
+        ledger.mark(other, "1".repeat(64))
+        val marks = TradeLocalMarks(object : LocalMarksVault {
+            val m = HashMap<String, String>()
+            override fun keys(): Set<String> = m.keys.toSet()
+            override fun read(key: String): String? = m[key]
+            override fun write(key: String, value: String) {
+                m[key] = value
+            }
+            override fun remove(key: String) {
+                m.remove(key)
+            }
+        })
+        marks.registerLocalPurge("escrow-backup") { ledger.forget(it) }
+        // Fail closed: a digest that could not be removed keeps the purge pending.
+        v.keepRemoved = true
+        assertFalse(marks.purgeTradeLocally(code))
+        assertEquals("0".repeat(64), ledger.last(code))
+        v.keepRemoved = false
+        assertTrue(marks.purgeTradeLocally(code))
+        assertNull(ledger.last(code))
+        assertEquals("another trade's digest stays", "1".repeat(64), ledger.last(other))
     }
 
     private class Deps(var keys: List<BackupKey>, var pin: String?) : EscrowBackupDeps {
