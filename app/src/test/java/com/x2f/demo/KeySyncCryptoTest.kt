@@ -188,6 +188,20 @@ class KeySyncCryptoTest {
     }
 
     @Test
+    fun aCopyWhoseContentKeyIsNot32BytesIsRefusedEvenWhenAesWouldTakeIt() {
+        // Web openTrade: `contentKey.length !== 32` is bad-copy, so an AES-128 or AES-192 key never opens a copy.
+        val r = KeySyncCrypto.newReaderKey()
+        val pub = ByteArray(32) { r.boxPublic.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        for (n in listOf(16, 24)) {
+            val key = ByteArray(n) { 3 }
+            val aad = "${KeySyncCrypto.SYNC_VERSION_TAG}\u0000trade\u0000C\u00001".toByteArray()
+            val ct = KeySyncCrypto.toB64(KeySyncCrypto.gcmSeal(key, "x".toByteArray(), aad))
+            val wrapped = KeySyncCrypto.toB64(ChatSodium.boxSeal(key, pub))
+            refused(KeySyncException.BAD_COPY) { KeySyncCrypto.openTrade("C", 1, ct, wrapped, r) }
+        }
+    }
+
+    @Test
     fun nothingIsSealedWithNoReaderOrToAMixedUpKey() {
         refused(KeySyncException.LOCKED) { KeySyncCrypto.sealTrade("C", 1, byteArrayOf(1), emptyList()) }
         val good = KeySyncCrypto.newReaderKey().boxPublic
