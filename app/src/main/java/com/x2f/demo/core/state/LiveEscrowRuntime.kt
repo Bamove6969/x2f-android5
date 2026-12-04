@@ -37,6 +37,7 @@ import com.x2f.demo.core.escrow.PolicyTrade
 import com.x2f.demo.core.escrow.SettledCheck
 import com.x2f.demo.core.escrow.SettledExpected
 import com.x2f.demo.core.escrow.SettledProof
+import com.x2f.demo.core.escrow.restoredForRun
 import com.x2f.demo.core.escrow.SignalDeal
 import com.x2f.demo.core.escrow.SignalType
 import com.x2f.demo.core.escrow.SignalsChannel
@@ -641,6 +642,13 @@ class TradeEscrowRun internal constructor(
         // A forget that began and was cut short: finish it and nothing else (no party, no signals, no API call). The
         // party state may be gone already, so starting a party here would build a fresh one on a closed trade.
         if (current().forgetting) return forget()
+        // Web run() (Plan 6 Task 18): a record restored from a backup runs only as restoredForRun makes it (a fresh
+        // export/import round before any build or co-sign, both seqs past the lost device's, R26), stored before
+        // anything else runs.
+        if (stored?.restored == true) {
+            rec = withContext(deps.ioDispatcher) { restoredForRun(deps.vault, stored) }
+            saved = rec // as restoredForRun stored it
+        }
         // Web run(): a record stopped for good stays stopped; an escrow-failed alarm for an unproven settlement stays
         // shown, but the run goes on (read-only: [tickLocked] does nothing but the proof) for its recheck window.
         current().failed?.let { failed ->

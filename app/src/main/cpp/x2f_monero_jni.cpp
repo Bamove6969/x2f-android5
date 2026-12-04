@@ -67,7 +67,7 @@ extern "C" {
 namespace {
 
 // Must equal JniMoneroNativeBridge.CONTRACT_VERSION in Kotlin.
-constexpr jint X2F_MONERO_CONTRACT_VERSION = 6;
+constexpr jint X2F_MONERO_CONTRACT_VERSION = 7;
 
 constexpr const char* kNotBuiltMessage =
     "x2f_monero was built without wallet2; native Monero escrow is unavailable in this build";
@@ -297,6 +297,9 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeWalletCreate(
 }
 
 // wallet2::load("", password, keys, cache) from nativeWalletSave's buffers. OK fields: none.
+// v7: an empty cache opens the wallet from its keys only (a trade restored from a backup, which never carries the
+// cache: R26). wallet2::load_wallet_cache treats an empty buffer as "cache missing" and starts from the genesis
+// block, so the wallet rescans from its refresh height and holds no multisig nonce from before.
 JNIEXPORT jobjectArray JNICALL
 Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeWalletOpen(
     JNIEnv* env, jclass, jstring walletId, jint networkType, jbyteArray password, jbyteArray keysData,
@@ -311,10 +314,10 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeWalletOpen(
         session->regtest = networkType == 3;
         if (!readBytes(env, password, session->password) || session->password.empty()) return err(env, "BAD_ARGUMENT", "password");
         std::string keys, cache;
-        if (!readBytes(env, keysData, keys) || !readBytes(env, cacheData, cache) || keys.empty() || cache.empty()) {
+        if (!readBytes(env, keysData, keys) || !readBytes(env, cacheData, cache) || keys.empty()) {
             wipe(keys);
             wipe(cache);
-            return err(env, "BAD_SAVED_SESSION", "empty saved wallet data");
+            return err(env, "BAD_SAVED_SESSION", "empty saved wallet keys");
         }
         session->wallet = newWallet(nettype);
         try {
