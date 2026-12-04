@@ -207,8 +207,10 @@ internal class LiveTradeCancelFlow(
         fun apiFailed(e: X2fApiException)
     }
 
-    @Volatile private var pollKey: String? = null
-    @Volatile private var pollJob: Job? = null
+    /** Guards [pollKey] and [pollJob]: one poll per key, even when trades are applied from two coroutines at once. */
+    private val pollLock = Any()
+    private var pollKey: String? = null
+    private var pollJob: Job? = null
 
     private fun error(text: String?) = host.update { it.copy(error = text) }
 
@@ -219,20 +221,26 @@ internal class LiveTradeCancelFlow(
     fun onTrade(t: TradeViewDto) {
         TradeCancelRules.parseMs(t.serverNow)?.let { s -> host.update { it.copy(serverOffsetMs = s - clockMs()) } }
         val key = if (TradeCancelRules.sellerConfirms(t) && TradeCancelRules.confirmationsAskable(t)) "${t.code}|${t.txHash}" else null
-        if (key == pollKey) return
-        pollKey = key
-        pollJob?.cancel()
-        pollJob = key?.let { scope.launch { pollConfirmations() } }
+        synchronized(pollLock) {
+            if (key == pollKey) return
+            pollKey = key
+            pollJob?.cancel()
+            // Another refund (or none): an earlier tx's count must never make Confirm cancel look ready.
+            host.update { it.copy(confirmations = null) }
+            pollJob = key?.let { k -> scope.launch { pollConfirmations(k) } }
+        }
     }
 
     fun stop() {
-        pollKey = null
-        pollJob?.cancel()
-        pollJob = null
+        synchronized(pollLock) {
+            pollKey = null
+            pollJob?.cancel()
+            pollJob = null
+        }
     }
 
     /** Web useConfirmations: until the count reaches its target; a 4xx other than 409 stops; backs off with no count. */
-    private suspend fun pollConfirmations() {
+    private suspend fun pollConfirmations(key: String) {
         var noCount = 0
         while (true) {
             var next: TradeConfirmationsDto? = null
@@ -245,7 +253,8 @@ internal class LiveTradeCancelFlow(
             } catch (_: Exception) {
                 // Not reachable: asked again.
             }
-            if (next != null) host.update { it.copy(confirmations = next) }
+            // Only while this poll's key is still the current one (a cancelled poll's late answer is dropped).
+            if (next != null) synchronized(pollLock) { if (pollKey == key) host.update { it.copy(confirmations = next) } else return }
             if (next?.confirmations != null && next.confirmations >= next.target) return
             noCount = if (next != null && next.confirmations == null) noCount + 1 else 0
             sleep(TradeCancelRules.confirmationsWaitMs(noCount))

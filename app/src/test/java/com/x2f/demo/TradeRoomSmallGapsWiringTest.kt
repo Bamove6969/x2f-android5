@@ -9,6 +9,11 @@ import com.x2f.demo.core.network.X2fSite
 import com.x2f.demo.core.network.X2fStreamSignal
 import com.x2f.demo.core.network.X2fStreamState
 import com.x2f.demo.core.state.DeviceLiveTradeEscrowSource
+import com.x2f.demo.core.state.EscrowRunAction
+import com.x2f.demo.core.state.EscrowRunHandle
+import com.x2f.demo.core.state.EscrowRunPhase
+import com.x2f.demo.core.state.EscrowRunSource
+import com.x2f.demo.core.state.EscrowRunStatus
 import com.x2f.demo.core.state.FeeWallets
 import com.x2f.demo.core.state.LiveTradeEventSource
 import com.x2f.demo.core.state.LiveTradeViewModel
@@ -81,10 +86,62 @@ class TradeRoomSmallGapsWiringTest {
         return X2fApiEndpoints(trader = X2fSite(baseUrlProvider = { "https://x2f.example" }), engine = engine)
     }
 
-    private fun vm(marks: TradeLocalMarks?) = LiveTradeViewModel(
+    private fun vm(marks: TradeLocalMarks?, runs: EscrowRunSource? = null) = LiveTradeViewModel(
         code, api(), Events, selectEscrowWalletEngine(WalletEngineMode.NATIVE_MONERO_JNI), DeviceLiveTradeEscrowSource(LocalEscrowStore(EscrowVault())),
-        UnavailableLiveChatCodec, "11".repeat(32), FeeWallets("fee", "payroll"), scope = scope, localMarks = marks,
+        UnavailableLiveChatCodec, "11".repeat(32), FeeWallets("fee", "payroll"), scope = scope, escrowRuns = runs, localMarks = marks,
     )
+
+    /** A run source whose run for the trade reports [status]; a null [status]: the device holds no run for it. */
+    private class Runs(val status: MutableStateFlow<EscrowRunStatus>?) : EscrowRunSource {
+        override suspend fun open(code: String): EscrowRunHandle? = status?.let { s ->
+            object : EscrowRunHandle {
+                override val status: StateFlow<EscrowRunStatus> = s
+                override suspend fun act(action: EscrowRunAction) = Unit
+            }
+        }
+        override fun close(code: String) = Unit
+    }
+
+    private fun markedVault(): Pair<TradeLocalMarksTest.FakeMarksVault, TradeLocalMarks> {
+        val vault = TradeLocalMarksTest.FakeMarksVault()
+        val marks = TradeLocalMarks(vault)
+        marks.setWarned(WarnKind.RELEASE, code)
+        return vault to marks
+    }
+
+    @Test fun aRunWhoseVerdictArrivesLaterAsAMismatchPurgesNothing() = runBlocking {
+        val status = MutableStateFlow(EscrowRunStatus(phase = EscrowRunPhase.IDLE, role = "seller"))
+        val (vault, marks) = markedVault()
+        val vm = vm(marks, Runs(status))
+        withTimeout(10_000) { while (vm.state.value.trade == null || vm.state.value.escrowRun == null) delay(10) }
+        delay(300) // the first view, with its past deleteAt, has been seen while the run is still verifying
+        assertFalse(vm.selfDestruct!!.gone.value)
+        assertTrue(vault.entries.keys.any { it.contains("warned") })
+        status.value = EscrowRunStatus(phase = EscrowRunPhase.ERROR, error = "participants-mismatch", role = "seller")
+        withTimeout(10_000) { while (vm.state.value.escrowRun?.error != "participants-mismatch") delay(10) }
+        delay(300)
+        assertFalse(vm.selfDestruct!!.gone.value)
+        assertTrue(vault.entries.keys.any { it.contains("warned") })
+    }
+
+    @Test fun aRunWhoseVerdictIsInPurges() = runBlocking {
+        val status = MutableStateFlow(EscrowRunStatus(phase = EscrowRunPhase.VERIFYING, role = "seller"))
+        val (vault, marks) = markedVault()
+        val vm = vm(marks, Runs(status))
+        withTimeout(10_000) { while (vm.state.value.trade == null || vm.state.value.escrowRun == null) delay(10) }
+        delay(300)
+        assertFalse(vm.selfDestruct!!.gone.value)
+        status.value = EscrowRunStatus(phase = EscrowRunPhase.DONE, role = "seller")
+        withTimeout(10_000) { while (vm.selfDestruct?.gone?.value != true) delay(10) }
+        assertFalse(vault.entries.keys.any { it.contains("warned") })
+    }
+
+    @Test fun noRunOnThisDeviceIsAVerdict() = runBlocking {
+        val (vault, marks) = markedVault()
+        val vm = vm(marks, Runs(null))
+        withTimeout(10_000) { while (vm.selfDestruct?.gone?.value != true) delay(10) }
+        assertFalse(vault.entries.keys.any { it.contains("warned") })
+    }
 
     @Test fun aRoomWhoseTradeSelfDestructedPurgesThisDevicesMarks() = runBlocking {
         val vault = TradeLocalMarksTest.FakeMarksVault()

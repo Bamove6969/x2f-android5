@@ -117,8 +117,15 @@ class TradeLocalMarksTest {
         ${closedAt?.let { ""","closedAt":"$it"""" } ?: ""}${if (dispute) ""","dispute":{"by":"buyer","at":"2026-12-01T00:00:00.000Z"}""" else ""}}""",
     )
 
+    // The marks' own dispatcher: every vault read and write runs there (review N5), and the test drives it.
+    private val scheduler = kotlinx.coroutines.test.TestCoroutineScheduler()
+    private val io = kotlinx.coroutines.test.StandardTestDispatcher(scheduler)
+    private val wscope = kotlinx.coroutines.CoroutineScope(io)
+
+    private fun warnings(c: String) = ReleaseWarnings(marks, c, wscope, io).also { scheduler.advanceUntilIdle() }
+
     @Test fun releaseWarningIsDueOncePerTradeForTheSellersOwnRelease() {
-        val w = ReleaseWarnings(marks, code)
+        val w = warnings(code)
         val t = tradeView()
         assertTrue(w.due(t, EscrowOutcome.RELEASE, needsConfirmation = false))
         assertFalse(w.due(tradeView(role = "buyer"), EscrowOutcome.RELEASE, false))
@@ -129,17 +136,63 @@ class TradeLocalMarksTest {
         assertTrue(w.due(tradeView(state = "settling", settling = "release"), EscrowOutcome.RELEASE, true))
         assertTrue(w.due(tradeView(state = "settling", settling = "mutual-cancel"), EscrowOutcome.RELEASE, false))
         w.ack(dontShow = false)
-        assertFalse(w.due(t, EscrowOutcome.RELEASE, false))
-        assertTrue(ReleaseWarnings(marks, other).due(t, EscrowOutcome.RELEASE, false))
+        assertFalse(w.due(t, EscrowOutcome.RELEASE, false)) // at once, before the write lands
+        assertFalse(vault.entries.containsKey("x2f.local.warned.release.$norm"))
+        scheduler.advanceUntilIdle()
+        assertEquals("1", vault.entries["x2f.local.warned.release.$norm"])
+        assertFalse(warnings(code).due(t, EscrowOutcome.RELEASE, false)) // a new room reads it back
+        assertTrue(warnings(other).due(t, EscrowOutcome.RELEASE, false))
         assertFalse(marks.confirmSkipped(ConfirmKind.RELEASE))
     }
 
+    @Test fun neverInADisputedTrade() {
+        val w = warnings(code)
+        assertFalse(w.due(tradeView(dispute = true), EscrowOutcome.RELEASE, false))
+        assertFalse(w.due(tradeView(state = "disputed"), EscrowOutcome.RELEASE, false))
+        assertFalse(w.due(tradeView(state = "disputed"), EscrowOutcome.RELEASE, true))
+    }
+
     @Test fun dontShowAgainSkipsTheWarningOnEveryTradeForThatUser() {
-        marks.setConfirmUser("alice")
-        ReleaseWarnings(marks, code).ack(dontShow = true)
-        assertFalse(ReleaseWarnings(marks, other).due(tradeView(), EscrowOutcome.RELEASE, false))
-        marks.setConfirmUser("bob")
-        assertTrue(ReleaseWarnings(marks, other).due(tradeView(), EscrowOutcome.RELEASE, false))
+        val w = warnings(code)
+        w.setConfirmUser("alice")
+        scheduler.advanceUntilIdle()
+        w.ack(dontShow = true)
+        scheduler.advanceUntilIdle()
+        val o = warnings(other)
+        o.setConfirmUser("alice")
+        scheduler.advanceUntilIdle()
+        assertFalse(o.due(tradeView(), EscrowOutcome.RELEASE, false))
+        o.setConfirmUser("bob")
+        assertFalse(o.passed.value) // the tick is the account's: cleared at once for another one
+        scheduler.advanceUntilIdle()
+        assertTrue(o.due(tradeView(), EscrowOutcome.RELEASE, false))
+    }
+
+    @Test fun theMarksAreReadOnlyOnTheirDispatcherAndShowTheWarningUntilLoaded() {
+        marks.setWarned(WarnKind.RELEASE, code)
+        val fresh = TradeLocalMarks(vault) // a new process: only the vault knows
+        // The scope runs on a dispatcher of its own that never advances: only [io] may do the reads.
+        val elsewhere = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.test.StandardTestDispatcher(kotlinx.coroutines.test.TestCoroutineScheduler()))
+        val w = ReleaseWarnings(fresh, code, elsewhere, io)
+        // Nothing read yet on the caller's thread: the warning still counts as due (the safe side).
+        assertTrue(w.due(tradeView(), EscrowOutcome.RELEASE, false))
+        scheduler.advanceUntilIdle()
+        assertFalse(w.due(tradeView(), EscrowOutcome.RELEASE, false))
+    }
+
+    @Test fun theCardsOkReleasesOnlyWhileEnabledAndStillDue() {
+        val w = warnings(code)
+        val t = tradeView()
+        val hook = com.x2f.demo.ui.screens.ReleaseWarningHook(
+            due = { o, n -> w.due(t, o, n) },
+            copy = ReleaseWarnings.copyOf(t, null, null),
+            ack = w::ack,
+        )
+        assertFalse(hook.confirm(false, releaseEnabled = false, EscrowOutcome.RELEASE, false))
+        assertTrue(w.due(t, EscrowOutcome.RELEASE, false)) // nothing kept for a refused OK
+        assertFalse(hook.confirm(false, true, EscrowOutcome.REFUND, false))
+        assertTrue(hook.confirm(false, true, EscrowOutcome.RELEASE, false))
+        assertFalse(hook.confirm(false, true, EscrowOutcome.RELEASE, false)) // no longer due: a second OK does nothing
     }
 
     @Test fun releaseWarningCopyIsTheWebs() {
