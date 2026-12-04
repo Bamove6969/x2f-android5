@@ -570,6 +570,9 @@ fun TradeRoomScreen(
         return
     }
     val warnings = viewModel.releaseWarnings
+    // Recomposes when the warning's marks load or change (they are read off the main thread).
+    val noWarnings = remember { kotlinx.coroutines.flow.MutableStateFlow(false) }
+    val warningsPassed by (warnings?.passed ?: noWarnings).collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     val trade = state.trade
     // The server's clock, read again every TICK_MS (web DisputeScreen / DisputeLocked) and on each new view.
@@ -597,16 +600,28 @@ fun TradeRoomScreen(
         return
     }
     val entry = if (trade != null && now != null) DisputeOpenRules.entry(trade, now) else DisputeOpenRules.Entry.None
+    // The cancel's server clock (web serverClock), ticking as BuyerWaitFund's useTick(5_000).
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5_000)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val cancelUi = remember(state, nowMs) { cancelUiOf(state, nowMs + state.cancel.serverOffsetMs) }
     TradeRoomLiveContent(
         selfDestructNotice = if (broken) null else trade?.let(::selfDestructText),
-        releaseWarning = if (warnings != null && trade != null) {
-            ReleaseWarningHook(
-                due = { outcome, needsConfirmation -> warnings.due(viewModel.state.value.trade, outcome, needsConfirmation) },
-                copy = ReleaseWarnings.copyOf(trade, ui.xmrAmount, ui.fiatAmount),
-                ack = warnings::ack,
-            )
-        } else {
-            null
+        // Keyed on [warningsPassed]: a new hook (and a recomposition) whenever the loaded marks change.
+        releaseWarning = remember(warnings, trade, ui.xmrAmount, ui.fiatAmount, warningsPassed) {
+            if (warnings != null && trade != null) {
+                ReleaseWarningHook(
+                    due = { outcome, needsConfirmation -> warnings.due(viewModel.state.value.trade, outcome, needsConfirmation) },
+                    copy = ReleaseWarnings.copyOf(trade, ui.xmrAmount, ui.fiatAmount),
+                    ack = warnings::ack,
+                )
+            } else {
+                null
+            }
         },
         ui = ui,
         onMarkPaid = viewModel::onMarkPaid,
@@ -635,6 +650,15 @@ fun TradeRoomScreen(
         onFundStarted = viewModel::onFundStarted,
         onCancelTrade = viewModel::onCancelTrade,
         review = if (broken) null else viewModel.tradeReview,
+        cancel = cancelUi,
+        cancelActions = TradeRoomCancelActions(
+            onBuyerCancel = viewModel::onBuyerCancel,
+            onAccept = viewModel::onAcceptCancel,
+            onDecline = viewModel::onDeclineCancel,
+            onRetry = viewModel::onRetryCancel,
+            onWithdraw = viewModel::onWithdrawCancel,
+            onConfirm = viewModel::onConfirmCancel,
+        ),
     )
 }
 
@@ -669,6 +693,9 @@ fun TradeRoomLiveContent(
     onCancelTrade: () -> Unit = {},
     /** Gap 12 (web TradeReview.tsx): the finished trade's rating; null: none. */
     review: TradeReviewFlow? = null,
+    /** The buyer's cancel and the mutual cancel (TradeRoomCancel.kt); null shows none. */
+    cancel: TradeRoomCancelUi? = null,
+    cancelActions: TradeRoomCancelActions = TradeRoomCancelActions(),
 ) {
     val x2f = LocalX2fColors.current
     Column(
@@ -905,14 +932,19 @@ fun TradeRoomLiveContent(
                     tint = x2f.good,
                 )
                 // Web SellerConfirm `onHold`: the completed hold opens the release warning until it was gone past once.
+                // Web `open={warnOpen && warnDue}`: the card shows, and its OK releases, only while the warning is still due
+                // and the release still enabled (review N3).
                 var warnOpen by remember { mutableStateOf(false) }
-                if (warnOpen && releaseWarning != null) {
+                val releaseEnabled by rememberUpdatedState(ui.releaseEnabled)
+                val showWarning = warnOpen && releaseWarning != null && ui.releaseEnabled &&
+                    releaseWarning.due(rel.outcome, rel.needsConfirmation)
+                if (warnOpen && !showWarning) LaunchedEffect(Unit) { warnOpen = false }
+                if (showWarning && releaseWarning != null) {
                     ReleaseWarningCard(
                         copy = releaseWarning.copy,
                         onOk = { dontShow ->
-                            releaseWarning.ack(dontShow)
                             warnOpen = false
-                            onRelease(rel.needsConfirmation)
+                            if (releaseWarning.confirm(dontShow, releaseEnabled, rel.outcome, rel.needsConfirmation)) onRelease(rel.needsConfirmation)
                         },
                         onBack = { warnOpen = false },
                     )
@@ -930,6 +962,7 @@ fun TradeRoomLiveContent(
 
         // Web Released `reviewSlot` / DisputeRuling: the rating once the API says this side may rate.
         review?.let { TradeReviewSection(it) }
+        cancel?.takeIf { it.visible }?.let { TradeRoomCancelSection(it, cancelActions) }
 
         if (ui.showMarkPaid) {
             OutlinedButton(

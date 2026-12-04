@@ -46,7 +46,17 @@ class ReleaseWarningHook(
     val copy: ReleaseWarningCopy,
     /** "It's in my account" (with the tick); the release then goes on. */
     val ack: (dontShow: Boolean) -> Unit,
-)
+) {
+    /**
+     * The card's "It's in my account" (review N3, web `open={warnOpen && warnDue}`): the seller's answer is kept and the
+     * release goes on (true) only while the release is still enabled and the warning still due; otherwise nothing.
+     */
+    fun confirm(dontShow: Boolean, releaseEnabled: Boolean, outcome: EscrowOutcome, needsConfirmation: Boolean): Boolean {
+        if (!releaseEnabled || !due(outcome, needsConfirmation)) return false
+        ack(dontShow)
+        return true
+    }
+}
 
 /** Web `SelfDestructNotice`: the date the trade self-destructs (a plain note, as the web's `x2f-note`). */
 @Composable

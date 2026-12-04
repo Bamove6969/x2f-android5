@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneOffset
 
@@ -55,6 +54,19 @@ fun roomIntegrityFailed(s: LiveTradeUiState): Boolean {
 }
 
 /**
+ * Review N1: in run mode the purge waits for the escrow run's integrity verdict. Without a run here ([noRunHere]: the
+ * source found none) there is nothing to wait for; with one, the verdict is in once the run is past verifying the
+ * participants (or stopped). Until then the room counts as broken for the purge.
+ */
+fun integrityVerdictReady(runMode: Boolean, noRunHere: Boolean, run: EscrowRunView?): Boolean = when {
+    !runMode || noRunHere -> true
+    run == null -> false
+    else -> run.phase !in VERDICT_PENDING
+}
+
+private val VERDICT_PENDING = setOf(EscrowRunPhase.IDLE, EscrowRunPhase.REGISTERING, EscrowRunPhase.VERIFYING)
+
+/**
  * Web `useSelfDestruct` for one room: [onView] with every trade view it shows. Remembers the date, and once it has
  * passed by the server clock deletes this device's copies and sets [gone]. [gone] is set only when the purge was done
  * in full; a purge that failed is tried again on the next view.
@@ -70,7 +82,7 @@ class TradeSelfDestruct(
     private val _gone = MutableStateFlow(false)
     val gone: StateFlow<Boolean> = _gone.asStateFlow()
 
-    private data class Key(val broken: Boolean, val deleteAt: String?, val state: String, val closedAt: String?, val appealUntil: String?)
+    private data class Key(val broken: Boolean, val known: Boolean, val deleteAt: String?, val state: String, val closedAt: String?, val appealUntil: String?)
 
     private val lock = Any()
     private var key: Key? = null
@@ -81,33 +93,38 @@ class TradeSelfDestruct(
     /** The server's time now (ms), or null before any view carried a readable `serverNow`. */
     fun serverNowMs(): Long? = anchor?.let { (server, mono) -> server + (monoMs() - mono) }
 
+    /**
+     * One trade view of the room; [broken]: the room's integrity check failed, or its verdict is not in yet
+     * ([integrityVerdictReady]). Every vault read and write, the wait and the purge run on [io], never the caller's thread.
+     */
     fun onView(view: TradeViewDto, broken: Boolean) = synchronized(lock) {
         TradeLocalMarks.isoMs(view.serverNow)?.let { anchor = it to monoMs() }
-        val k = Key(broken, view.deleteAt, view.state, view.closedAt, view.appealUntil)
+        val k = Key(broken, view.deleteAtKnown, view.deleteAt, view.state, view.closedAt, view.appealUntil)
         if (k == key && !failed) return@synchronized
         key = k
         failed = false
         job?.cancel()
         job = null
-        if (broken) return@synchronized
+        // Web `if (!known || broken) return`: a view from an older API (no `deleteAt` field) changes nothing.
+        if (broken || !view.deleteAtKnown) return@synchronized
         val at = view.deleteAt
-        if (at == null) {
-            marks.rememberDeleteAt(code, null)
-            return@synchronized
-        }
         val facts = EndedFacts(view.state, view.closedAt, at, view.appealUntil)
-        val now = serverNowMs() ?: return@synchronized
-        if (!TradeLocalMarks.endedForLocalPurge(facts, now)) return@synchronized
-        val atMs = TradeLocalMarks.isoMs(at) ?: return@synchronized
-        marks.rememberDeleteAt(code, at)
-        job = scope.launch {
+        job = scope.launch(io) {
+            if (at == null) {
+                marks.rememberDeleteAt(code, null)
+                return@launch
+            }
+            val now = serverNowMs() ?: return@launch
+            if (!TradeLocalMarks.endedForLocalPurge(facts, now)) return@launch
+            val atMs = TradeLocalMarks.isoMs(at) ?: return@launch
+            marks.rememberDeleteAt(code, at)
             val wait = atMs - (serverNowMs() ?: return@launch)
             // Web: setTimeout cannot wait longer than 2^31-1 ms (about 24 days); the room is reopened before then.
             if (wait > MAX_WAIT_MS) return@launch
             if (wait > 0) delay(wait)
             val t = serverNowMs() ?: return@launch
             if (atMs > t || !TradeLocalMarks.endedForLocalPurge(facts, t)) return@launch
-            if (withContext(io) { marks.purgeTradeLocally(code) }) _gone.value = true else failed = true
+            if (marks.purgeTradeLocally(code)) _gone.value = true else failed = true
         }
     }
 
