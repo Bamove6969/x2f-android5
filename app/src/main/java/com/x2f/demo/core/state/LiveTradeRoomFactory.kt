@@ -11,6 +11,8 @@ import com.x2f.demo.core.escrow.LocalEscrowStore
 import com.x2f.demo.core.escrow.LocalEscrowVault
 import com.x2f.demo.core.escrow.SignalsVault
 import com.x2f.demo.core.escrow.asSignalsVault
+import com.x2f.demo.core.escrow.BackingUpVault
+import com.x2f.demo.core.escrow.EscrowBackupUploader
 import com.x2f.demo.core.escrow.NativeWalletPasswords
 import com.x2f.demo.core.escrow.WalletEngineMode
 import com.x2f.demo.core.escrow.asLocalEscrowVault
@@ -507,9 +509,17 @@ class LiveTradeGraph(
             /** Where the platform CA bundle for an https node proxy is written ([SystemCaBundle]). */
             caDir: File,
             config: LiveTradeConfig = LiveTradeConfig.fromBuildConfig(),
-        ): LiveTradeGraph = create(
+            /**
+             * The escrow-key backup's uploader (EscrowBackupService): every write to a trade's escrow entries schedules
+             * its backup (web withBackup). Null: no backups.
+             */
+            backupUploader: (() -> EscrowBackupUploader?)? = null,
+        ): LiveTradeGraph {
+            // One vault for the escrow store and the runtime's stores, backing a trade up after each saved entry.
+            val escrowEntries = backupUploader?.let { BackingUpVault(vault.asSignalsVault(), it) }
+            return create(
             vault.asPayoutPinVault(),
-            vault.asLocalEscrowVault(),
+            escrowEntries ?: vault.asLocalEscrowVault(),
             api,
             cookies,
             baseUrlProvider,
@@ -523,8 +533,9 @@ class LiveTradeGraph(
                 )
             },
             chatVault = vault.asLiveChatVault(),
-            partyVault = vault.asSignalsVault(),
+            partyVault = escrowEntries ?: vault.asSignalsVault(),
         )
+        }
 
         /**
          * Wiring on the given vaults. The stream runs in [scope] (the app ViewModel's) and shares the server

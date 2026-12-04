@@ -1,5 +1,11 @@
 package com.x2f.demo.core.state
 
+import com.x2f.demo.core.escrow.LocalEscrowStore
+import com.x2f.demo.core.escrow.asNativeWalletPasswordVault
+import com.x2f.demo.core.escrow.asSignalsVault
+import com.x2f.demo.core.security.EscrowBackupLedger
+import com.x2f.demo.core.security.EscrowBackupPin
+import com.x2f.demo.core.security.asBackupPinVault
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -86,7 +92,22 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     /** The live trade room's dependencies (one stream, one PayoutPinStore), on [endpoints] and [cookies]. */
-    private val liveTradeLazy = lazy { LiveTradeGraph.create(vault, endpoints, cookies, ::usedServerUrl, viewModelScope, application.noBackupFilesDir) }
+    private val liveTradeLazy = lazy {
+        LiveTradeGraph.create(vault, endpoints, cookies, ::usedServerUrl, viewModelScope, application.noBackupFilesDir, backupUploader = { escrowBackup.uploader })
+    }
+
+    /** The escrow-key backup (EscrowBackupModel.kt): the pinned PGP key, the uploader and the restore, on the vault. */
+    val escrowBackup: EscrowBackupService by lazy {
+        EscrowBackupService(
+            api = endpoints.escrowBackup,
+            vault = vault.asSignalsVault(),
+            passwordVault = vault.asNativeWalletPasswordVault(),
+            pinStore = EscrowBackupPin(vault.asBackupPinVault()),
+            ledger = EscrowBackupLedger(vault.asBackupPinVault()),
+            codes = { EscrowBackupService.heldCodes(vault.keys(LocalEscrowStore.CONFIRMED_KEY_PREFIX)) },
+            scope = viewModelScope,
+        )
+    }
     val liveTrade: LiveTradeGraph by liveTradeLazy
 
     /** The payout addresses typed on this device (Keystore vault), checked against the API's wallet list by the live quote. */
