@@ -11,6 +11,8 @@ import com.x2f.demo.core.escrow.LocalEscrowStore
 import com.x2f.demo.core.escrow.LocalEscrowVault
 import com.x2f.demo.core.escrow.SignalsVault
 import com.x2f.demo.core.escrow.asSignalsVault
+import com.x2f.demo.core.escrow.BackingUpVault
+import com.x2f.demo.core.escrow.EscrowBackupUploader
 import com.x2f.demo.core.escrow.NativeWalletPasswords
 import com.x2f.demo.core.escrow.WalletEngineMode
 import com.x2f.demo.core.escrow.asLocalEscrowVault
@@ -513,9 +515,19 @@ class LiveTradeGraph(
             /** Where the platform CA bundle for an https node proxy is written ([SystemCaBundle]). */
             caDir: File,
             config: LiveTradeConfig = LiveTradeConfig.fromBuildConfig(),
-        ): LiveTradeGraph = create(
+            /**
+             * The escrow-key backup's uploader (EscrowBackupService): every write to a trade's escrow entries schedules
+             * its backup (web withBackup). Null: no backups.
+             */
+            backupUploader: (() -> EscrowBackupUploader?)? = null,
+            /** More stores' deleters for the trade's local purge, by name ([TradeLocalMarks.registerLocalPurge]). */
+            localPurges: Map<String, suspend (String) -> Unit> = emptyMap(),
+        ): LiveTradeGraph {
+            // One vault for the escrow store and the runtime's stores, backing a trade up after each saved entry.
+            val escrowEntries = backupUploader?.let { BackingUpVault(vault.asSignalsVault(), it) }
+            return create(
             vault.asPayoutPinVault(),
-            vault.asLocalEscrowVault(),
+            escrowEntries ?: vault.asLocalEscrowVault(),
             api,
             cookies,
             baseUrlProvider,
@@ -529,9 +541,11 @@ class LiveTradeGraph(
                 )
             },
             chatVault = vault.asLiveChatVault(),
-            partyVault = vault.asSignalsVault(),
+            partyVault = escrowEntries ?: vault.asSignalsVault(),
             marksVault = vault.asLocalMarksVault(),
+            localPurges = localPurges,
         )
+        }
 
         /**
          * Wiring on the given vaults. The stream runs in [scope] (the app ViewModel's) and shares the server
@@ -557,6 +571,8 @@ class LiveTradeGraph(
             transports: EscrowTransportFactory? = null,
             /** The trade marks' vault (null: no marks, no local purge). */
             marksVault: LocalMarksVault? = null,
+            /** More stores' deleters for the trade's local purge, by name (needs [marksVault]). */
+            localPurges: Map<String, suspend (String) -> Unit> = emptyMap(),
         ): LiveTradeGraph {
             val chatCodec = LiveTradeChatCodec.over(api.chat, chatVault, config.modSigningPublicHex, chatClock, chatSeed)
             val wallet = lazy(walletFactory)
@@ -593,6 +609,7 @@ class LiveTradeGraph(
             val marks = marksVault?.let(::TradeLocalMarks)?.also { m ->
                 // The web's purge drops the funding marks (`x2f.fund.*`) with its other per-trade keys.
                 partyVault?.let { v -> m.registerLocalPurge("fund", fundMarksDeleter(v)) }
+                localPurges.forEach { (name, del) -> m.registerLocalPurge(name, del) }
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     try {
                         m.runConfirmedLocalPurge(api.asLocalPurgeConfirm())
