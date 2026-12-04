@@ -74,7 +74,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -1529,11 +1528,11 @@ class LiveEscrowRuntimeTest {
         return Triple(buyer, seller, b)
     }
 
-    /** More coins come in and the API shows the grown amount. */
-    private fun grow(to: Long = grown) {
+    /** More coins come in and (with [show]) the API shows the grown amount. */
+    private fun grow(to: Long = grown, show: Boolean = true) {
         ledger.fund(BigInteger.valueOf(escrowPlan(to, "seller").first - funds))
         ledger.mine(12)
-        viewAmount = to
+        if (show) viewAmount = to
     }
 
     @Test
@@ -1570,9 +1569,13 @@ class LiveEscrowRuntimeTest {
     @Test
     fun noRebindOnceTheBuyerKnowsOfPaid() = runBlocking {
         val (buyer, _, b) = standingCosign()
-        paidAt = iso // the API shows paid (not this device's tap): the trade no longer grows on this device
-        delay(300)
-        grow()
+        // The coins came while secured (this device's size grew) but the API still shows the take amount.
+        grow(show = false)
+        until("size grew") { buyer.record()!!.sizeAtomic == grown.toString() }
+        // Then the API shows paid (not this device's tap), and only then the grown amount.
+        paidAt = iso
+        until("paid seen") { buyer.record()!!.paidSeen }
+        viewAmount = grown
         until("refused") { b.status.value.refusal != null }
         delay(400)
         val r = buyer.record()!!
@@ -1584,15 +1587,19 @@ class LiveEscrowRuntimeTest {
     @Test
     fun noRebindOutsideSecured() = runBlocking {
         val (buyer, _, b) = standingCosign()
+        grow(show = false)
+        until("size grew") { buyer.record()!!.sizeAtomic == grown.toString() }
+        // The API leaves `secured` (a release under way, nothing paid), and only then shows the grown amount.
         state = "settling"
         settling = "release"
-        grow()
+        delay(300)
+        viewAmount = grown
         delay(800)
         val r = buyer.record()!!
         assertEquals(take.toString(), r.releaseBoundAtomic)
         assertNull(r.releasePrior)
         assertFalse(r.releaseRebound)
-        assertNotEquals(BigInteger.valueOf(grown), b.status.value.amountAtomic)
+        assertEquals("amount-changed", b.status.value.refusal)
     }
 
     @Test
@@ -1615,6 +1622,49 @@ class LiveEscrowRuntimeTest {
         val tap = runCatching { b.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
         assertEquals("amount-changed", (tap as? EscrowRunRefused)?.reason)
         assertNull(buyer.record()!!.acceptedAtomic)
+        // Even with a bound equal to the tapped amount, a refused rebind takes no tap.
+        buyer.runtime.closeAll()
+        EscrowRunStore(buyer.vault).save(buyer.record()!!.copy(releaseBoundAtomic = take.toString(), releaseRebound = false))
+        val again = buyer.restart()
+        until("ready again") { again.status.value.escrowAddress != null }
+        delay(300)
+        val tap2 = runCatching { again.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
+        assertEquals("amount-changed", (tap2 as? EscrowRunRefused)?.reason)
+        assertNull(buyer.record()!!.acceptedAtomic)
+    }
+
+    @Test
+    fun aBuyersBoundAboveItsOwnSizeIsOutOfRangeNotAChangedAmount() = runBlocking {
+        val (buyer, _, _) = standingCosign()
+        buyer.runtime.closeAll()
+        // The bound grew with coins that went again (a deep reorg): this buyer's own size is the take amount.
+        EscrowRunStore(buyer.vault).save(buyer.record()!!.copy(releaseBoundAtomic = grown.toString()))
+        val b = buyer.restart()
+        until("out of range") { b.status.value.refusal == "amount-out-of-range" }
+    }
+
+    @Test
+    fun aClosedTradeWhoseRecordDoesNotSayItWasNeverFundedIsKeptAfterThirtyDaysAndOneThatSaysSoIsForgotten() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        setUp(buyer, seller)
+        buyer.runtime.closeAll()
+        seller.runtime.closeAll()
+        // An older record: no fundedSeen (unknown), so never-funded cannot be assumed (fail closed).
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(fundedSeen = null))
+        state = "cancelled"
+        var s = seller.restart()
+        until("closed seen") { seller.record()!!.closedSeenAt != null }
+        clock += keepMs + 60_000
+        s = seller.restart()
+        delay(800)
+        assertNotNull("kept", seller.record())
+        assertNull(s.status.value.error)
+        // The same close with a record that saw no coins at all: forgotten after the 30 days.
+        seller.runtime.closeAll()
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(fundedSeen = false))
+        seller.restart()
+        until("forgotten") { seller.record() == null }
     }
 
     // ── the after-refund pay form's target (web loadAfterRefund, review p4t22 M2) ──
