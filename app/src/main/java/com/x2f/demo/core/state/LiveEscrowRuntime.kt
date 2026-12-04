@@ -117,10 +117,11 @@ import java.util.Base64
  * secured ([EscrowRunRecord.securedSeen], kept across restarts), is a mismatch. On a mismatch the status carries no
  * text, nothing is settled that tick (`view-mismatch`), and the buyer's "I've paid" is refused.
  *
- * After the close, only the settled-without-device proof is ported (web afterClose's statement branch and its
- * legacy rule; core/escrow/SettledProof.kt). Not ported (see the hand-off notes): the rest of the after-close keep
- * rules (closedSeenAt, the 30-day store, the emptied-elsewhere alarm, the landed proof of a ruling's prior), the
- * growth rebind (gap 2), buyer-cancel and mutual-cancel taps, chat preparation.
+ * After the close (web afterClose): the settled-without-device proof (its statement branch and legacy rule;
+ * core/escrow/SettledProof.kt), the landed proof of an own settle (its intent, a refused rebind's prior, the intent a
+ * ruling replaced), the emptied-elsewhere alarm, and the keep rule (30 days from closedSeenAt, then every store goes
+ * once the escrow reads empty in a block and settled). The buyer's growth rebind before paid (gap 2) is ported too.
+ * Not ported: buyer-cancel and mutual-cancel taps, chat preparation.
  */
 
 /** The API calls the escrow runtime makes. */
@@ -813,6 +814,12 @@ class TradeEscrowRun internal constructor(
         if (v.state in CLOSED) {
             // Web: the after-close rules need no address of this run (the settled proof falls back to the party's saved one).
             if (afterClose(c, f, v)) return
+            // Web tick: a closed trade's tick goes on past afterClose (on a view that matches), so a rebind the party
+            // took still drops its prior and a refused one still hands the prior back; nothing else is settled here.
+            if (derived != null && viewMatches(v) && instructionsAttested(v)) {
+                if (priorTaken()) persist()
+                resumePrior()
+            }
             return refresh()
         }
         if (derived == null) return refresh() // nothing is settled before this party checked the address itself
@@ -1156,12 +1163,13 @@ class TradeEscrowRun internal constructor(
         saveLock.withLock {
             forgotten = true
             try {
+                // The confirmed trade first (#44 review): a forget cut short never leaves a trade that opens with no run.
+                deps.localStore.forget(code)
                 withContext(deps.ioDispatcher) {
                     deps.vault.erase(EscrowRunStore.KEY_PREFIX + code)
                     deps.vault.erase(PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow"))
                     deps.vault.erase(SignalsStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "signals"))
                 }
-                deps.localStore.forget(code)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
