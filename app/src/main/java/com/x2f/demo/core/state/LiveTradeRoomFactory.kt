@@ -218,8 +218,13 @@ class LiveTradeGraph(
     private val startStream: () -> Unit = {},
     private val newRoomScope: (() -> CoroutineScope)? = null,
     private val onClose: () -> Unit = {},
-    /** The process's escrow runs (null: this build or graph runs no escrow party; rooms then show none). */
+    /** The process's escrow runs (null: this build or graph runs no escrow party). */
     val escrowRuns: LiveEscrowRuntime? = null,
+    /**
+     * What the rooms open runs from: [escrowRuns], or (web RUNTIME_FAILED) a source whose every run is stopped
+     * because the runtime cannot be made here; null: rooms show no run (a graph without a durable vault).
+     */
+    val runSource: EscrowRunSource? = escrowRuns,
     /** The one LocalEscrowStore the room and the runtime share; the trade start records into it (null: no start). */
     private val confirmedStore: LocalEscrowStore? = null,
     /** The trade start's escrow hand-off (default: [escrowRuns]' starter; tests pass their own). */
@@ -442,7 +447,7 @@ class LiveTradeGraph(
             rulingVerifier = rulingVerifier,
             payoutPins = payoutPins,
             scope = scope,
-            escrowRuns = escrowRuns,
+            escrowRuns = runSource,
         )
     }
 
@@ -553,6 +558,9 @@ class LiveTradeGraph(
             } else {
                 null
             }
+            // Web RUNTIME_FAILED: a durable vault but no runtime (no relay, node proxy or network, or no pinned key or
+            // X2F wallets in this build): every confirmed trade shows a stopped escrow, never no escrow at all.
+            val failed = if (runtime == null && partyVault != null) FailedEscrowRuns(localStore) else null
             val streamClient = if (connector == null) X2fEventStream.createHttpClient() else null
             val stream = X2fEventStream(connector ?: KtorSseConnector(streamClient!!, baseUrlProvider, cookies::cookieHeaderFor))
             return LiveTradeGraph(
@@ -566,6 +574,7 @@ class LiveTradeGraph(
                 startStream = { stream.start(scope) },
                 newRoomScope = { CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job])) },
                 escrowRuns = runtime,
+                runSource = runtime ?: failed,
                 confirmedStore = localStore,
                 onClose = {
                     stream.stop()
@@ -573,5 +582,40 @@ class LiveTradeGraph(
                 },
             )
         }
+    }
+}
+
+/**
+ * Web RUNTIME_FAILED (apps/web/src/escrow/failed.ts): the runs of a process whose escrow runtime could not be made (a
+ * build without its config). Each trade this device confirmed gets a stopped escrow, `escrow-failed`, not retryable
+ * (the same build would fail the same way), and every action is refused. A trade it did not confirm gets none.
+ */
+class FailedEscrowRuns(private val localStore: LocalEscrowStore) : EscrowRunSource {
+    override suspend fun open(code: String): EscrowRunHandle? {
+        val c = normalizeTradeCode(code) ?: return null
+        val rec = try {
+            localStore.readConfirmed(c)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        return Failed(rec.role)
+    }
+
+    override fun close(code: String) = Unit
+
+    private class Failed(role: String) : EscrowRunHandle {
+        override val status: kotlinx.coroutines.flow.StateFlow<EscrowRunStatus> =
+            kotlinx.coroutines.flow.MutableStateFlow(runtimeFailed(role))
+
+        override suspend fun act(action: EscrowRunAction) = throw EscrowRunRefused("escrow-failed")
+    }
+
+    override fun toString(): String = "FailedEscrowRuns"
+
+    companion object {
+        /** The stopped status of a trade whose escrow cannot run in this build. */
+        fun runtimeFailed(role: String?): EscrowRunStatus = EscrowRunStatus(phase = EscrowRunPhase.ERROR, error = "escrow-failed", retryable = false, role = role)
     }
 }

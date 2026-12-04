@@ -60,6 +60,12 @@ interface SignalsVault {
 
     /** Stores [value]; returns only once it is durable, throws otherwise. */
     fun write(key: String, value: String)
+
+    /**
+     * Removes [key]; true only once that is durable. The default removes nothing (false): a vault that cannot
+     * forget keeps the entry, never half of a trade.
+     */
+    fun erase(key: String): Boolean = false
 }
 
 /** [KeystoreVault] as a [SignalsVault]: reads via `getSecretOrThrow`, writes with `commit()`. */
@@ -69,6 +75,10 @@ fun KeystoreVault.asSignalsVault(): SignalsVault {
         override fun read(key: String): String? = vault.getSecretOrThrow(key)
         override fun contains(key: String): Boolean = vault.contains(key)
         override fun write(key: String, value: String) = vault.putSecret(key, value, sync = true)
+        override fun erase(key: String): Boolean {
+            vault.remove(key, sync = true)
+            return true
+        }
         override fun toString(): String = "DurableKeystoreSignalsVault"
     }
 }

@@ -17,6 +17,11 @@ import com.x2f.demo.core.network.X2fStreamState
 import com.x2f.demo.core.security.EscrowOutcome
 import com.x2f.demo.core.security.PayoutPinStore
 import com.x2f.demo.core.state.DeviceLiveTradeEscrowSource
+import com.x2f.demo.core.state.EscrowRunAction
+import com.x2f.demo.core.state.EscrowRunPhase
+import com.x2f.demo.core.state.EscrowRunRefused
+import com.x2f.demo.core.state.EscrowRunStatus
+import com.x2f.demo.core.state.FailedEscrowRuns
 import com.x2f.demo.core.state.FeeWallets
 import com.x2f.demo.core.state.LiveActionResult
 import com.x2f.demo.core.state.LiveChatUnavailableException
@@ -575,8 +580,33 @@ class LiveTradeWiringTest {
                 partyVault = party,
             )
             assertEquals(config.toString(), runs, g.escrowRuns != null)
+            // Web RUNTIME_FAILED: without a runtime the rooms still get a run source, whose runs are all stopped.
+            if (runs) assertSame(g.escrowRuns, g.runSource) else assertTrue(g.runSource is FailedEscrowRuns)
             g.close()
         }
+    }
+
+    @Test
+    fun aBuildThatCannotRunTheEscrowShowsEachConfirmedTradeStopped() = runBlocking {
+        // web failed.ts RUNTIME_FAILED: escrow-failed, not retryable, every action refused; no run for an unknown trade.
+        val store = LocalEscrowStore(vault)
+        val runs = FailedEscrowRuns(store)
+        assertNull(runs.open(CODE))
+        store.putConfirmed(
+            com.x2f.demo.core.escrow.ConfirmedTradeRecord(
+                code = CODE, role = "buyer", ownAddress = "4" + "B".repeat(94),
+                deal = com.x2f.demo.core.escrow.ConfirmedDealRecord("seller", "1000000000000", "USD", "15000", "100000"),
+            ),
+        )
+        val run = runs.open(CODE)!!
+        assertEquals(EscrowRunStatus(phase = EscrowRunPhase.ERROR, error = "escrow-failed", retryable = false, role = "buyer"), run.status.value)
+        try {
+            run.act(EscrowRunAction.Release)
+            fail("refused")
+        } catch (e: EscrowRunRefused) {
+            assertEquals("escrow-failed", e.reason)
+        }
+        assertNull(runs.open("not a code"))
     }
 
     @Test

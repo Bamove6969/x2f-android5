@@ -42,6 +42,8 @@ import com.x2f.demo.core.escrow.SignalsChannel
 import com.x2f.demo.core.escrow.SignalsListener
 import com.x2f.demo.core.escrow.SignalsSession
 import com.x2f.demo.core.escrow.SignalsStateStore
+import com.x2f.demo.core.escrow.PartyState
+import com.x2f.demo.core.escrow.PartyStateStore
 import com.x2f.demo.core.escrow.SignalsVault
 import com.x2f.demo.core.network.ChatAttestationDto
 import com.x2f.demo.core.network.ChatIdentityRequest
@@ -410,6 +412,13 @@ class TradeEscrowRun internal constructor(
     /** Web inRecheck(): an escrow-failed alarm for an unproven settlement is shown and still rechecked. */
     @Volatile private var alarm = false
 
+    /** Web emptiedWhileSettling: device clock when the escrow was first seen emptied while this device's settle was open. */
+    @Volatile private var emptiedWhileSettling: Long? = null
+
+    /** The keep rules are met: the halt forgets the trade's stores, and nothing is saved after that. */
+    @Volatile private var forgetting = false
+    @Volatile private var forgotten = false
+
     /** Web statementWaitSince / settledAskedAt: when this run first judged the close, and last read the statement. */
     @Volatile private var statementWaitSince: Long? = null
     @Volatile private var settledAskedAt: Long? = null
@@ -473,6 +482,7 @@ class TradeEscrowRun internal constructor(
                     val (sig, ch) = synchronized(haltSync) { signals to channel }
                     sig?.stop()
                     ch?.stop()
+                    if (forgetting) forgetStores()
                 } finally {
                     scope.cancel()
                 }
@@ -513,7 +523,7 @@ class TradeEscrowRun internal constructor(
 
     private fun current(): EscrowRunRecord = synchronized(recLock) { rec }
 
-    private suspend fun persist() = saveLock.withLock { withContext(deps.ioDispatcher) { runStore.save(current()) } }
+    private suspend fun persist() = saveLock.withLock { if (!forgotten) withContext(deps.ioDispatcher) { runStore.save(current()) } }
 
     // ── the run (web run()) ──────────────────────────────────────────
 
@@ -525,6 +535,7 @@ class TradeEscrowRun internal constructor(
             identitySeed = Base64.getEncoder().encodeToString(deps.newSeed()),
             identityCreatedAt = deps.now(),
             sizeAtomic = deal.takeAmountAtomic,
+            fundedSeen = false,
         ).also { r -> runStore.save(r) } // the identity is stored before it is ever registered
         // Web run(): a record stopped for good stays stopped; an escrow-failed alarm for an unproven settlement stays
         // shown, but the run goes on (read-only: [tickLocked] does nothing but the proof) for its recheck window.
@@ -568,7 +579,7 @@ class TradeEscrowRun internal constructor(
                 throw e
             } catch (e: X2fApiException) {
                 if (e.status == 409 && e.error.code == "attestation-refused") return fail("participants-mismatch")
-                if (e.status == 409 && e.error.code == "trade-closed") return set(EscrowRunPhase.IDLE)
+                if (e.status == 409 && e.error.code == "trade-closed") return closedUnattested()
                 null
             } catch (_: Exception) {
                 null
@@ -762,7 +773,7 @@ class TradeEscrowRun internal constructor(
             // Web p3 follow-up 3: during the recheck nothing but the proof runs, and only for a view that still shows
             // the trade closed (no growth, no paid, no settle; for an open view not even the wallet is read).
             if (!SettledProof.rechecking(current().settledRecheckFrom, deps.now())) return fail("escrow-failed") // final
-            if (v.state !in CLOSED || derived == null) return
+            if (v.state !in CLOSED) return
         }
         if (!alarm && role == ChatRole.SELLER && (v.state in CLOSED || v.state == "disputed")) loadAfterRefund()
         val f = try {
@@ -779,27 +790,22 @@ class TradeEscrowRun internal constructor(
             return refresh()
         }
         lastFunds = f
+        // Web fundedSeen: saved at once (every later branch may return early, and a reload must still know).
+        if (current().fundedSeen != true && (f.balance.signum() > 0 || f.incoming.isNotEmpty())) {
+            mutate { it.copy(fundedSeen = true) }
+            persist()
+        }
         // Re-verify R1: once any view showed the escrow secured, the text stays due on this device (saved at once).
         if (!current().securedSeen && securedPer(v)) {
             mutate { it.copy(securedSeen = true) }
             persist()
         }
-        if (derived == null) return refresh() // nothing is settled before this party checked the address itself
-        val closed = v.state in CLOSED
-        if (closed) {
-            // The trade closed: this device's own open settle counts as done once its own wallet proves it landed.
-            val i = current().intent
-            if (i != null && !i.done) {
-                val o = i.outcome?.toOutcome()
-                val landed = o?.let { runCatching { c.landed(it) }.getOrNull() }
-                if (landed != null && !alarm) {
-                    mutate { it.copy(intent = i.copy(done = true)) }
-                    persist()
-                }
-            }
-            afterClose(c, f, v)
+        if (v.state in CLOSED) {
+            // Web: the after-close rules need no address of this run (the settled proof falls back to the party's saved one).
+            if (afterClose(c, f, v)) return
             return refresh()
         }
+        if (derived == null) return refresh() // nothing is settled before this party checked the address itself
         if (!viewMatches(v)) {
             refusal = "view-mismatch"
             return refresh()
@@ -958,13 +964,69 @@ class TradeEscrowRun internal constructor(
      * a week) once [EscrowRuntimeDeps.settledElsewhereMs] ran out. An older trade (no statement will come): the API's
      * kind with this device's own wallet reading the escrow empty, as the web's legacy rule.
      */
-    private suspend fun afterClose(c: EscrowPartyChannel, f: Funds, v: TradeViewDto) {
-        val r = current()
+    private suspend fun afterClose(c: EscrowPartyChannel, f: Funds, v: TradeViewDto): Boolean {
         val t = deps.now()
+        var changed = false
+        if (current().closedSeenAt == null) {
+            mutate { it.copy(closedSeenAt = t) }
+            changed = true
+        }
+        val emptyInBlock = f.balance.signum() == 0 && f.unlocked.signum() == 0 && f.incoming.all { it.confirmations > 0 }
+        val r0 = current()
+        var ownDone = r0.intent?.done == true
+        var ownOpen = r0.intent != null && r0.intent.outcome != null && !r0.intent.done
+        var provenDone = false
+        // Fail closed: every sign of coins counts, and a record without fundedSeen is unknown.
+        val coins = r0.fundedSeen == true || r0.intent?.outcome != null || r0.paidSeen || r0.acceptedAtomic != null ||
+            f.balance.signum() > 0 || f.incoming.isNotEmpty()
+        val neverFunded = r0.fundedSeen == false && !coins
+        // Review M1 (20 Nov): an own settle still open when the trade closed is done once the party proves from the chain
+        // that THIS outcome landed; only an emptying it cannot prove counts as settled elsewhere below. Nothing is
+        // signed or sent for it. After a refused rebind the saved prior release is the one that can have landed, and
+        // (review M2) so can the intent a ruling replaced: both are asked too.
+        if (emptyInBlock && ownOpen && !alarm) {
+            val i = r0.intent!!
+            val prior = if (r0.releaseRebindRefused) r0.releasePrior?.outcome else null
+            val replaced = if (i.kind == KIND_RULING) i.prior?.outcome else null
+            val candidates = listOfNotNull(i.outcome, prior, replaced)
+            var landedAt = -1
+            for ((n, cand) in candidates.withIndex()) {
+                val o = cand.toOutcome() ?: continue
+                val h = try {
+                    c.landed(o)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (h != null) {
+                    landedAt = n
+                    break
+                }
+            }
+            val now = current().intent
+            if (landedAt >= 0 && now != null && now.outcome != null && !now.done) {
+                val landedAs = candidates[landedAt]
+                val replacedLanded = replaced != null && landedAt == candidates.size - 1 && now.kind == KIND_RULING && now.prior != null
+                val was = if (replacedLanded) now.prior!!.asIntent() else now
+                mutate { it.copy(intent = IntentRecord(was.kind, landedAs, done = true, auto = was.auto)) }
+                provenDone = true
+                emptiedWhileSettling = null
+                ownDone = true
+                ownOpen = false
+                changed = true
+            }
+        }
+        if (emptyInBlock && ownDone && current().settleSeenAt == null) {
+            mutate { it.copy(settleSeenAt = t) }
+            changed = true
+        }
+        val r = current()
         val i = r.intent
-        val ownDone = i?.done == true
         val tappedOpen = i != null && !i.auto && i.outcome != null && !i.done
-        val winner = r.rulingWinner
+        // Review M1: only a winner this device verified (`rulingWinner`, or the legacy `rulingLost`) makes a ruling's
+        // close count as by the other two parties, and only in that winner's direction.
+        val winner = r.rulingWinner ?: if (r.rulingLost) (if (role == ChatRole.BUYER) "seller" else "buyer") else null
         val rulingByOthers = winner != null && v.settling == null && ((winner == "buyer" && v.state == "released") || (winner == "seller" && v.state == "refunded"))
         val acceptedAtomic = EscrowRunStore.big(r.acceptedAtomic)
         val byOthers = rulingByOthers || (
@@ -976,40 +1038,118 @@ class TradeEscrowRun internal constructor(
         val kinds = SettledProof.settledKindsFor(role.wire, v.state, v.settling, winner, acceptedAtomic)
         val expect = byOthers && kinds != null && statementExpected(v)
         if (expect && !ownDone && !tappedOpen) {
-            if (r.settledWithoutDevice) return
-            val since = statementWaitSince ?: t.also { statementWaitSince = it }
-            val recheck = alarm
-            val check = proveSettled(c, f, kinds!!, if (recheck) SettledProof.RECHECK_EVERY_MS else deps.rulingPollMs)
-            if (halted) return
-            when (SettledProof.settledVerdict(check, since, t, deps.settledElsewhereMs)) {
-                SettledProof.Verdict.SETTLED -> {
-                    statementWaitSince = null
-                    mutate {
-                        if (recheck) it.copy(settledWithoutDevice = true, failed = null, settledRecheckFrom = null, settledRecoveredAt = t)
-                        else it.copy(settledWithoutDevice = true)
+            emptiedWhileSettling = null
+            if (!r.settledWithoutDevice) {
+                val since = statementWaitSince ?: t.also { statementWaitSince = it }
+                val recheck = alarm
+                val check = proveSettled(c, f, kinds!!, if (recheck) SettledProof.RECHECK_EVERY_MS else deps.rulingPollMs)
+                if (halted) return false
+                when (SettledProof.settledVerdict(check, since, t, deps.settledElsewhereMs)) {
+                    SettledProof.Verdict.SETTLED -> {
+                        statementWaitSince = null
+                        mutate {
+                            if (recheck) it.copy(settledWithoutDevice = true, failed = null, settledRecheckFrom = null, settledRecoveredAt = t)
+                            else it.copy(settledWithoutDevice = true)
+                        }
+                        changed = true
+                        if (recheck) {
+                            // Q3: a proof that passed within the recheck window clears the alarm; the record keeps when.
+                            alarm = false
+                            _status.update { it.copy(phase = EscrowRunPhase.SETTLED_WITHOUT_DEVICE, error = null, retryable = false) }
+                        }
                     }
-                    persist()
-                    if (recheck) {
-                        // Q3: a proof that passed within the recheck window clears the alarm; the record keeps when.
-                        alarm = false
-                        _status.update { it.copy(phase = EscrowRunPhase.SETTLED_WITHOUT_DEVICE, error = null, retryable = false) }
+                    SettledProof.Verdict.FAILED -> if (!recheck) {
+                        mutate { it.copy(failed = "escrow-failed", settledRecheckFrom = t) }
+                        persist()
+                        raiseAlarm()
+                        return false
                     }
+                    SettledProof.Verdict.WAIT -> Unit
                 }
-                SettledProof.Verdict.FAILED -> if (!recheck) {
-                    mutate { it.copy(failed = "escrow-failed", settledRecheckFrom = t) }
-                    persist()
-                    raiseAlarm()
-                }
-                SettledProof.Verdict.WAIT -> Unit
             }
-        } else if (!expect && !alarm && byOthers && !ownDone && !tappedOpen && !r.settledWithoutDevice) {
+        } else if (!expect && emptyInBlock && !ownDone && byOthers && !tappedOpen && !alarm) {
             // Legacy rule: the API's closed kind, with this device's own wallet reading the escrow empty and in a block.
-            val emptyInBlock = f.balance.signum() == 0 && f.unlocked.signum() == 0 && f.incoming.all { it.confirmations > 0 }
-            if (emptyInBlock) {
+            emptiedWhileSettling = null
+            if (!r.settledWithoutDevice) {
                 mutate { it.copy(settledWithoutDevice = true) }
+                changed = true
+            }
+        } else if (emptyInBlock && !ownDone && (ownOpen || coins)) {
+            // Emptied elsewhere: a funded escrow emptied without this device's own settle done (or its open settle
+            // unproven for the grace) was settled by others in a way this device cannot prove: escrow-failed, kept.
+            val since = emptiedWhileSettling ?: (if (!ownOpen) t - deps.settledElsewhereMs else t).also { emptiedWhileSettling = it }
+            if (!alarm && t - since >= deps.settledElsewhereMs) {
+                mutate { it.copy(failed = "escrow-failed") }
                 persist()
+                fail("escrow-failed")
+                return false
+            }
+        } else {
+            emptiedWhileSettling = null
+        }
+        if (changed) persist()
+        if (provenDone) refresh()
+        val rr = current()
+        val settled = rr.settleSeenAt != null || neverFunded || rr.settledWithoutDevice
+        if (!alarm && emptyInBlock && settled && t >= rr.closedSeenAt!! + KEEP_AFTER_CLOSE_MS) {
+            forget()
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Web closedUnattested (review M2): the trade closed before any attestation, so no escrow ever existed and nothing
+     * was signed. The run waits no more (idle, no error) and the record is kept only for the after-close rule: a run
+     * after that forgets it.
+     */
+    private suspend fun closedUnattested() {
+        val t = deps.now()
+        if (current().closedSeenAt == null) {
+            mutate { it.copy(closedSeenAt = t) }
+            persist()
+        }
+        if (t >= current().closedSeenAt!! + KEEP_AFTER_CLOSE_MS) return forget()
+        set(EscrowRunPhase.IDLE)
+    }
+
+    /**
+     * Web close(): the keep rules are met, so the trade is forgotten on this device. The run halts (party stopped,
+     * wallet closed) and then its stores go: the run record, the party and signals states, the confirmed trade.
+     * The phase stays what it was.
+     */
+    private fun forget() {
+        forgetting = true
+        beginHalt()
+    }
+
+    /** In the halt, after the party and signals stopped: nothing is saved from here on, and every store of the trade goes. */
+    private suspend fun forgetStores() {
+        saveLock.withLock {
+            forgotten = true
+            try {
+                withContext(deps.ioDispatcher) {
+                    deps.vault.erase(EscrowRunStore.KEY_PREFIX + code)
+                    deps.vault.erase(PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow"))
+                    deps.vault.erase(SignalsStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "signals"))
+                }
+                deps.localStore.forget(code)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Kept: the next run reads the same record and the same rules forget it then.
             }
         }
+    }
+
+    /** The escrow address this device's own party saved (a run resumed over a closed relay, whose ready() never resolves). */
+    private suspend fun savedPartyAddress(): String? = try {
+        val ch = ChatProtocolV2.channelFor(code, "escrow")
+        withContext(deps.ioDispatcher) { PartyStateStore(deps.vault, ch).load() }?.let { PartyState.fromWire(it, ch).address }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     /**
@@ -1058,7 +1198,8 @@ class TradeEscrowRun internal constructor(
         val t = deps.now()
         settledAskedAt?.let { if (t - it < everyMs) return null }
         settledAskedAt = t
-        val escrowAddress = derived?.address ?: return null
+        // Web: the address this device's own party derived (ready()), else as its saved state holds it.
+        val escrowAddress = derived?.address ?: savedPartyAddress() ?: return null
         val got = try {
             deps.api.settledStatement(code)
         } catch (e: CancellationException) {
@@ -1091,6 +1232,12 @@ class TradeEscrowRun internal constructor(
             return true
         }
         if (committedElsewhere()) {
+            // Review M2: a ruling intent saved before the party committed gives the earlier intent back: the old path
+            // keeps handing it, and the close asks for it.
+            if (saved != null) {
+                mutate { it.copy(intent = saved.prior?.asIntent()) }
+                changed = true
+            }
             if (changed) persist()
             return false
         }
@@ -1104,7 +1251,9 @@ class TradeEscrowRun internal constructor(
             return true
         }
         if (saved == null || saved.outcome?.toOutcome()?.let(::key) != key(o)) {
-            mutate { it.copy(intent = IntentRecord(KIND_RULING, OutcomeRecord.of(o), done = false, auto = true)) }
+            // Review M2: the intent this ruling replaces is kept with it (the party may be committed to its outcome).
+            val prior = if (saved != null) saved.prior else current().intent?.asPrior()
+            mutate { it.copy(intent = IntentRecord(KIND_RULING, OutcomeRecord.of(o), done = false, auto = true, prior = prior)) }
             changed = true
         }
         if (changed) persist()
@@ -1133,13 +1282,21 @@ class TradeEscrowRun internal constructor(
         val check = verifyRulingStatement(got.statement, got.sig, deps.modSigningPublicHex, code, address.address)
         if (check !is RulingStatementCheck.Ok) return
         val winner = check.statement.winner
-        val recorded = current().rulingWinner
+        val r0 = current()
+        // Web: the winner recorded, or (records from before 26 Nov) the side the legacy `rulingLost` leaves.
+        val recorded = r0.rulingWinner ?: if (r0.rulingLost) (if (role == ChatRole.BUYER) "seller" else "buyer") else null
         if (recorded != null && recorded != winner) return
         val paysTo = check.statement.payouts.map { it.address }
         val sparesBuyer = role == ChatRole.BUYER && winner == "seller" && check.statement.round in 1..2 && confirmed.ownAddress !in paysTo
         // Recorded before it is used: the winner, and (buyer) that the seller's ruling pays it nothing.
-        if (recorded == null || (sparesBuyer && !current().sellerRulingPaysBuyerNothing)) {
-            mutate { it.copy(rulingWinner = winner, sellerRulingPaysBuyerNothing = it.sellerRulingPaysBuyerNothing || sparesBuyer) }
+        if (r0.rulingWinner != winner || (sparesBuyer && !r0.sellerRulingPaysBuyerNothing)) {
+            mutate {
+                it.copy(
+                    rulingWinner = winner,
+                    rulingLost = it.rulingLost || winner != role.wire,
+                    sellerRulingPaysBuyerNothing = it.sellerRulingPaysBuyerNothing || sparesBuyer,
+                )
+            }
             persist()
         }
         ruling = VerifiedRulingRef(got, winner, paysTo)
@@ -1529,6 +1686,13 @@ class TradeEscrowRun internal constructor(
     companion object {
         private const val KIND_RULING = "ruling"
         private val CLOSED = setOf("released", "refunded", "cancelled")
+
+        /**
+         * Web KEEP_AFTER_CLOSE_MS: a closed trade's stores stay 30 days from when this device first saw it closed, and
+         * then only go once the escrow reads empty in a block and settled (own settle done, never funded, or proven
+         * settled without this device).
+         */
+        const val KEEP_AFTER_CLOSE_MS = 30L * 24 * 60 * 60 * 1000
 
         /**
          * Web INSTRUCTIONS_DUE: states in which the escrow has been secured, so the view must carry the payment

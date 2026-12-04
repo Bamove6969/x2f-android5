@@ -262,6 +262,10 @@ class LiveEscrowRuntimeTest {
         override fun read(key: String): String? = values[key]
         override fun contains(key: String): Boolean = values.containsKey(key)
         override fun write(key: String, value: String) { values[key] = value }
+        override fun erase(key: String): Boolean {
+            values.remove(key)
+            return true
+        }
     }
 
     /** One phone: its vault and pins survive restarts (a new runtime over the same stores is a new process). */
