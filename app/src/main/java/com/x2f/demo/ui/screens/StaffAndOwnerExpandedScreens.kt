@@ -1339,6 +1339,10 @@ fun StaffMyPayScreen(
     }
 }
 
+/** The staff payout screen's sample (a mainnet subaddress). */
+private const val STAFF_DEMO_MAINNET_SUBADDRESS =
+    "888tNkZrPN6JsEgekjMnABU4TBzc2Dt29EPAvkRxbANsAnjyPbb3iQ1YBRk1UXcdRsiKc9dhwMVgN5S9cQUiyoogDavup3H"
+
 // ---------------------------------------------------------------------------
 // 7. StaffPaySetupScreen
 // ---------------------------------------------------------------------------
@@ -1347,16 +1351,21 @@ fun StaffMyPayScreen(
 fun StaffPaySetupScreen(
     onNavigate: (DemoRoute) -> Unit,
     onBack: () -> Unit,
+    /** The build's Monero network (`-Px2f.moneroNetwork`); mainnet when the build names none. */
+    network: com.x2f.demo.core.escrow.MoneroNetwork = com.x2f.demo.core.escrow.EscrowDaemonConfig.buildNetwork(),
 ) {
     val x2f = LocalX2fColors.current
-    var subaddress by remember {
-        mutableStateOf("888tNkZrPN6JsEgekjMnABU4TBzc2Dt29EPAvkRxbANsAnjyPbb3iQ1YBRk1UXcdRsiKc9dhwMVgN5S9cQUiyoogDavup3H")
+    val sub = com.x2f.demo.core.crypto.MoneroAddressPrefixes.of(network).subaddress
+    val netName = network.name.lowercase(java.util.Locale.ROOT)
+    var subaddress by remember(network) {
+        // The demo's sample subaddress is a mainnet one: another network starts empty.
+        mutableStateOf(if (network == com.x2f.demo.core.escrow.MoneroNetwork.MAINNET) STAFF_DEMO_MAINNET_SUBADDRESS else "")
     }
     var cadence by remember { mutableStateOf("Weekly") }
     var saved by remember { mutableStateOf(false) }
 
     val trimmed = subaddress.trim()
-    val isValid = trimmed.length == 95 && trimmed.startsWith("8") && trimmed.all { it.isLetterOrDigit() }
+    val isValid = trimmed.length == 95 && trimmed.first() == sub && com.x2f.demo.core.crypto.isValidMoneroAddress(trimmed, network)
 
     Column(
         modifier = Modifier
@@ -1370,7 +1379,7 @@ fun StaffPaySetupScreen(
             title = "Staff Payout Wallet",
             subtitle = "Configure Monero subaddress & payout cadence",
             onBack = onBack,
-            badge = if (isValid) "Valid 8…" else "Check addr",
+            badge = if (isValid) "Valid $sub…" else "Check addr",
             badgeColor = if (isValid) x2f.good else x2f.caution,
         )
 
@@ -1382,7 +1391,7 @@ fun StaffPaySetupScreen(
                     saved = false
                 },
                 minLines = 3,
-                label = { Text("Monero subaddress (starts with 8, 95 chars)") },
+                label = { Text("Monero $netName subaddress (starts with $sub, 95 chars)") },
                 colors = staffTextFieldColors(if (isValid) x2f.good else x2f.caution),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1393,7 +1402,7 @@ fun StaffPaySetupScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (isValid) "Valid mainnet subaddress (95 chars)" else "Must be a 95-char mainnet subaddress starting with 8",
+                    text = if (isValid) "Valid $netName subaddress (95 chars)" else "Must be a 95-char $netName subaddress starting with $sub",
                     color = if (isValid) x2f.good else x2f.caution,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,

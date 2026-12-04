@@ -71,6 +71,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -117,10 +118,11 @@ import java.util.Base64
  * secured ([EscrowRunRecord.securedSeen], kept across restarts), is a mismatch. On a mismatch the status carries no
  * text, nothing is settled that tick (`view-mismatch`), and the buyer's "I've paid" is refused.
  *
- * After the close, only the settled-without-device proof is ported (web afterClose's statement branch and its
- * legacy rule; core/escrow/SettledProof.kt). Not ported (see the hand-off notes): the rest of the after-close keep
- * rules (closedSeenAt, the 30-day store, the emptied-elsewhere alarm, the landed proof of a ruling's prior), the
- * growth rebind (gap 2), buyer-cancel and mutual-cancel taps, chat preparation.
+ * After the close (web afterClose): the settled-without-device proof (its statement branch and legacy rule;
+ * core/escrow/SettledProof.kt), the landed proof of an own settle (its intent, a refused rebind's prior, the intent a
+ * ruling replaced), the emptied-elsewhere alarm, and the keep rule (30 days from closedSeenAt, then every store goes
+ * once the escrow reads empty in a block and settled). The buyer's growth rebind before paid (gap 2) is ported too.
+ * Not ported: buyer-cancel and mutual-cancel taps, chat preparation.
  */
 
 /** The API calls the escrow runtime makes. */
@@ -440,6 +442,8 @@ class TradeEscrowRun internal constructor(
     @Volatile private var refusal: String? = null
     /** Web priorHanded: resumePrior handed the saved prior release to this run's party (once per run). */
     @Volatile private var priorHanded = false
+    /** The main loop's one waker ([poke]). */
+    private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     /** Web `this.instructions`: the last check of the view's payment instructions; null while the view has none. */
     @Volatile private var instructions: InstructionsCheck? = null
@@ -658,8 +662,13 @@ class TradeEscrowRun internal constructor(
         if (!alarm) current().intent?.let { i -> if (!i.done) i.outcome?.toOutcome()?.let { settle(it) } }
         while (!halted) {
             tick()
-            delay(deps.pollMs)
+            withTimeoutOrNull(deps.pollMs) { wake.receive() }
         }
+    }
+
+    /** Web poke(): the main loop's next tick runs now instead of after [EscrowRuntimeDeps.pollMs]. */
+    private fun poke() {
+        wake.trySend(Unit)
     }
 
     private suspend fun <T> retrying(call: suspend () -> T): T? {
@@ -816,6 +825,12 @@ class TradeEscrowRun internal constructor(
         if (v.state in CLOSED) {
             // Web: the after-close rules need no address of this run (the settled proof falls back to the party's saved one).
             if (afterClose(c, f, v)) return
+            // Web tick: a closed trade's tick goes on past afterClose (on a view that matches), so a rebind the party
+            // took still drops its prior and a refused one still hands the prior back; nothing else is settled here.
+            if (derived != null && viewMatches(v) && instructionsAttested(v)) {
+                if (priorTaken()) persist()
+                resumePrior()
+            }
             return refresh()
         }
         if (derived == null) return refresh() // nothing is settled before this party checked the address itself
@@ -1084,6 +1099,8 @@ class TradeEscrowRun internal constructor(
                         }
                         changed = true
                         if (recheck) {
+                            // Saved before it is shown, as the alarm is: a recovery on screen is one the record holds.
+                            persist()
                             // Q3: a proof that passed within the recheck window clears the alarm; the record keeps when.
                             alarm = false
                             _status.update { it.copy(phase = EscrowRunPhase.SETTLED_WITHOUT_DEVICE, error = null, retryable = false) }
@@ -1159,12 +1176,13 @@ class TradeEscrowRun internal constructor(
         saveLock.withLock {
             forgotten = true
             try {
+                // The confirmed trade first (#44 review): a forget cut short never leaves a trade that opens with no run.
+                deps.localStore.forget(code)
                 withContext(deps.ioDispatcher) {
                     deps.vault.erase(EscrowRunStore.KEY_PREFIX + code)
                     deps.vault.erase(PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow"))
                     deps.vault.erase(SignalsStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "signals"))
                 }
-                deps.localStore.forget(code)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1572,7 +1590,9 @@ class TradeEscrowRun internal constructor(
             throw e
         } catch (_: Exception) {
             if (!halted) fail("escrow-failed", retryable = true)
+            return
         }
+        poke()
     }
 
     private fun absorbPaid(r: EscrowRunRecord, amount: BigInteger, total: BigInteger): EscrowRunRecord {
@@ -1708,7 +1728,7 @@ class TradeEscrowRun internal constructor(
     private fun refresh() {
         val v = view
         val r = current()
-        val amount = v?.let { acceptedAmount(it) }
+        val amount = deviceAcceptedAmount() // web emit(): this device's own accepted amount
         val i = r.intent
         val handed = i?.outcome?.toOutcome()?.let { o -> runCatching { channel?.party?.settleSent(o) }.getOrNull() } ?: false
         val f = lastFunds
@@ -1824,6 +1844,9 @@ class TradeEscrowRun internal constructor(
                         paidSeen = true,
                         // A tap at the prior amount while the rebind is untaken binds the release back to it.
                         releaseBoundAtomic = if (it.releasePrior != null) amount.toString() else it.releaseBoundAtomic,
+                        // No cancel after "I've paid" (web Task 39 review I2): a cancel tapped earlier and not yet
+                        // settled is dropped, so this device never goes on signing it in `paid`.
+                        intent = it.intent?.takeUnless { x -> !x.done && (x.kind == "buyer-cancel" || x.kind == "mutual-cancel") },
                     )
                 }
                 try {

@@ -1962,7 +1962,7 @@ fun SetupWalletScreen(
                 minLines = 3,
                 maxLines = 4,
                 textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
-                placeholder = { Text("8... or 4... (95 or 106-char Base58 Monero address)", fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+                placeholder = { Text("$sub... or $std... (95 or 106-char Base58 Monero $netName address)", fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
                 colors = x2fTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )

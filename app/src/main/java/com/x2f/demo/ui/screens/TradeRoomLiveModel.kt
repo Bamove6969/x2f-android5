@@ -191,8 +191,8 @@ internal fun escrowErrorText(code: String, retryable: Boolean): String = when (c
     "participants-mismatch" -> "The moderator's attestation did not verify on this device. Nothing was signed."
     "deal-mismatch" -> "The trade does not match what you confirmed. Nothing was signed."
     "bad-record" -> "This device's escrow record for the trade cannot be read. Nothing was signed. Contact support."
-    // Web SetupStatus.tsx errorSentence; the not-retryable one is also every trade's status in a build whose escrow
-    // config was refused (RUNTIME_FAILED, EscrowNotConfiguredRuns).
+    // Web SetupStatus.tsx errorSentence; the not-retryable one is also the status of every confirmed trade when this
+    // build cannot make the escrow runtime (web RUNTIME_FAILED, FailedEscrowRuns).
     "escrow-failed" -> if (retryable) "Escrow setup stopped. Check your connection and try again." else ESCROW_CANNOT_RUN_TEXT
     else -> if (retryable) "The escrow stopped. Reopen the trade to try again." else "The escrow stopped for good. Contact support."
 }

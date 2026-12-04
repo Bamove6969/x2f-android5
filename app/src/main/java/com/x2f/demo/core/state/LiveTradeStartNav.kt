@@ -1,6 +1,7 @@
 package com.x2f.demo.core.state
 
 import com.x2f.demo.model.DemoRoute
+import kotlinx.serialization.json.JsonObject
 
 /*
  * Navigation around the live trade start ([LiveTradeStartViewModel], LiveTradeStartScreen), as the web
@@ -163,6 +164,18 @@ fun requoteCodeOf(state: LiveTradeStartState): String? = when (state) {
     is LiveTradeStartState.Refused -> state.errorCode
     else -> null
 }
+
+/** The refused take's fields for the quote's words ([LiveTradeStartState.Refused.extra]), else none. */
+fun refusalExtraOf(state: LiveTradeStartState): JsonObject = (state as? LiveTradeStartState.Refused)?.extra ?: JsonObject(emptyMap())
+
+/**
+ * The start goes back to the quote by itself (useTake.tsx: a refused take stays on the quote, which shows why:
+ * CantDoThat for a rule, the rate-first sheet, a moved price inline) when the take was refused or the quote
+ * moved and no live screen takes the person elsewhere ([liveTradeStartRedirectOf] with [liveRouteOf]).
+ */
+fun liveTradeStartReturnsToQuote(state: LiveTradeStartState): Boolean =
+    (state is LiveTradeStartState.Refused || state is LiveTradeStartState.QuoteMoved) &&
+        liveTradeStartRedirectOf(state)?.let(::liveRouteOf) == null
 
 /**
  * The live quote's target is kept while [DemoRoute.LIVE_QUOTE] is in [stack] (so back to the quote, or a
