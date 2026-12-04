@@ -162,6 +162,6 @@ fun verifiedFactsOf(s: LiveTradeUiState, ownAddressEnd: String?): DisputeRoomRul
         escrowRefusal = (check as? RulingCheck.Refused)?.reason,
         paysThisDevice = verified?.paysThisDevice == true,
         ownAddressEnd = ownAddressEnd,
-        sellerRestitution = s.trade?.role == "seller" && s.escrowRun?.restitution != null,
+        afterRefund = s.escrowRun?.afterRefundRuling,
     )
 }

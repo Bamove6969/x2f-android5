@@ -334,6 +334,8 @@ data class EscrowRunView(
     val restitution: Restitution? = null,
     /** Web TradeFund `planOf(escrow.deal, …)` (seller only): what to fund, from the verified attested terms; null otherwise. */
     val sellerFunding: SellerFundingFacts? = null,
+    /** The after-refund ruling in force as this device verified it (either role); null when none is. */
+    val afterRefundRuling: VerifiedAfterRefund? = null,
 ) {
     override fun toString(): String =
         "EscrowRunView(phase=$phase, error=$error, refusal=$refusal, ready=${escrowAddress != null}, instructionsMismatch=$instructionsMismatch)"
@@ -342,7 +344,7 @@ data class EscrowRunView(
         fun of(s: EscrowRunStatus) = EscrowRunView(
             s.phase, s.error, s.retryable, s.refusal, s.escrowAddress, s.receivedAtomic, s.confirmedAtomic, s.amountAtomic, s.fiatCents,
             s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner, s.paymentInstructions, s.instructionsMismatch, s.restitution,
-            s.sellerFunding,
+            s.sellerFunding, s.afterRefundRuling,
         )
     }
 }
