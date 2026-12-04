@@ -170,17 +170,26 @@ class TradeSelfDestructTest {
             override fun write(key: String, value: String) = vault.write(key, value).also { threads += Thread.currentThread().name.substringBefore(" @") }
             override fun remove(key: String) = vault.remove(key).also { threads += Thread.currentThread().name.substringBefore(" @") }
         }
-        val exec = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "marks-io") }
+        val caller = Thread.currentThread().name.substringBefore(" @")
+        // The IO thread starts nothing until the gate opens, so the check right after onView is not a race with it:
+        // whatever the vault saw by then, onView did on the caller's thread.
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val exec = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread({ gate.await(); r.run() }, "marks-io")
+        }
         try {
             val io = exec.asCoroutineDispatcher()
             val sd = TradeSelfDestruct(code, TradeLocalMarks(spy), backgroundScope, monoMs = { 0L }, io = io)
             sd.onView(view(serverNow = "2026-12-02T00:00:00.000Z"), broken = false)
             assertTrue(threads.isEmpty()) // onView itself touched nothing
+            gate.countDown()
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 kotlinx.coroutines.withTimeout(10_000) { sd.gone.first { it } }
             }
-            assertEquals(setOf("marks-io"), threads.toSet())
+            assertFalse(caller in threads) // never on the caller's thread
+            assertEquals(setOf("marks-io"), threads.toSet()) // only ever on the IO dispatcher
         } finally {
+            gate.countDown()
             exec.shutdownNow()
         }
     }
