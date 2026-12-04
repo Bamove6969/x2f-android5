@@ -161,6 +161,8 @@ class LiveEscrowRuntimeTest {
     @Volatile var state = "funding"
     @Volatile var paidAt: String? = null
     @Volatile var settling: String? = null
+    /** The view's `cancelProposedBy` (a standing mutual-cancel proposal). */
+    @Volatile var cancelProposedBy: String? = null
     @Volatile var releasable = false
     @Volatile var ruling: JsonObject? = null
 
@@ -229,7 +231,7 @@ class LiveEscrowRuntimeTest {
         ${instructionsJson?.let { "\"paymentInstructions\":$it," } ?: ""}${securedAt?.let { "\"securedAt\":\"$it\"," } ?: ""}
         "fiatCents":"$maxFiat","lockedRate":{"currency":"USD","centsPerXmr":"$rate"},"maxFiatCents":"$dealMaxFiat",
         "receivedAtomic":"0","releasable":$releasable,"takenAt":"$iso","payWindowMin":60,
-        ${paidAt?.let { "\"paidAt\":\"$it\"," } ?: ""}${settling?.let { "\"settling\":\"$it\"," } ?: ""}${if (settledExpected) "\"settledStatementExpected\":true," else ""}"serverNow":"$iso"}"""
+        ${paidAt?.let { "\"paidAt\":\"$it\"," } ?: ""}${cancelProposedBy?.let { "\"cancelProposedBy\":\"$it\"," } ?: ""}${settling?.let { "\"settling\":\"$it\"," } ?: ""}${if (settledExpected) "\"settledStatementExpected\":true," else ""}"serverNow":"$iso"}"""
 
     private fun api(role: ChatRole): X2fApiEndpoints {
         val engine = MockEngine { req ->
@@ -279,7 +281,12 @@ class LiveEscrowRuntimeTest {
         val values = java.util.concurrent.ConcurrentHashMap<String, String>()
         override fun read(key: String): String? = values[key]
         override fun contains(key: String): Boolean = values.containsKey(key)
-        override fun write(key: String, value: String) { values[key] = value }
+        /** Writes of run records fail while set (a full or locked keystore). */
+        @Volatile var failRunWrites = false
+        override fun write(key: String, value: String) {
+            if (failRunWrites && key.startsWith("escrow_run_v1_")) throw java.io.IOException("write failed")
+            values[key] = value
+        }
         override fun erase(key: String): Boolean {
             values.remove(key)
             return true
@@ -1860,6 +1867,153 @@ class LiveEscrowRuntimeTest {
         b.act(EscrowRunAction.Paid(maxFiat))
         assertEquals(take.toString(), buyer.record()!!.acceptedAtomic)
         assertFalse("the cancel is gone", buyer.record()!!.intent?.kind == "buyer-cancel")
+    }
+
+    // ── the buyer's cancel and the mutual cancel (web act buyer-cancel, propose-cancel-sign) ──
+
+    /** A test that could wait on the chain or the relay forever: 30 s at most. */
+    private fun bounded(block: suspend CoroutineScope.() -> Unit) = runBlocking { withTimeout(30_000) { block() } }
+
+    private fun refundSet(kind: SettlementKind) = payoutsFor(
+        PayoutFacts(kind, take, "seller", funds, buyerPayout, sellerRefund, fees.feeWallet, fees.payrollWallet),
+    ).map { Payout(it.address, BigInteger.valueOf(it.amountAtomic), it.bearsNetworkFee) }
+
+    /** The signal types the moderator receives on the trade's signals channel (opened and verified as the moderator). */
+    private suspend fun modSignals(socket: Relay.Socket, guard: com.x2f.demo.core.crypto.ChatReplayGuard): List<String> {
+        val out = mutableListOf<String>()
+        while (true) {
+            val raw = socket.inbox.tryReceive().getOrNull() ?: return out
+            val opened = runCatching { EscrowEnvelopeV1.open(raw, modId, ChatRole.MOD, participants(), ChatProtocolV2.channelFor(code, "signals"), guard) }.getOrNull()
+            opened?.let { out += "${it.from.wire} ${it.type}" }
+        }
+    }
+
+    @Test
+    fun theBuyersCancelIsSavedBeforeTradeCancelLeavesAndTheRefundGoesToTheSellerOnly() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, mod) = setUp(buyer, seller)
+        val signalsChannel = ChatProtocolV2.channelFor(code, "signals")
+        val modSocket = relay.open(signalsChannel, ChatRole.MOD)
+        val guard = com.x2f.demo.core.crypto.ChatReplayGuard(signalsChannel)
+        fund()
+        mining()
+        b.act(EscrowRunAction.BuyerCancel)
+        val i = buyer.record()!!.intent!!
+        assertEquals("buyer-cancel", i.kind)
+        assertFalse(i.auto)
+        val seen = mutableListOf<String>()
+        until("trade.cancel reached the moderator") { seen += modSignals(modSocket, guard); "buyer trade.cancel" in seen }
+        assertEquals("buyer-cancel", b.status.value.intentKind)
+        // The API moves the trade to settling; the moderator co-signs the refund the buyer's device built.
+        state = "settling"
+        settling = "buyer-cancel"
+        mod.channel.settle(Outcome(refundSet(SettlementKind.BUYER_CANCEL), ChatRole.BUYER, ChatRole.MOD))
+        until("buyer done", 30_000) { b.status.value.phase == EscrowRunPhase.DONE }
+        val tx = ledger.txs.single()
+        assertTrue(tx.outputs.any { it.first == sellerRefund })
+        assertTrue(tx.outputs.none { it.first == buyerPayout })
+    }
+
+    @Test
+    fun onlyTheBuyerCancelsAloneAndNeverOnceThePaidOrSettlingViewSaysOtherwise() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        fund()
+        val sellerTap = runCatching { s.act(EscrowRunAction.BuyerCancel) }.exceptionOrNull()
+        assertEquals("not-buyer", (sellerTap as? EscrowRunRefused)?.reason)
+        assertNull(seller.record()!!.intent)
+        for ((st, set) in listOf("paid" to null, "settling" to "release", "settling" to "auto-refund", "released" to null, "disputed" to null)) {
+            state = st
+            settling = set
+            val tap = runCatching { b.act(EscrowRunAction.BuyerCancel) }.exceptionOrNull()
+            assertEquals("$st/$set", "wrong-state", (tap as? EscrowRunRefused)?.reason)
+            assertFalse("$st/$set", buyer.record()!!.intent?.let { it.kind == "buyer-cancel" && !it.auto } ?: false)
+        }
+        // Settling as the buyer's own cancel (a Try again): taken.
+        state = "settling"
+        settling = "buyer-cancel"
+        b.act(EscrowRunAction.BuyerCancel)
+        assertEquals("buyer-cancel", buyer.record()!!.intent!!.kind)
+    }
+
+    @Test
+    fun aCancelTapWhoseSaveFailsIsUndoneAndNothingLeaves() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        val signalsChannel = ChatProtocolV2.channelFor(code, "signals")
+        val modSocket = relay.open(signalsChannel, ChatRole.MOD)
+        val guard = com.x2f.demo.core.crypto.ChatReplayGuard(signalsChannel)
+        fund()
+        buyer.vault.failRunWrites = true
+        val tap = runCatching { b.act(EscrowRunAction.BuyerCancel) }.exceptionOrNull()
+        buyer.vault.failRunWrites = false
+        assertEquals("not-saved", (tap as? EscrowRunRefused)?.reason)
+        // Undone in memory too: later ticks neither show nor store it, and trade.cancel never left.
+        delay(400)
+        assertFalse(buyer.record()!!.intent?.kind == "buyer-cancel")
+        assertFalse(b.status.value.intentKind == "buyer-cancel")
+        assertFalse("buyer trade.cancel" in modSignals(modSocket, guard))
+        cancelProposedBy = "seller"
+        buyer.vault.failRunWrites = true
+        val accept = runCatching { b.act(EscrowRunAction.ProposeCancelSign) }.exceptionOrNull()
+        buyer.vault.failRunWrites = false
+        assertEquals("not-saved", (accept as? EscrowRunRefused)?.reason)
+        assertFalse(b.status.value.intentKind == "mutual-cancel")
+    }
+
+    @Test
+    fun acceptingAMutualCancelIsSavedFirstAndBuiltOnlyOnceTheTradeSettlesAsOne() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        val signalsChannel = ChatProtocolV2.channelFor(code, "signals")
+        val modSocket = relay.open(signalsChannel, ChatRole.MOD)
+        val guard = com.x2f.demo.core.crypto.ChatReplayGuard(signalsChannel)
+        fund()
+        mining()
+        // No standing proposal: nothing to accept.
+        val none = runCatching { b.act(EscrowRunAction.ProposeCancelSign) }.exceptionOrNull()
+        assertEquals("wrong-state", (none as? EscrowRunRefused)?.reason)
+        assertFalse(buyer.record()!!.intent?.let { it.kind == "mutual-cancel" } ?: false)
+        // The seller's proposal stands: the tap is saved on the device (escrow first), and nothing is built yet.
+        cancelProposedBy = "seller"
+        b.act(EscrowRunAction.ProposeCancelSign)
+        assertEquals("mutual-cancel", buyer.record()!!.intent!!.kind)
+        assertFalse(buyer.record()!!.intent!!.auto)
+        delay(600)
+        assertTrue(ledger.txs.isEmpty())
+        assertNull(partyOf(b)?.acceptedOutcome())
+        assertEquals("mutual-cancel", b.status.value.intentKind)
+        // Accepting sends no signal of its own (the API's accept-cancel follows): never trade.cancel.
+        assertFalse(modSignals(modSocket, guard).any { it.endsWith("trade.cancel") })
+        // The API took accept-cancel: the buyer builds the cancel, the seller co-signs it on its own.
+        cancelProposedBy = null
+        state = "settling"
+        settling = "mutual-cancel"
+        until("both done", 30_000) { b.status.value.phase == EscrowRunPhase.DONE && s.status.value.phase == EscrowRunPhase.DONE }
+        val tx = ledger.txs.single()
+        assertTrue(tx.outputs.any { it.first == sellerRefund })
+        assertTrue(tx.outputs.none { it.first == buyerPayout })
+        assertEquals(refundSet(SettlementKind.MUTUAL_CANCEL).map { it.address }.toSet(), tx.outputs.map { it.first }.toSet())
+    }
+
+    @Test
+    fun aWithdrawnProposalGivesTheSavedAcceptWayToTheRelease() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        fund()
+        cancelProposedBy = "seller"
+        b.act(EscrowRunAction.ProposeCancelSign)
+        assertEquals("mutual-cancel", buyer.record()!!.intent!!.kind)
+        // The seller withdrew before the accept-cancel post landed: the tap no longer holds (web viewSupports).
+        cancelProposedBy = null
+        until("the release took over") { buyer.record()!!.intent?.let { it.kind == "release" && it.auto } == true }
+        assertNull(b.status.value.intentKind)
+        assertTrue(ledger.txs.isEmpty())
     }
 
     // ── the after-refund pay form's target (web loadAfterRefund, review p4t22 M2) ──
