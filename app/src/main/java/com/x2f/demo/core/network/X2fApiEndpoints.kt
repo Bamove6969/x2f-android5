@@ -326,7 +326,10 @@ data class DisputeTallyDto(val won: Int = 0, val lost: Int = 0)
 /** A trader as others see them (traders/summary.ts `TraderSummary`). */
 @Serializable
 data class TraderSummaryDto(
-    val displayName: String,
+    /** Older answers' name field; the API now sends [tradeTag] (traders/summary.ts). */
+    val displayName: String = "",
+    /** The PUBLIC Trade Tag (spec 6.1, traders/summary.ts `tradeTag`). */
+    val tradeTag: String = "",
     val completedTrades: Int = 0,
     val online: Boolean = false,
     val lastSeenAt: String? = null,
@@ -861,7 +864,12 @@ data class AccountLiensDto(val owes: List<LienOwedDto> = emptyList(), val owedTo
 
 /** `GET /v1/account/liens/preview`. */
 @Serializable
-data class LienPreviewDto(val lienRecoveryAtomic: String = "0", val sellerLienRecoveryAtomic: String? = null)
+data class LienPreviewDto(
+    val lienRecoveryAtomic: String = "0",
+    val sellerLienRecoveryAtomic: String? = null,
+    /** Owed fees (docs/lien-recovery.md "Owed fees"): what this trade collects of a fee owed from an earlier trade. Absent: unknown, never none. */
+    val feeOwedAtomic: String? = null,
+)
 
 /** `POST /v1/account/liens/:id/recovery-address` body: the signed RecoveryAddressStatement and its signature. */
 @Serializable
@@ -1473,6 +1481,45 @@ class WalletsApi internal constructor(private val t: X2fTransport) {
         t.sendUnit(HttpMethod.Put, seg("v1", "wallets", id, "label"), t.encode(RenameWalletRequest.serializer(), RenameWalletRequest(label)))
 }
 
+/** `GET /v1/price?currency` (price/routes.ts): `{ currency, centsPerXmr, exponent, at, usdCentsPerXmr }`. */
+@Serializable
+data class PriceDto(
+    val currency: String,
+    val centsPerXmr: String,
+    val exponent: Int,
+    val at: String,
+    val usdCentsPerXmr: String? = null,
+)
+
+/** One row of `GET /v1/methods` (`live` / `all`): the id, its name and whether it is a gift card (J-17). */
+@Serializable
+data class MethodRowDto(val id: String, val name: String, val giftCard: Boolean? = null)
+
+/** `GET /v1/methods?side&currency&sort`. */
+@Serializable
+data class MethodListsDto(val live: List<MethodRowDto> = emptyList(), val all: List<MethodRowDto> = emptyList())
+
+/** `GET /v1/site` (inside the door): the emergency stop and the minimum trade size (web api/site.ts `parseSite`). */
+@Serializable
+data class SiteDto(
+    val tradingPaused: Boolean? = null,
+    /** Atomic units as a decimal string; null or absent while not set. */
+    val minTradeAtomic: String? = null,
+)
+
+/** The market, the catalog and the site: `/v1/price`, `/v1/methods`, `/v1/site`. */
+class MarketApi internal constructor(private val t: X2fTransport) {
+    /** `GET /v1/price?currency` (503 `price-unavailable` while the feed is down). */
+    suspend fun price(currency: String): PriceDto = t.get(seg("v1", "price"), PriceDto.serializer(), listOf("currency" to currency))
+
+    /** `GET /v1/methods?side&currency&sort`. */
+    suspend fun methods(side: String, currency: String, sort: String = "az"): MethodListsDto =
+        t.get(seg("v1", "methods"), MethodListsDto.serializer(), listOf("side" to side, "currency" to currency, "sort" to sort))
+
+    /** `GET /v1/site`. */
+    suspend fun site(): SiteDto = t.get(seg("v1", "site"), SiteDto.serializer())
+}
+
 /** Trader liens: `/v1/account/liens/...`. */
 class LiensApi internal constructor(private val t: X2fTransport) {
     /** `GET /v1/account/liens`. */
@@ -1780,6 +1827,7 @@ class X2fApiEndpoints(
     val liens = LiensApi(traderTransport)
     val alerts = AlertsApi(traderTransport, seg("v1"))
     val offers = OffersApi(traderTransport)
+    val market = MarketApi(traderTransport)
     val sessionProof = SessionProofApi(traderTransport)
     val webauthn = WebAuthnApi(traderTransport)
     val account = AccountAuthApi(traderTransport)

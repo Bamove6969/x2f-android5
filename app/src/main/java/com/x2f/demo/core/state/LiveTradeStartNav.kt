@@ -150,3 +150,16 @@ enum class LiveTradeStartPane {
 
 fun liveTradeStartPaneOf(liveMode: Boolean, hasFlow: Boolean): LiveTradeStartPane =
     if (liveMode && hasFlow) LiveTradeStartPane.Flow else LiveTradeStartPane.NoFlow
+
+/** Which live offers the list shows: [adSide] `sell` (the person buys XMR) or `buy`, one currency, one method. */
+data class LiveOffersQuery(val adSide: String = "sell", val currency: String = "USD", val methodId: String? = null)
+
+/** The live quote open now: [offerId] from [adSide] ads, taken with [methodId] in [currency] (web `/buy|sell/:methodId/:offerId?currency`). */
+data class LiveQuoteTarget(val adSide: String, val methodId: String, val currency: String, val offerId: String)
+
+/** The quote the start screen goes back to: a moved price, lien or owed fee re-reads before a fresh tap (useTake.tsx). */
+fun requoteCodeOf(state: LiveTradeStartState): String? = when (state) {
+    is LiveTradeStartState.QuoteMoved -> state.errorCode
+    is LiveTradeStartState.Refused -> state.errorCode
+    else -> null
+}

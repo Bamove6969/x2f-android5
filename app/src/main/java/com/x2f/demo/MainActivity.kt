@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -179,6 +180,17 @@ import com.x2f.demo.core.state.tradeRoomPaneOf
 import com.x2f.demo.ui.screens.LiveTradeRoomPlaceholder
 import com.x2f.demo.ui.screens.LiveTradeStartPlaceholder
 import com.x2f.demo.ui.screens.LiveTradeStartScreen
+import com.x2f.demo.ui.screens.LiveOffersScreen
+import com.x2f.demo.ui.screens.LiveQuoteScreen
+import com.x2f.demo.core.state.LiveOffersQuery
+import com.x2f.demo.core.state.LiveQuoteTarget
+import com.x2f.demo.core.state.LiveQuoteViewModel
+import com.x2f.demo.core.state.asLiveQuoteApi
+import com.x2f.demo.core.state.requoteCodeOf
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import com.x2f.demo.core.state.LiveTradeStartBack
 import com.x2f.demo.core.state.LiveTradeStartEntry
 import com.x2f.demo.core.state.LiveTradeStartPane
@@ -265,6 +277,23 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     var liveTradesReload by remember { mutableIntStateOf(0) }
     val cookieRevision by appViewModel.cookies.revision.collectAsState()
     val signedIn = remember(cookieRevision, appState.serverUrl) { hasTraderSession(appViewModel.cookies, appState.serverUrl) }
+    // The live offers list's side, currency and method, and the live quote open now (LiveQuoteViewModel).
+    var liveOffersQuery by rememberSaveable(stateSaver = LIVE_OFFERS_QUERY_SAVER) { mutableStateOf(LiveOffersQuery()) }
+    var liveQuoteTarget by rememberSaveable(stateSaver = LIVE_QUOTE_TARGET_SAVER) { mutableStateOf<LiveQuoteTarget?>(null) }
+    val liveQuoteVm = remember(liveQuoteTarget, signedIn, appState.serverUrl, appState.liveMode) {
+        liveQuoteTarget?.takeIf { appState.liveMode }?.let { t ->
+            LiveQuoteViewModel(
+                api = appViewModel.endpoints.asLiveQuoteApi(),
+                adSide = t.adSide,
+                methodId = t.methodId,
+                currency = t.currency,
+                offerId = t.offerId,
+                signedIn = signedIn,
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            )
+        }
+    }
+    DisposableEffect(liveQuoteVm) { onDispose { liveQuoteVm?.close() } }
     // The open live trade start (LiveTradeStartNav.kt). The graph (in the app ViewModel) holds it, so after an
     // Activity recreation this binds the same flow again, mid-take or not.
     var tradeStartVm by remember { mutableStateOf(appViewModel.liveTrade.tradeStart) }
@@ -352,6 +381,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
         when (if (s == null) LiveTradeStartBack.ToQuote else liveTradeStartBackOf(s)) {
             LiveTradeStartBack.Hold -> Unit
             LiveTradeStartBack.ToQuote -> {
+                // A moved price, lien or owed fee: the quote reads them again and shows why (Quote.tsx onTakeRefused).
+                s?.let(::requoteCodeOf)?.let { liveQuoteVm?.takeRefused(it) }
                 appViewModel.liveTrade.releaseTradeStart()
                 tradeStartVm = null
                 popBack()
@@ -508,6 +539,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             BottomTab.BROWSE -> currentRoute == DemoRoute.BROWSE ||
                                 currentRoute == DemoRoute.OFFER_QUOTE ||
                                 currentRoute == DemoRoute.LIVE_TRADE_START ||
+                                currentRoute == DemoRoute.LIVE_QUOTE ||
                                 currentRoute == DemoRoute.TRADER_PROFILE ||
                                 currentRoute == DemoRoute.FLEX_OFFER_QUOTE
                             BottomTab.TRADES -> currentRoute == DemoRoute.MY_TRADES ||
@@ -604,7 +636,19 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                         showDetail = currentRoute == DemoRoute.OFFER_QUOTE,
                         signals = foldSignals,
                         list = {
-                            BrowseScreen(
+                            if (appState.liveMode) {
+                                // Live: the API's own offers for a side, currency and method; a tap opens the live quote.
+                                LiveOffersScreen(
+                                    query = liveOffersQuery,
+                                    onQuery = { liveOffersQuery = it },
+                                    loadMethods = { side, currency -> appViewModel.endpoints.market.methods(side, currency, "az") },
+                                    loadOffers = { q -> appViewModel.endpoints.offers.list(q.adSide, q.methodId!!, q.currency, sort = "best") },
+                                    onOpenOffer = { q, offerId ->
+                                        liveQuoteTarget = LiveQuoteTarget(q.adSide, q.methodId!!, q.currency, offerId)
+                                        navigate(DemoRoute.LIVE_QUOTE)
+                                    },
+                                )
+                            } else BrowseScreen(
                                 offers = appState.liveOffers,
                                 onSelectOffer = { offer ->
                                     selectedOffer = offer
@@ -648,6 +692,30 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             )
                         },
                     )
+                    DemoRoute.LIVE_QUOTE -> {
+                        val vm = liveQuoteVm
+                        if (vm == null) {
+                            LiveTradeStartPlaceholder(onBack = { popBack() })
+                        } else {
+                            LiveQuoteScreen(
+                                vm = vm,
+                                signedIn = signedIn,
+                                onTrade = { tq ->
+                                    // The live quote is takeable once signed in, so signed out Trade goes to log in
+                                    // first (web: /setup?returnTo=<the quote>); signed in, only a TakeQuote opens the start.
+                                    if (!signedIn) {
+                                        navigate(DemoRoute.LOGIN)
+                                    } else when (val e = liveTradeStartEntryOf(appState.liveMode, signedIn, tq)) {
+                                        is LiveTradeStartEntry.Open -> openLiveTradeStart(e.quote)
+                                        LiveTradeStartEntry.LogIn, LiveTradeStartEntry.NoLiveQuote, LiveTradeStartEntry.DemoEscrow -> Unit
+                                    }
+                                },
+                                // Android has no live Add a wallet yet: the screen says to add one on the website.
+                                onAddWallet = null,
+                                onBack = { popBack() },
+                            )
+                        }
+                    }
                     DemoRoute.LIVE_TRADE_START -> {
                         val vm = tradeStartVm
                         if (vm == null || liveTradeStartPane != LiveTradeStartPane.Flow) {
@@ -1138,4 +1206,16 @@ private val NO_TRADE_START: StateFlow<LiveTradeStartState?> = MutableStateFlow(n
 private val BACK_STACK_SAVER = listSaver<SnapshotStateList<DemoRoute>, String>(
     save = { stack -> stack.map { it.name } },
     restore = { names -> mutableStateListOf(*names.mapNotNull { n -> DemoRoute.entries.firstOrNull { it.name == n } }.ifEmpty { listOf(DemoRoute.BROWSE) }.toTypedArray()) },
+)
+
+/** The live offers list's side, currency and method, for rememberSaveable. */
+private val LIVE_OFFERS_QUERY_SAVER = Saver<LiveOffersQuery, List<String>>(
+    save = { listOf(it.adSide, it.currency, it.methodId.orEmpty()) },
+    restore = { LiveOffersQuery(it[0], it[1], it[2].ifEmpty { null }) },
+)
+
+/** The open live quote (none is not saved, so it restores as none), for rememberSaveable. */
+private val LIVE_QUOTE_TARGET_SAVER = Saver<LiveQuoteTarget?, List<String>>(
+    save = { t -> t?.let { listOf(it.adSide, it.methodId, it.currency, it.offerId) } },
+    restore = { LiveQuoteTarget(it[0], it[1], it[2], it[3]) },
 )

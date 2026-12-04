@@ -212,7 +212,7 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
     return TradeRoomUi(
         code = trade?.code ?: s.tradeCode,
         loading = s.loading && trade == null,
-        counterparty = trade?.counterparty?.displayName,
+        counterparty = trade?.counterparty?.let { it.tradeTag.ifEmpty { it.displayName } },
         role = trade?.role,
         state = trade?.state,
         stateLabel = trade?.state?.let(::stateLabelOf) ?: if (s.loading) "Loading" else "Unavailable",
