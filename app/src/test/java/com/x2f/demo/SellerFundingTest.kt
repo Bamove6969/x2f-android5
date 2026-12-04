@@ -310,6 +310,26 @@ class SellerFundingTest {
     }
 
     @Test
+    fun theBuyerNeverSeesTheEscrowAddress() {
+        // The buyer's run has its committed address; the room shows the party card without it, in every state.
+        val buyerRun = EscrowRunView.of(runStatus().copy(role = "buyer", sellerFunding = null))
+        for (state in listOf("setup", "funding", "securing", "secured", "paid", "settling", "disputed", "released")) {
+            val room = tradeRoomUiOf(LiveTradeUiState(tradeCode = CODE, loading = false, trade = trade(state = state, funding = null).copy(role = "buyer"), escrowRun = buyerRun))
+            assertNotNull(state, room.escrowParty)
+            assertNull(state, room.escrowParty!!.address)
+            assertNull(state, room.sellerFund)
+        }
+        // Nor does the seller outside the funding card: once secured, the address is gone for good.
+        val sellerRoom = tradeRoomUiOf(LiveTradeUiState(tradeCode = CODE, loading = false, trade = trade(state = "secured", funding = null), escrowRun = run()))
+        assertNull(sellerRoom.sellerFund)
+        assertNull(sellerRoom.escrowParty!!.address)
+        // While funding, the seller's address is in the funding card only.
+        val funding = tradeRoomUiOf(LiveTradeUiState(tradeCode = CODE, loading = false, trade = trade(), escrowRun = run()))
+        assertNull(funding.escrowParty!!.address)
+        assertEquals(ESCROW, funding.sellerFund!!.address)
+    }
+
+    @Test
     fun aLapsedTradeSaysWhatHappensToTheCoins() {
         assertEquals(SellerFundMode.LAPSED, ui(trade(state = "lapsed", funding = null), null)!!.mode)
         assertTrue(ui(trade(state = "lapsed", funding = null, received = 5), null)!!.lead!!.contains("goes back to your refund address"))

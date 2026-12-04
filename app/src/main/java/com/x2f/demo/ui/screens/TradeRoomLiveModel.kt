@@ -154,8 +154,9 @@ data class TradeRoomPaymentProofUi(val address: String, val amountXmr: String, v
 }
 
 /**
- * The escrow party card: where setup is, the deposit address (ONLY the one this device's own party derived and
- * committed), what this device's own wallet has seen, and why nothing is settled when something is refused.
+ * The escrow party card: where setup is, what this device's own wallet has seen, and why nothing is settled when
+ * something is refused. [address] is the one this device's own party derived and committed; [tradeRoomUiOf] always
+ * clears it (the room shows the escrow address only in the seller's funding card, as the web does).
  */
 data class TradeRoomEscrowUi(
     val headline: String,
@@ -263,8 +264,9 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
         chatPrivateMode = s.chatPrivateMode && s.chatProblem == null,
         chatSystemLine = if (s.chatSystemCalled && s.chatProblem == null) SYSTEM_CALLED else null,
         returnedDraft = s.returnedDraft,
-        // Web TradeFund: the seller's escrow address shows only in the funding card, and never again once funded.
-        escrowParty = escrowUiOf(s.escrowRun)?.let { if (sellerFund != null) it.copy(address = null) else it },
+        // The party card never shows the escrow address (web): the buyer never sees one (BuyerWaitFund: "No address,
+        // QR code or wallet link"), and the seller sees it only in the funding card, never again once funded.
+        escrowParty = escrowUiOf(s.escrowRun)?.copy(address = null),
         sellerFund = sellerFund,
         // Owner Q12 (web paySecured): the payment details only once the escrow is secured or paid, as the server says.
         paymentInstructions = s.escrowRun?.takeIf { !it.instructionsMismatch && paySecured(trade?.state) }?.paymentInstructions,
