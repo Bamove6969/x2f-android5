@@ -79,6 +79,14 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
     /** Create/open succeed natively but answer a field the contract does not have. */
     var offContractOpenAnswer = false
 
+    /** Create/open succeed natively (the wallet is open) but answer this instead (an Err that did not decode, ...). */
+    @Volatile
+    var openAnswer: NativeCallResult? = null
+
+    /** Runs on the wallet thread at the start of every native call, with the call's name. */
+    @Volatile
+    var onCall: ((String) -> Unit)? = null
+
     override fun loadState(): NativeLoadState = state
 
     private fun err(code: String, message: String = code) = NativeCallResult.Err(code, message)
@@ -87,6 +95,7 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
 
     private inline fun call(name: String, block: () -> NativeCallResult): NativeCallResult {
         calls += name
+        onCall?.invoke(name)
         return queued[name]?.removeFirstOrNull() ?: overrides[name] ?: block()
     }
 
@@ -100,7 +109,7 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         val seed = nextSeeds.removeFirstOrNull() ?: h("seed", (counter++).toString())
         wallets[walletId] = Wallet(seed, sha256(password))
         afterOpen?.invoke()
-        if (offContractOpenAnswer) ok("extra") else ok()
+        openAnswer ?: if (offContractOpenAnswer) ok("extra") else ok()
     }
 
     override fun walletOpen(walletId: String, networkType: Int, password: ByteArray, keysData: ByteArray, cacheData: ByteArray): NativeCallResult = call("open") {
@@ -121,7 +130,7 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         w.signers = if (parts[4].isEmpty()) emptyList() else parts[4].split(',')
         wallets[walletId] = w
         afterOpen?.invoke()
-        if (offContractOpenAnswer) ok("extra") else ok()
+        openAnswer ?: if (offContractOpenAnswer) ok("extra") else ok()
     }
 
     override fun walletSave(walletId: String): NativeCallResult = call("save") {

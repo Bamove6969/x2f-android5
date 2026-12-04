@@ -195,6 +195,7 @@ import com.x2f.demo.core.state.LiveTradeStartBack
 import com.x2f.demo.core.state.LiveTradeStartEntry
 import com.x2f.demo.core.state.LiveTradeStartPane
 import com.x2f.demo.core.state.LiveTradeStartState
+import com.x2f.demo.core.state.LiveSessionKey
 import com.x2f.demo.core.state.LiveTradeStartViewModel
 import com.x2f.demo.core.state.TakeQuote
 import com.x2f.demo.core.state.backStackAfterHandoff
@@ -400,14 +401,16 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     val liveAuth = rememberLiveAuth(appViewModel.endpoints)
     val liveAuthState by liveAuth.state.collectAsState()
     // The live session the open room and trade start belong to: the mode, the server, the session cookie and
-    // the account signed in here (a login as someone else changes it). On a change both are released (a busy
-    // start finishes the step it sent first) and hidden; an Activity recreation binds the same key and keeps them.
-    val liveSessionKey = listOf(
+    // the account signed in here (a login as someone else changes it; a refresh into the same account does
+    // not: sameLiveSession). On a change both are released (a busy start finishes the step it sent first) and
+    // hidden; an Activity recreation binds the same key and rebinds the same flow.
+    val liveSessionKey = LiveSessionKey(
         appState.liveMode, appState.serverUrl, signedIn, (liveAuthState.phase as? LiveAuthPhase.SignedIn)?.me?.tradeTag,
-    ).joinToString("|")
+    )
     LaunchedEffect(liveSessionKey) {
-        if (appViewModel.liveTrade.bindSession(liveSessionKey)) liveTradeCode = null
-        tradeStartVm = appViewModel.liveTrade.tradeStart
+        val bound = appViewModel.liveTrade.rebind(liveSessionKey)
+        if (bound.dropTradeCode) liveTradeCode = null
+        tradeStartVm = bound.tradeStart
     }
     // Re-checked on every route change too, so no route ever strands a secret phase off its secure screen.
     LaunchedEffect(liveAuthState.phase, appState.liveMode, currentRoute) {

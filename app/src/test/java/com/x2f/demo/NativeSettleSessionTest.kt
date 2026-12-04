@@ -15,6 +15,7 @@ import com.x2f.demo.core.escrow.Payout
 import com.x2f.demo.core.escrow.ReleaseMath
 import com.x2f.demo.core.escrow.TxStatus
 import com.x2f.demo.core.escrow.isDaemonAddress
+import com.x2f.demo.core.escrow.nativeLaneSubmittedProbe
 import java.math.BigInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -274,12 +275,42 @@ class NativeSettleSessionTest {
 
     @Test
     fun theDaemonAddressRuleIsHttpsOrALoopbackHttpAndNeverOnion() {
-        for (ok in listOf("https://node.example:18089", "https://node.example", "http://127.0.0.1:18081", "http://127.8.9.10/", "http://localhost:18081")) {
+        for (ok in listOf("https://node.example:18089", "https://node.example", "http://127.0.0.1:18081", "http://127.8.9.10/", "http://localhost:18081", "http://LOCALHOST:18081", "https://Node.Example.", "https://node.example:65535", "http://127.0.0.1:1", "http://127.255.255.254:18081", "http://127.0.0.0:18081")) {
             assertTrue(ok, isDaemonAddress(ok))
         }
-        for (no in listOf("http://node.example:18081", "http://192.168.1.2:18081", "http://.onion", "http://abcdefghijklmnop.onion:18081", "https://abcdefghijklmnop.onion:18089", "http://127.0.0:18081", "https://", "https://a b", "https://user@node.example")) {
+        for (no in listOf("http://node.example:18081", "http://192.168.1.2:18081", "http://.onion", "http://abcdefghijklmnop.onion:18081", "https://abcdefghijklmnop.onion:18089",
+            "https://X.ONION", "https://x.onion.", "https://x.Onion..:18089", "http://x.onion.:18081", "https://onion", "http://LOCALHOST.example:18081", "https://...",
+            "http://localhost.:18081", "http://127.0.0.1.:18081", "http://LOCALHOST..:18081", "https://node.example:65536", "https://node.example:99999", "http://127.0.0.1:0",
+            "http://127.999.0.1:18081", "http://127.256.0.1:18081", "http://127.08.0.1:18081", "http://127.010.0.1:18081", "http://127.0.0.00:18081", "http://0127.0.0.1:18081", "http://128.0.0.1:18081", "http://127.0.0:18081", "https://", "https://a b", "https://user@node.example")) {
             assertFalse(no, isDaemonAddress(no))
         }
+    }
+
+    @Test
+    fun aCallerCancelledWhileItsCallRanNeverGetsTheResultEvenWhenTheCallFinishedFirst() = runBlocking {
+        val s = trio()
+        val tx = built(s)
+        val buyer = s[0]
+        bridge.calls.clear()
+        lateinit var job: kotlinx.coroutines.Job
+        var got: Any? = null
+        // The sign runs and the caller is cancelled meanwhile; then the caller only reaches its await once the call
+        // finished (the probe waits for it), the case where CompletableFuture.await returns without a cancel check.
+        bridge.onCall = { if (it == "sign") job.cancel() }
+        // signRelease is this job's only lane call (one block: describe, check, sign).
+        nativeLaneSubmittedProbe = { f -> runCatching { f.join() } }
+        try {
+            job = launch(Dispatchers.Default, start = kotlinx.coroutines.CoroutineStart.LAZY) { got = buyer.signRelease(tx, payouts) }
+            job.start()
+            job.join()
+        } finally {
+            bridge.onCall = null
+            nativeLaneSubmittedProbe = null
+        }
+        assertTrue("sign" in bridge.calls)
+        assertTrue(job.isCancelled)
+        assertEquals("a cancelled caller got the signed set", null, got)
+        s.forEach { it.close() }
     }
 
     @Test
