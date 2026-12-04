@@ -146,9 +146,16 @@ fun liveAccountOf(phase: LiveAuthPhase): LiveAccount = when (phase) {
 
 /**
  * The live session a room and a trade start belong to: [liveMode], [serverUrl], whether a trader
- * session cookie is held ([signedIn]), and the account signed in here ([account]).
+ * session cookie is held ([signedIn]), the account signed in here ([account]), and how many sign-in or
+ * sign-up actions had begun ([signInAttempts], LiveAuthUiState.signInAttempts).
  */
-data class LiveSessionKey(val liveMode: Boolean, val serverUrl: String, val signedIn: Boolean, val account: LiveAccount)
+data class LiveSessionKey(
+    val liveMode: Boolean,
+    val serverUrl: String,
+    val signedIn: Boolean,
+    val account: LiveAccount,
+    val signInAttempts: Int = 0,
+)
 
 /**
  * The same session: mode, server and cookie unchanged, and the accounts compatible. Unresolved
@@ -156,15 +163,17 @@ data class LiveSessionKey(val liveMode: Boolean, val serverUrl: String, val sign
  * the same account goes Unknown → SignedIn(alice): no change). NotSignedIn matches only NotSignedIn:
  * reaching it (a 401 on the refresh, a logout, a login or onboarding stage) is a change, and so is
  * leaving it for an account, so account B never inherits account A's room or trade start. Two known
- * accounts match only when they are the same.
+ * accounts match only when they are the same. An unresolved account matches only within the same sign-in
+ * attempt count: a sign-in or sign-up begun since (Unknown → sign in → SignedIn(bob)) is a change even
+ * when the LoggedOut it passes through was never seen here.
  */
 fun sameLiveSession(a: LiveSessionKey, b: LiveSessionKey): Boolean =
-    a.liveMode == b.liveMode && a.serverUrl == b.serverUrl && a.signedIn == b.signedIn && sameAccount(a.account, b.account)
+    a.liveMode == b.liveMode && a.serverUrl == b.serverUrl && a.signedIn == b.signedIn && sameAccount(a, b)
 
-private fun sameAccount(a: LiveAccount, b: LiveAccount): Boolean = when {
-    a == LiveAccount.NotSignedIn || b == LiveAccount.NotSignedIn -> a == b
-    a == LiveAccount.Unresolved || b == LiveAccount.Unresolved -> true
-    else -> a == b
+private fun sameAccount(a: LiveSessionKey, b: LiveSessionKey): Boolean = when {
+    a.account == LiveAccount.NotSignedIn || b.account == LiveAccount.NotSignedIn -> a.account == b.account
+    a.account == LiveAccount.Unresolved || b.account == LiveAccount.Unresolved -> a.signInAttempts == b.signInAttempts
+    else -> a.account == b.account
 }
 
 /** What a session bind means for the screen: drop the picked trade code, and the trade start to show. */
