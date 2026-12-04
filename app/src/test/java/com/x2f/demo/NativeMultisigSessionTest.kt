@@ -120,15 +120,15 @@ class NativeMultisigSessionTest {
     }
 
     @Test
-    fun contractVersionFiveIsTheOnlyOneThatLoads() {
-        // v3 added the settlement calls, v4 the tx-key proof reads, v5 the daemon network read: an older library is
-        // refused whole, never half-used (a v4 one would connect wallets to a daemon of any network).
-        assertEquals(5, JniMoneroNativeBridge.CONTRACT_VERSION)
-        assertEquals(NativeLoadState.Loaded, contractLoadState(5))
-        for (v in listOf(0, 1, 2, 3, 4, 6, -1)) {
+    fun contractVersionSixIsTheOnlyOneThatLoads() {
+        // v3 added the settlement calls, v4 the tx-key proof reads, v5 the daemon network read, v6 the disconnect from
+        // a daemon that read refuses: an older library is refused whole, never half-used.
+        assertEquals(6, JniMoneroNativeBridge.CONTRACT_VERSION)
+        assertEquals(NativeLoadState.Loaded, contractLoadState(6))
+        for (v in listOf(0, 1, 2, 3, 4, 5, 7, -1)) {
             val state = contractLoadState(v)
             assertTrue("v=$v", state is NativeLoadState.Unavailable)
-            assertTrue((state as NativeLoadState.Unavailable).reason.startsWith("contract-version-mismatch: native=$v kotlin=5"))
+            assertTrue((state as NativeLoadState.Unavailable).reason.startsWith("contract-version-mismatch: native=$v kotlin=6"))
         }
     }
 

@@ -234,7 +234,7 @@ class AddWalletViewModel(
         saveJob = scope.launch {
             try {
                 val body = { token: String? -> AddWalletRequest("other", newAddressLabel(s.label), typed, oneTime = s.oneTime, confirmToken = token) }
-                val result = withConfirm(walletAction(typed), { token -> api.add(body(token)) }, ::prove)
+                val result = withConfirm(walletAction(typed), { token -> withSessionProof(api) { api.add(body(token)) } }, ::prove)
                 answered(result, typed)
             } catch (e: CancellationException) {
                 throw e

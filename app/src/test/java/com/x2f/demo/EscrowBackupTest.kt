@@ -47,13 +47,17 @@ import com.x2f.demo.core.state.EscrowBackupView
 import com.x2f.demo.core.state.EscrowRestoreNote
 import com.x2f.demo.core.state.EscrowRunRecord
 import com.x2f.demo.core.state.EscrowRunStore
+import java.io.ByteArrayOutputStream
+import java.math.BigInteger
+import java.security.SecureRandom
+import java.util.Date
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlin.time.Duration.Companion.minutes
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -86,10 +90,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
-import java.io.ByteArrayOutputStream
-import java.math.BigInteger
-import java.security.SecureRandom
-import java.util.Date
 
 /**
  * The escrow-key backup (web apps/web/src/escrow/backup.ts, backupPin.ts, packages/escrow/src/restore.ts,
@@ -361,9 +361,12 @@ class EscrowBackupTest {
     fun theFirstRunOfARestoredTradeStartsAFreshRoundAndJumpsBothSeqs() {
         val v = Vault()
         restoreInto(v, NativeWalletPasswords(v), content())
-        val rec = EscrowRunStore(v).load(code, "seller")!!
+        // A backup made after the chat was prepared: its chat keys were on the lost device, so it is prepared again.
+        val rec = EscrowRunStore(v).load(code, "seller")!!.copy(chatPrepared = true)
         val out = restoredForRun(v, rec)
         assertFalse(out.restored)
+        assertFalse(out.chatPrepared)
+        assertFalse(EscrowRunStore(v).load(code, "seller")!!.chatPrepared)
         assertFalse(EscrowRunStore(v).load(code, "seller")!!.restored)
         assertEquals(freshRoundAfterRestore(party, escrowChannel), v.values[PartyStateStore.KEY_PREFIX + escrowChannel])
         assertEquals(7 + RESTORE_SEQ_GAP, SignalsStateStore(v).load(signalsChannel).seq)

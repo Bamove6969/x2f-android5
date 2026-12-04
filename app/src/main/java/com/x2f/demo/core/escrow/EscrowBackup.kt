@@ -301,7 +301,8 @@ private val UNSIGNED = setOf(ReleasePhase.WAITING_FUNDS.wire, ReleasePhase.EXPOR
 /**
  * Web restoredForRun, for the stores a restored trade's first run reads (called by the runtime before anything
  * else runs, while its run record still says `restored`): the party state starts a fresh export/import round
- * ([freshRoundAfterRestore]) and both seqs jump past anything the lost device may have sent after the backup. The
+ * ([freshRoundAfterRestore]), both seqs jump past anything the lost device may have sent after the backup, and the
+ * trade chat is prepared again (`chatPrepared` cleared: its chat keys were on the lost device, never in a backup). The
  * party and signals entries are written first and the record's `restored` mark is cleared last, so a crash in
  * between applies the round again (one more attempt and gap: harmless), never resumes from the saved nonces.
  * Returns the run record to run with.
@@ -317,7 +318,7 @@ fun restoredForRun(vault: SignalsVault, rec: EscrowRunRecord): EscrowRunRecord {
         val s = signals.load(signalsChannel)
         signals.save(s.copy(seq = s.seq + RESTORE_SEQ_GAP))
     }
-    val out = rec.copy(restored = false)
+    val out = rec.copy(restored = false, chatPrepared = false)
     EscrowRunStore(vault).save(out)
     return out
 }

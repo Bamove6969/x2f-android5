@@ -54,6 +54,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -61,6 +63,7 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -723,6 +726,84 @@ class AddWalletTest {
         assertEquals(0, other401.renews)
         r3.vm.retryLoad()
         awaitTrue("owner") { r3.vm.state.value.owner == true }
+    }
+
+    @Test
+    fun withSessionProof_aRetryRefusedAgain_renewsOnce_andTheRefusalPropagates() = runBlocking {
+        // #41 re-review (mutant N15): the retry is not itself retried, even when the renewal succeeds.
+        val proof = refusal(401, "session-proof-required")
+        val api = Api()
+        var calls = 0
+        val e = withTimeout(5_000) {
+            runCatching {
+                com.x2f.demo.core.state.withSessionProof(api) {
+                    calls++
+                    kotlinx.coroutines.yield()
+                    throw proof
+                }
+            }.exceptionOrNull()
+        }
+        assertSame(proof, e)
+        assertEquals(1, api.renews)
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun save_theAddRefusedSessionProofRequired_isSentOnceMoreAfterARenewal() = runBlocking {
+        // #41 re-review: POST /v1/wallets is wrapped in withSessionProof too.
+        val rig = Rig()
+        awaitTrue("loaded") { rig.vm.state.value.loaded }
+        val before = rig.api.renews
+        rig.api.answers += refusal(401, "session-proof-required")
+        rig.api.answers += WalletAddResult.Added(listOf(wallet()))
+        rig.fill()
+        rig.vm.save()
+        awaitTrue("done") { rig.vm.state.value.done != null }
+        assertEquals(AddWalletDone.Usable("w-new"), rig.vm.state.value.done)
+        assertEquals(before + 1, rig.api.renews)
+        assertEquals(2, rig.api.adds.size)
+        // A renewal that fails: the refusal stands and nothing is sent again.
+        val r2 = Rig(Api().apply { renewOk = false })
+        awaitTrue("loaded") { r2.vm.state.value.loaded }
+        r2.api.answers += refusal(401, "session-proof-required")
+        r2.fill()
+        r2.vm.save()
+        awaitTrue("stopped") { r2.api.adds.isNotEmpty() && !r2.vm.state.value.saving }
+        assertEquals(1, r2.api.adds.size)
+        assertNull(r2.vm.state.value.done)
+    }
+
+    @Test
+    fun reset_onADispatchedDispatcher_dropsTheKeyCallInFlight() = runBlocking {
+        // #41 re-review (N4): off Unconfined, prove's finally runs after reset() has let go of the confirm,
+        // so reset itself must cancel the method's call.
+        val exec = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val main = exec.asCoroutineDispatcher()
+        try {
+            val api = Api().apply { cancellableKey = true; keyGate = kotlinx.coroutines.CompletableDeferred() }
+            api.answers += confirmRequired()
+            val vault = MemVault()
+            val pins = PayoutPinStore(PayoutPinStoreTest.FakePinVault(), Dispatchers.Unconfined) { 1L }
+            val store = WalletRecordStore(vault, pins, Dispatchers.Unconfined)
+            val vmScope = CoroutineScope(SupervisorJob() + main)
+            val vm = kotlinx.coroutines.withContext(main) { AddWalletViewModel(api, store, vmScope).also { it.open(1) } }
+            awaitTrue("loaded") { vm.state.value.loaded }
+            kotlinx.coroutines.withContext(main) {
+                vm.setLabel("Savings")
+                vm.setAddress(typed)
+                vm.save()
+            }
+            awaitTrue("confirm") { vm.state.value.confirm != null }
+            kotlinx.coroutines.withContext(main) { vm.confirmWithKey("passkey") }
+            awaitTrue("key asked") { api.confirmActions.isNotEmpty() }
+            kotlinx.coroutines.withContext(main) { vm.reset() }
+            awaitTrue("key call cancelled") { api.keyCancelled }
+            assertNull(vm.state.value.confirm)
+            vmScope.cancel()
+        } finally {
+            exec.shutdownNow()
+        }
+        Unit
     }
 
     @Test

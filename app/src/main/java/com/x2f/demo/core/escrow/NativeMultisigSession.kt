@@ -380,7 +380,8 @@ class NativeMultisigSession internal constructor(
      * `unsupported`. The CA bundle for an https daemon is made here ([daemonCaFile]); none: `daemon-unavailable`
      * and nothing connected (the next call asks again). Then the daemon's own network (`get_info`, which the node
      * proxy allows) must be [network] ([checkDaemonNetwork]); until it is, the wallet counts as not connected, so
-     * every daemon read asks again and nothing is read from, built on or sent to a daemon of another network.
+     * every daemon read asks again and nothing is read from, built on or sent to a daemon of another network; a
+     * refused (or unread) check also takes the wallet off that daemon natively ([MoneroNativeBridge.walletDisconnect]).
      */
     private fun connect() {
         if (connected) return
@@ -390,7 +391,15 @@ class NativeMultisigSession internal constructor(
             make() ?: throw EscrowEngineException(EscrowEngineException.DAEMON_UNAVAILABLE, "no CA bundle for the https Monero daemon")
         }
         ok(bridge.walletConnect(walletId, uri, ca), 0)
-        checkDaemonNetwork()
+        try {
+            checkDaemonNetwork()
+        } catch (e: Exception) {
+            // Refused or unread: the wallet is taken off that daemon natively (best effort; the refusal stands either
+            // way and `connected` stays false, so the next call connects and checks again). A disconnect that fails
+            // or throws never replaces the refusal.
+            runCatching { bridge.walletDisconnect(walletId) }
+            throw e
+        }
         connected = true
     }
 
@@ -833,7 +842,6 @@ internal fun isLoopbackV4(host: String): Boolean {
 private val DAEMON_ADDRESS = Regex("^(https?)://([A-Za-z0-9.\\-]+)(:[0-9]{1,5})?/?$")
 private val CANONICAL_OCTET = Regex("^(0|[1-9][0-9]{0,2})$")
 
-/** A primary (not sub-, not integrated) address of [network]: 95 base58 chars decoding to tag + 2 keys + checksum. */
 /**
  * Whether a daemon's `get_info` answer ([nettype] and its three flags) is [network]'s, every part of it: monerod
  * reports `mainnet`, `stagenet`, `testnet` or `fakechain` (regtest) and sets exactly the matching flag (none for
@@ -846,6 +854,7 @@ internal fun daemonNetworkMatches(network: MoneroNetwork, nettype: String, mainn
         MoneroNetwork.REGTEST -> nettype == "fakechain" && !mainnet && !testnet && !stagenet
     }
 
+/** A primary (not sub-, not integrated) address of [network]: 95 base58 chars decoding to tag + 2 keys + checksum. */
 internal fun isPrimaryAddress(address: String, network: MoneroNetwork): Boolean {
     if (address.length != PRIMARY_ADDRESS_CHARS) return false
     val raw = MoneroBase58.decode(address) ?: return false

@@ -104,7 +104,7 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
             passwordVault = vault.asNativeWalletPasswordVault(),
             pinStore = EscrowBackupPin(vault.asBackupPinVault()),
             ledger = EscrowBackupLedger(vault.asBackupPinVault()),
-            codes = { EscrowBackupService.heldCodes(vault.keys(LocalEscrowStore.CONFIRMED_KEY_PREFIX)) },
+            codes = { EscrowBackupService.heldCodes(vault.keys().filter { it.startsWith(LocalEscrowStore.CONFIRMED_KEY_PREFIX) }) },
             scope = viewModelScope,
         )
     }

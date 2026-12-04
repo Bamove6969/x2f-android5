@@ -1,5 +1,6 @@
 package com.x2f.demo.core.crypto
 
+import com.x2f.demo.core.escrow.MoneroBase58
 import com.x2f.demo.core.escrow.MoneroNetwork
 import com.x2f.demo.core.security.PayoutOutput
 import java.io.ByteArrayOutputStream
@@ -10,6 +11,7 @@ import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
+import org.bouncycastle.crypto.digests.KeccakDigest
 
 private const val PAYOUT_PIN_DOMAIN = "x2f:payout-pin:v1"
 private const val MODERATION_RULING_DOMAIN = "x2f:moderation-ruling:v1"
@@ -75,6 +77,31 @@ fun isValidMoneroAddress(address: String, network: MoneroNetwork = MoneroNetwork
     }
     if (!validLengthAndPrefix) return false
     return address.all { it in MONERO_BASE58_CHARS }
+}
+
+/** A decoded standard address or subaddress: network tag, spend key, view key, checksum (1 + 32 + 32 + 4). */
+private const val MONERO_DECODED_ADDRESS_LEN = 69
+private const val MONERO_CHECKSUM_LEN = 4
+
+/** The subaddress network tag (`cryptonote_config.h` `CRYPTONOTE_PUBLIC_SUBADDRESS_BASE58_PREFIX`). */
+private fun subaddressTag(network: MoneroNetwork): Int = when (network) {
+    MoneroNetwork.MAINNET, MoneroNetwork.REGTEST -> 42
+    MoneroNetwork.STAGENET -> 36
+}
+
+/**
+ * A subaddress of [network], decoded: [isValidMoneroAddress]'s structural checks, then the Base58 payload's
+ * network tag must be [network]'s subaddress tag (mainnet 42, stagenet 36) and its last 4 bytes the first 4 of
+ * Keccak-256 (Monero's `cn_fast_hash`) over the rest. A one-character typo that keeps the prefix fails here.
+ */
+fun isChecksummedMoneroSubaddress(address: String, network: MoneroNetwork = MoneroNetwork.MAINNET): Boolean {
+    if (address.length != MONERO_STANDARD_OR_SUBADDRESS_LEN || !isValidMoneroAddress(address, network)) return false
+    val raw = MoneroBase58.decode(address) ?: return false
+    if (raw.size != MONERO_DECODED_ADDRESS_LEN || (raw[0].toInt() and 0xff) != subaddressTag(network)) return false
+    val body = MONERO_DECODED_ADDRESS_LEN - MONERO_CHECKSUM_LEN
+    val hash = ByteArray(32)
+    KeccakDigest(256).apply { update(raw, 0, body) }.doFinal(hash, 0)
+    return MessageDigest.isEqual(hash.copyOf(MONERO_CHECKSUM_LEN), raw.copyOfRange(body, MONERO_DECODED_ADDRESS_LEN))
 }
 
 /**

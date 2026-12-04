@@ -314,30 +314,27 @@ const val PRICE_MOVED = "The price moved. Check the new total and tap Trade agai
 
 /** takeErrors.ts `takeRefusal` (with cantDoCodes.ts `takeCantDoText`) for a refused take. */
 fun takeRefusalText(e: Throwable?, offer: QuoteOffer): String {
-    val ex = e as? X2fApiException ?: return "The trade could not start. Try again."
+    val ex = e as? X2fApiException ?: return TAKE_GENERIC
     return takeRefusalText(ex.error.code, ex.body?.raw ?: JsonObject(emptyMap()), offer)
 }
 
-/** The same words for a refusal [code] and the fields its body carried beside it ([raw]: stage, cap, open-trade count). */
+/** takeErrors.ts `GENERIC`. */
+const val TAKE_GENERIC = "The trade could not start. Try again."
+
+/**
+ * The same words for a refusal [code] and the fields its body carried beside it ([raw]: stage, cap, open-trade
+ * count, a trade ban's reason and end, the minimum trade): a rule refusal from the text map (CantDoThat's),
+ * else the inline words.
+ */
 fun takeRefusalText(code: String, raw: JsonObject, offer: QuoteOffer): String {
-    fun str(k: String): String? = (raw[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
-    fun cap(): String? = str("capUsdCents")?.takeIf { Regex("^\\d{1,15}$").matches(it) }?.let { fiatWhole(BigInteger(it), "USD") }
-    val stage = str("stage")?.takeIf { it == "starter" || it == "building" }?.let { STAGE_NAMES.getValue(it) }
-    val maxOpen = (raw["maxOpen"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it in 1..1000 }
+    if (isCantDoCode(code)) {
+        fun str(k: String): String? = (raw[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val cap = str("capUsdCents")?.takeIf { Regex("^\\d{1,15}$").matches(it) }?.let { fiatWhole(BigInteger(it), "USD") }
+        val stage = str("stage")?.takeIf { it == "starter" || it == "building" }?.let { STAGE_NAMES.getValue(it) }
+        val maxOpen = (raw["maxOpen"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it in 1..1000 }
+        return takeCantDoText(code, TakeCantDoFacts(stage, cap, maxOpen, offer.minTrades, tradeBanOf(raw), minTradeOf(raw)))
+    }
     return when (code) {
-        "starter-limit" -> when {
-            stage == null -> "This trade is above a trading limit right now. Try a smaller amount or another offer."
-            maxOpen != null -> "Your account is on $stage limits: at most $maxOpen open ${if (maxOpen == 1) "trade" else "trades"} at once. Finish one first."
-            else -> "Your account is on $stage limits${cap()?.let { " up to $it per trade" } ?: ""}. Try a smaller amount."
-        }
-        "account-limit" -> "Your account has a limit${cap()?.let { " of $it" } ?: ""} per trade. Try a smaller amount."
-        "own-offer" -> "This is your own offer."
-        "not-enough-trades" -> "This offer needs at least ${offer.minTrades} completed ${if (offer.minTrades == 1) "trade" else "trades"}."
-        "trading-hold" -> "Your account is on a trading hold while a dispute is open, so it cannot start trades."
-        "lien" -> "Your account has a lien from a dispute, so it can't start trades until you pay back what the ruling says you owe."
-        "already-waiting" -> "You already have a trade on this offer waiting to be funded."
-        "review-pending" -> "Rate your last trade, or skip rating it, before you start a new one."
-        "offer-busy" -> "This offer can't take more trades right now. Try again later or pick another offer."
         "out-of-range" -> "That amount is outside this offer's range."
         "trading-paused" -> "Trading is paused for maintenance. Try again soon."
         "price-unavailable" -> "Price unavailable right now"
@@ -347,11 +344,36 @@ fun takeRefusalText(code: String, raw: JsonObject, offer: QuoteOffer): String {
         "lien-recovery-changed" -> "What this purchase pays to the person you owe changed. Check it and tap Trade again."
         "fee-owed-changed" -> "What this trade collects of the fee you owe from an earlier trade changed. Check it and tap Trade again."
         "ad-busy" -> "Someone is already taking this offer for that amount. Try again in a few minutes."
-        else -> if (code in OTHER_CANT_DO) "Your account cannot start this trade right now." else "The trade could not start. Try again."
+        else -> TAKE_GENERIC
     }
 }
 
-/** Rule refusals with words the quote does not port yet (team, trade ban, launch cap, minimum size): cantDoCodes.ts default. */
-private val OTHER_CANT_DO = setOf("launch-cap", "trade-ban", "below-min-trade", "member-cannot-sign", "forbidden", "owner-only")
+/**
+ * The fields of a take refusal's body that its words read ([takeRefusalText]); nothing else of the body is
+ * kept (the start hands only these back to the quote).
+ */
+val TAKE_REFUSAL_FIELDS = setOf("stage", "capUsdCents", "maxOpen", "reasonCode", "until", "minAtomic")
+
+/** [raw] cut to [TAKE_REFUSAL_FIELDS]. */
+fun takeRefusalExtra(raw: JsonObject?): JsonObject = JsonObject(raw.orEmpty().filterKeys { it in TAKE_REFUSAL_FIELDS })
+
+/**
+ * The last take's error on the quote (useTake.tsx `state.error`): an API refusal [code] (or `network`) with its
+ * [extra] fields, or [moved] (takeErrors.ts `QuoteMovedError`: the quote moved while the rate-first sheet was
+ * open). [n] is the error's identity: a second refusal with the same code is a new error (its popup opens again).
+ */
+data class TakeError(val n: Int, val code: String?, val extra: JsonObject = JsonObject(emptyMap()), val moved: Boolean = false)
+
+/** takeErrors.ts `takeCantDo`: the refusal code when a rule refused the take (CantDoThat's), else null (inline). */
+fun takeCantDo(e: TakeError?): String? = e?.code?.takeIf { !e.moved && isCantDoCode(it) }
+
+/** takeErrors.ts `takeRefusal` for a [TakeError]. */
+fun takeRefusalOf(e: TakeError, offer: QuoteOffer?): String = when {
+    e.moved -> PRICE_MOVED
+    e.code == null -> TAKE_GENERIC
+    offer != null -> takeRefusalText(e.code, e.extra, offer)
+    e.code == "price-changed" -> PRICE_MOVED
+    else -> TAKE_GENERIC
+}
 
 private val FIGURE = Regex("^\\d{1,30}$")

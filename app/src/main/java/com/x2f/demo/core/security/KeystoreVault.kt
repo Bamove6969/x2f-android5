@@ -74,8 +74,8 @@ class KeystoreVault(context: Context) {
     /** Whether an entry exists under [key], whether or not it can be decrypted. */
     fun contains(key: String): Boolean = prefs.contains(key)
 
-    /** The names of the entries under [prefix] (names only: an entry's name is never a secret, its value is). */
-    fun keys(prefix: String): List<String> = prefs.all.keys.filter { it.startsWith(prefix) }
+    /** Every key stored (names only, never a value); the local purge lists its own namespace with it. */
+    fun keys(): Set<String> = prefs.all.keys.toSet()
 
     private fun decrypt(encoded: String): String? {
         val raw = Base64.decode(encoded, Base64.NO_WRAP)

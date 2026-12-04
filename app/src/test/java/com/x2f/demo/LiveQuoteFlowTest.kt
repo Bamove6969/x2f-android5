@@ -35,6 +35,7 @@ import com.x2f.demo.model.DemoRoute
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.jsonObject
 import com.x2f.demo.core.state.LiveQuoteApi
 import com.x2f.demo.core.state.LiveQuoteViewModel
 import com.x2f.demo.core.state.PickWallet
@@ -71,6 +72,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -320,7 +322,8 @@ class LiveQuoteFlowTest {
         draft: QuoteDraft? = null,
         pendingTakes: com.x2f.demo.core.state.PendingTakes = com.x2f.demo.core.state.NoPendingTakes,
         now: () -> Long = { NOW },
-    ) = LiveQuoteViewModel(api, adSide, "ZELLE", "USD", OFFER, signedIn, records, scope, refreshMs, siteRefreshMs, draft, pendingTakes, now)
+        reviews: com.x2f.demo.core.state.ReviewApi = com.x2f.demo.core.state.NoReviews,
+    ) = LiveQuoteViewModel(api, adSide, "ZELLE", "USD", OFFER, signedIn, records, scope, refreshMs, siteRefreshMs, draft, pendingTakes, now, reviews)
 
     private fun awaitTrue(what: String, ok: () -> Boolean) = runBlocking {
         try {
@@ -465,7 +468,7 @@ class LiveQuoteFlowTest {
         cents = 34_000L
         vm.takeRefused("price-changed")
         awaitTrue("new price") { vm.view().takeQuote?.centsPerXmr == b(34_000) }
-        assertEquals("The price moved. Check the new total and tap Trade again.", vm.state.value.refusal)
+        assertEquals("The price moved. Check the new total and tap Trade again.", vm.view().refusal)
         assertTrue(api.calls.count { it.startsWith("preview") } > before)
         // The amount typed stays; the XMR it buys moves with the price.
         assertEquals(com.x2f.demo.core.state.atomicForFiat(b(41_250), b(34_000)), vm.view().takeQuote!!.amountAtomic)
@@ -532,7 +535,7 @@ class LiveQuoteFlowTest {
         awaitTrue("take quote") { vm.view().takeQuote != null }
         val prices = api.calls.count { it == "price" }
         vm.takeRefused("ad-busy")
-        assertEquals("Someone is already taking this offer for that amount. Try again in a few minutes.", vm.state.value.refusal)
+        assertEquals("Someone is already taking this offer for that amount. Try again in a few minutes.", vm.view().refusal)
         assertEquals(prices, api.calls.count { it == "price" })
         vm.close()
     }
@@ -1157,6 +1160,66 @@ class LiveQuoteFlowTest {
     }
 
     @Test
+    fun signIn_twoQuotesInTheStack_returnsToTheTopOne() {
+        // Review of #45 (nit, mutant R12): lastIndexOf, not indexOf.
+        val quote = com.x2f.demo.model.DemoRoute.LIVE_QUOTE
+        val browse = com.x2f.demo.model.DemoRoute.BROWSE
+        val start = com.x2f.demo.model.DemoRoute.LIVE_TRADE_START
+        val login = com.x2f.demo.model.DemoRoute.LOGIN
+        assertEquals(
+            listOf(browse, quote, start, quote),
+            com.x2f.demo.core.state.backStackAfterSignIn(listOf(browse, quote, start, quote, login)),
+        )
+    }
+
+    @Test
+    fun sendAway_inTheAppsScope_stillHandsOnWhenTheQuoteIsClosedFirst() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val takes = object : com.x2f.demo.core.state.PendingTakes {
+            override suspend fun remember(p: com.x2f.demo.core.state.PendingTake, now: Long): String? {
+                gate.await()
+                return "nonce-1"
+            }
+            override suspend fun claim(p: com.x2f.demo.core.state.PendingTake, resumeNonce: String, now: Long) = false
+        }
+        val quoteScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Unconfined)
+        val appScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Unconfined)
+        val vm = vm(FakeApi(), signedIn = false, scope = quoteScope, pendingTakes = takes)
+        vm.setText("412.50")
+        val sent = mutableListOf<QuoteDraft>()
+        vm.sendAway(appScope) { sent += it }
+        vm.close()
+        gate.complete(Unit)
+        assertEquals("nonce-1", sent.single().resume)
+        assertEquals("412.50", sent.single().text)
+        // In the quote's own scope (the default), a closed quote sends nothing on: why the app passes its own.
+        val gate2 = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val takes2 = object : com.x2f.demo.core.state.PendingTakes {
+            override suspend fun remember(p: com.x2f.demo.core.state.PendingTake, now: Long): String? = gate2.await().let { "n" }
+            override suspend fun claim(p: com.x2f.demo.core.state.PendingTake, resumeNonce: String, now: Long) = false
+        }
+        val vm2 = vm(FakeApi(), signedIn = false, scope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Unconfined), pendingTakes = takes2)
+        val sent2 = mutableListOf<QuoteDraft>()
+        vm2.sendAway { sent2 += it }
+        vm2.close()
+        gate2.complete(Unit)
+        assertTrue(sent2.isEmpty())
+    }
+
+    @Test
+    fun draft_keepsBackAcrossARecreation_asStringsOnly() {
+        val d = QuoteDraft(OFFER, "412.50", "fiat", W1, "n1", blockedPoster = true, back = true)
+        val fields = com.x2f.demo.core.state.quoteDraftFields(d)
+        assertEquals(d, com.x2f.demo.core.state.quoteDraftOf(fields))
+        assertEquals(d.copy(back = false), com.x2f.demo.core.state.quoteDraftOf(fields.take(6)))
+        assertFalse(fields.any { it == ADDRESS })
+        val vm = vm(FakeApi(), draft = d.copy(resume = null))
+        assertTrue(vm.state.value.back)
+        assertTrue(vm.draft().back)
+        assertFalse(vm(FakeApi(), draft = d.copy(resume = null, back = false)).state.value.back)
+    }
+
+    @Test
     fun signIn_returnsToTheQuoteItLeft_elseBrowse() {
         val r = com.x2f.demo.model.DemoRoute.entries
         val quote = com.x2f.demo.model.DemoRoute.LIVE_QUOTE
@@ -1165,6 +1228,298 @@ class LiveQuoteFlowTest {
         assertEquals(listOf(browse, quote), com.x2f.demo.core.state.backStackAfterSignIn(listOf(browse, quote, login, com.x2f.demo.model.DemoRoute.RECOVERY_CODE)))
         assertEquals(listOf(browse), com.x2f.demo.core.state.backStackAfterSignIn(listOf(com.x2f.demo.model.DemoRoute.LANDING, login)))
         assertTrue(r.isNotEmpty())
+    }
+
+    // --- the take's refusals on the quote: CantDoThat and the rate-first sheet (Quote.tsx) -----------------
+
+    /** A review API whose pending list is [lists] in turn (the last one repeats); every rating and skip works. */
+    private class Reviews(vararg lists: List<com.x2f.demo.core.state.PendingReview>) : com.x2f.demo.core.state.ReviewApi {
+        val left = ArrayDeque(lists.toList())
+        val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        override suspend fun pending() = (if (left.size > 1) left.removeFirst() else left.firstOrNull().orEmpty()).also { calls += "pending" }
+        override suspend fun ratedSide(code: String): String? = "seller"
+        override suspend fun review(code: String, input: com.x2f.demo.core.state.ReviewInput) {
+            calls += "review $code"
+        }
+        override suspend fun skip(code: String) {
+            calls += "skip $code"
+        }
+    }
+
+    private val t1 = listOf(com.x2f.demo.core.state.PendingReview("T1", "alice", null))
+
+    /** A quote ready to take, Trade tapped. */
+    private fun tapped(api: FakeApi = FakeApi(), reviews: com.x2f.demo.core.state.ReviewApi = com.x2f.demo.core.state.NoReviews, draft: QuoteDraft? = null): LiveQuoteViewModel {
+        val vm = vm(api, reviews = reviews, draft = draft)
+        vm.setText("412.50")
+        awaitTrue("quote") { vm.view().ok != null && (draft?.blockedPoster == true || vm.view().takeQuote != null) }
+        vm.tapTrade()
+        return vm
+    }
+
+    @Test
+    fun refusal_aRuleOpensCantDoThat_untilClosed_thenItsLineStaysInline() {
+        val vm = tapped()
+        vm.takeRefused("lien")
+        val v = vm.view()
+        assertEquals("lien", v.cantDo)
+        assertTrue(v.cantDoOpen)
+        assertNull("inline only once the popup is closed", v.inlineRefusal)
+        assertEquals(com.x2f.demo.core.state.CantDoSheet("This trade can't start", v.refusal!!, "lien", banNotice = true), v.cantDoSheet)
+        assertFalse(v.rateFirstOpen)
+        vm.closeCantDo()
+        assertNull(vm.view().cantDoSheet)
+        assertEquals(v.refusal, vm.view().inlineRefusal)
+        // The same refusal again is a new error: its popup opens again.
+        vm.takeRefused("lien")
+        assertTrue(vm.view().cantDoOpen)
+        assertNotNull(vm.view().cantDoSheet)
+        // Quote.tsx `setText`: a new amount leaves it shown (its popup too) until the next take.
+        vm.setText("400")
+        assertEquals(v.refusal, vm.view().refusal)
+        assertNotNull(vm.view().cantDoSheet)
+        vm.closeCantDo()
+        awaitTrue("the new amount's take") { vm.view().takeQuote?.fiatCents == b(40_000) }
+        assertEquals(v.refusal, vm.view().inlineRefusal)
+        // useTake.tsx `take`: the take clears it.
+        assertNotNull(vm.tapTrade())
+        assertNull(vm.view().refusal)
+        assertNull(vm.view().inlineRefusal)
+    }
+
+    @Test
+    fun refusal_aTapThatTakesNothing_leavesTheRefusal() {
+        // Signed out, Trade hands back no take (log in first): the refusal stays, as useTake.tsx's signed-out branch.
+        val vm = vm(FakeApi(), signedIn = false)
+        vm.setText("412.50")
+        awaitTrue("quote") { vm.view().ok != null }
+        vm.takeRefused("ad-busy")
+        assertNull(vm.tapTrade())
+        assertNotNull(vm.view().inlineRefusal)
+    }
+
+    @Test
+    fun rateFirst_aNewAmountLeavesTheSheetOpen_andItsRatingThenSaysThePriceMoved() {
+        val reviews = Reviews(t1, emptyList())
+        val vm = tapped(reviews = reviews)
+        vm.takeRefused("review-pending")
+        val sheet = vm.state.value.rateFirst!!
+        vm.setText("400")
+        assertSame("the same sheet, still open", sheet, vm.state.value.rateFirst)
+        assertTrue(vm.view().rateFirstOpen)
+        awaitTrue("the new amount's quote") { vm.view().ok?.fiatCents == b(40_000) }
+        sheet.setStars(5)
+        sheet.submit()
+        assertTrue(reviews.calls.contains("review T1"))
+        assertFalse(vm.state.value.retake)
+        assertEquals(com.x2f.demo.core.state.PRICE_MOVED, vm.view().inlineRefusal)
+        assertNull(vm.consumeRetake())
+    }
+
+    @Test
+    fun refusal_aTradeBanCarriesItsReason_andTheSheetTakesTheBansTitle() {
+        val vm = tapped()
+        vm.takeRefused("trade-ban", Json.parseToJsonElement("""{"reasonCode":"abuse","until":null,"walletAddress":"4x"}""").jsonObject)
+        val sheet = vm.view().cantDoSheet!!
+        assertEquals("You can't trade right now", sheet.shownTitle)
+        assertEquals("Your account is permanently banned from trading. Reason: Abuse of other traders. Trades you already started carry on.", sheet.body)
+        assertFalse(vm.state.value.error!!.extra.containsKey("walletAddress"))
+    }
+
+    @Test
+    fun refusal_aFaultOrAMovedPrice_isInlineAtOnce() {
+        val vm = tapped()
+        vm.takeRefused("ad-busy")
+        assertNull(vm.view().cantDo)
+        assertFalse(vm.view().cantDoOpen)
+        assertNull(vm.view().cantDoSheet)
+        assertEquals("Someone is already taking this offer for that amount. Try again in a few minutes.", vm.view().inlineRefusal)
+        vm.takeRefused("network")
+        assertEquals("The trade could not start. Try again.", vm.view().inlineRefusal)
+        assertFalse("the back line waits while a refusal shows", vm.view().backLine)
+    }
+
+    @Test
+    fun rateFirst_aReviewPendingRefusal_opensTheSheet_andClosingItLeavesTheInlineLine() {
+        val reviews = Reviews(t1)
+        val vm = tapped(reviews = reviews)
+        vm.takeRefused("review-pending")
+        val v = vm.view()
+        assertTrue(v.rateFirstOpen)
+        assertNull("no CantDoThat over the sheet", v.cantDoSheet)
+        val sheet = vm.state.value.rateFirst!!
+        assertEquals("T1", sheet.shownCard()!!.code)
+        vm.closeCantDo()
+        assertNull(vm.state.value.rateFirst)
+        assertFalse(vm.view().rateFirstOpen)
+        assertEquals(com.x2f.demo.core.state.RateFirstCopy.INLINE, vm.view().inlineRefusal)
+        // The closed sheet's work never lands.
+        sheet.skipCard()
+        assertTrue(reviews.calls.none { it.startsWith("skip") })
+    }
+
+    @Test
+    fun rateFirst_aListEmptyFromTheStart_takesNothing_andLeavesTheLine() {
+        val vm = tapped(reviews = Reviews(emptyList()))
+        vm.takeRefused("review-pending")
+        assertFalse(vm.view().rateFirstOpen)
+        assertNull(vm.state.value.rateFirst)
+        assertFalse(vm.state.value.retake)
+        assertEquals(com.x2f.demo.core.state.RateFirstCopy.INLINE, vm.view().inlineRefusal)
+    }
+
+    @Test
+    fun rateFirst_skippedAlone_clearsTheLine_andTakesNothing() {
+        val vm = tapped(reviews = Reviews(t1, emptyList()))
+        vm.takeRefused("review-pending")
+        vm.state.value.rateFirst!!.skipCard()
+        assertNull(vm.state.value.error)
+        assertNull(vm.view().inlineRefusal)
+        assertFalse(vm.state.value.retake)
+        assertNull(vm.consumeRetake())
+    }
+
+    @Test
+    fun rateFirst_aRatingAtTheQuoteTapped_takesAgainOnce() {
+        val reviews = Reviews(t1, emptyList())
+        val vm = tapped(reviews = reviews)
+        val first = vm.view().takeQuote!!
+        vm.takeRefused("review-pending")
+        val sheet = vm.state.value.rateFirst!!
+        sheet.setStars(5)
+        sheet.submit()
+        assertTrue(reviews.calls.contains("review T1"))
+        assertTrue(vm.state.value.retake)
+        assertNull(vm.state.value.error)
+        assertFalse(vm.view().rateFirstOpen)
+        assertEquals(first, vm.consumeRetake())
+        assertNull("once", vm.consumeRetake())
+    }
+
+    @Test
+    fun rateFirst_aRatingAfterThePriceMoved_takesNothing_andSaysThePriceMoved() {
+        val api = FakeApi()
+        val vm = tapped(api, reviews = Reviews(t1, emptyList()))
+        vm.takeRefused("review-pending")
+        api.price = { PriceDto("USD", "34000", 2, "2026-12-01T00:01:00.000Z", "34000") }
+        vm.refreshMarket()
+        awaitTrue("new price") { vm.view().ok?.rate == b(34_000) }
+        val sheet = vm.state.value.rateFirst!!
+        sheet.setStars(4)
+        sheet.submit()
+        assertFalse(vm.state.value.retake)
+        assertEquals(com.x2f.demo.core.state.PRICE_MOVED, vm.view().inlineRefusal)
+        assertNull(vm.view().cantDoSheet)
+        assertNull(vm.consumeRetake())
+    }
+
+    /** A rating at the quote tapped: the retake is set and waits for the screen ([LiveQuoteViewModel.consumeRetake]). */
+    private fun retakePending(api: FakeApi): Pair<LiveQuoteViewModel, com.x2f.demo.core.state.Tapped> {
+        val vm = tapped(api, reviews = Reviews(t1, emptyList()))
+        val tap = vm.state.value.tapped!!
+        vm.takeRefused("review-pending")
+        vm.state.value.rateFirst!!.neutral()
+        assertTrue(vm.state.value.retake)
+        return vm to tap
+    }
+
+    @Test
+    fun retake_thePriceMovedBetweenTheRatingAndTheScreensTake_takesNothing_andSaysThePriceMoved() {
+        val api = FakeApi()
+        val (vm, tap) = retakePending(api)
+        api.price = { PriceDto("USD", "34000", 2, "2026-12-01T00:01:00.000Z", "34000") }
+        vm.refreshMarket()
+        awaitTrue("new price") { vm.view().ok?.rate == b(34_000) }
+        assertNull(vm.consumeRetake())
+        assertFalse(vm.state.value.retake)
+        assertEquals(com.x2f.demo.core.state.PRICE_MOVED, vm.view().inlineRefusal)
+        assertEquals("the tap is never re-recorded at the moved quote", tap, vm.state.value.tapped)
+        assertNull("once", vm.consumeRetake())
+    }
+
+    @Test
+    fun retake_theAmountChangedBetweenTheRatingAndTheScreensTake_takesNothing() {
+        val api = FakeApi()
+        val (vm, tap) = retakePending(api)
+        vm.setText("400")
+        awaitTrue("the new amount's take") { vm.view().takeQuote?.fiatCents == b(40_000) }
+        assertNull(vm.consumeRetake())
+        assertEquals(com.x2f.demo.core.state.PRICE_MOVED, vm.view().inlineRefusal)
+        assertEquals(tap, vm.state.value.tapped)
+    }
+
+    @Test
+    fun retake_theSameTotalAtAnotherRate_isMovedToo() {
+        // The rate alone moved, the total typed (fiat) kept: the take would lock another rate, so nothing goes.
+        val api = FakeApi()
+        val (vm, tap) = retakePending(api)
+        assertEquals(b(41_250), tap.fiatCents)
+        api.price = { PriceDto("USD", "33100", 2, "2026-12-01T00:01:00.000Z", "33100") }
+        vm.refreshMarket()
+        awaitTrue("new price") { vm.view().ok?.rate != tap.centsPerXmr }
+        assertEquals(tap.fiatCents, vm.view().ok!!.fiatCents)
+        assertNull(vm.consumeRetake())
+        assertEquals(com.x2f.demo.core.state.PRICE_MOVED, vm.view().inlineRefusal)
+    }
+
+    @Test
+    fun retake_theQuoteUnmoved_takesAtTheTap() {
+        val (vm, tap) = retakePending(FakeApi())
+        val take = vm.consumeRetake()!!
+        assertEquals(tap.centsPerXmr, take.centsPerXmr)
+        assertEquals(tap.fiatCents, take.fiatCents)
+        assertNull(vm.view().inlineRefusal)
+    }
+
+    @Test
+    fun rateFirst_aRatingWithNoTapRecorded_isAMovedQuoteToo() {
+        val vm = vm(FakeApi(), reviews = Reviews(t1, emptyList()))
+        vm.setText("412.50")
+        awaitTrue("take quote") { vm.view().takeQuote != null }
+        vm.takeRefused("review-pending")
+        vm.state.value.rateFirst!!.neutral()
+        assertFalse(vm.state.value.retake)
+        assertEquals(com.x2f.demo.core.state.PRICE_MOVED, vm.view().inlineRefusal)
+    }
+
+    @Test
+    fun rateFirst_aRatingWhileTradeIsOff_takesNothing_andClearsTheLine() {
+        val vm = tapped(reviews = Reviews(t1, emptyList()), draft = QuoteDraft(OFFER, "", "fiat", null, blockedPoster = true))
+        assertFalse(vm.view().canTrade)
+        assertNotNull(vm.state.value.tapped)
+        vm.takeRefused("review-pending")
+        vm.state.value.rateFirst!!.neutral()
+        assertFalse(vm.state.value.retake)
+        assertNull(vm.state.value.error)
+    }
+
+    @Test
+    fun tapTrade_recordsTheRateAndTotalTapped() {
+        val vm = vm(FakeApi())
+        assertNull(vm.tapTrade())
+        assertNull("no quote, nothing tapped", vm.state.value.tapped)
+        vm.setText("412.50")
+        awaitTrue("take quote") { vm.view().takeQuote != null }
+        val q = vm.tapTrade()!!
+        assertEquals(com.x2f.demo.core.state.Tapped(q.centsPerXmr, q.fiatCents), vm.state.value.tapped)
+    }
+
+    @Test
+    fun blockRefused_closesBackToBlock() {
+        val api = FakeApi()
+        api.onBlock = { throw AddWalletTest.refusal(404, "not-found") }
+        val vm = vm(api)
+        awaitTrue("offer") { vm.view().offer != null }
+        vm.closeBlockRefused()
+        assertEquals(com.x2f.demo.core.state.BlockUi.Idle, vm.state.value.block)
+        vm.askBlock()
+        vm.block("")
+        awaitTrue("refused") { vm.state.value.block == com.x2f.demo.core.state.BlockUi.Refused }
+        vm.closeBlockRefused()
+        assertEquals(com.x2f.demo.core.state.BlockUi.Idle, vm.state.value.block)
+        vm.askBlock()
+        vm.closeBlockRefused()
+        assertEquals("only a refusal closes", com.x2f.demo.core.state.BlockUi.Asking, vm.state.value.block)
     }
 
     private val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())

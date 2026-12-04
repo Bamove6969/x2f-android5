@@ -413,3 +413,13 @@ fun quoteDraftPicking(draft: QuoteDraft?, target: LiveQuoteTarget?, walletId: St
  * quote to hand the wallet back to; anything else (the screen directory, a stale back stack) is a placeholder.
  */
 fun liveAddWalletShown(liveMode: Boolean, signedIn: Boolean, hasQuoteTarget: Boolean): Boolean = liveMode && signedIn && hasQuoteTarget
+
+/**
+ * This app's own words for [com.x2f.demo.model.DemoRoute.LIVE_ADD_WALLET] with nothing to add to (demo mode, the
+ * screen directory, a stale back stack, signed out): the route opens only from a live quote (#41 re-review).
+ */
+object AddWalletPlaceholderCopy {
+    const val TITLE = "Add a new address"
+    const val NOTICE_TITLE = "No address is being added"
+    const val NOTICE_BODY = "A new payout address is added from a live quote, while connected to a live server and signed in."
+}

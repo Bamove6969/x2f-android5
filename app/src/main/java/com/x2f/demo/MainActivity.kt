@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -179,6 +180,7 @@ import com.x2f.demo.core.state.escrowRouteGateOf
 import com.x2f.demo.core.state.tradeRoomPaneOf
 import com.x2f.demo.ui.screens.LiveTradeRoomPlaceholder
 import com.x2f.demo.ui.screens.LiveTradeStartPlaceholder
+import com.x2f.demo.ui.screens.LiveAddWalletPlaceholder
 import com.x2f.demo.ui.screens.LiveTradeStartScreen
 import com.x2f.demo.ui.screens.LiveOffersScreen
 import com.x2f.demo.ui.screens.LiveQuoteScreen
@@ -192,6 +194,12 @@ import com.x2f.demo.core.state.LiveQuoteTarget
 import com.x2f.demo.core.state.LiveQuoteViewModel
 import com.x2f.demo.core.state.asLiveQuoteApi
 import com.x2f.demo.core.state.requoteCodeOf
+import com.x2f.demo.core.state.asReviewApi
+import com.x2f.demo.core.state.asBlockedApi
+import com.x2f.demo.core.state.BlockedUsersViewModel
+import com.x2f.demo.ui.screens.LiveBlockedUsersScreen
+import com.x2f.demo.core.state.refusalExtraOf
+import com.x2f.demo.core.state.liveTradeStartReturnsToQuote
 import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -202,6 +210,8 @@ import com.x2f.demo.core.state.LiveTradeStartPane
 import com.x2f.demo.core.state.LiveTradeStartState
 import com.x2f.demo.core.state.LiveSessionKey
 import com.x2f.demo.core.state.QuoteDraft
+import com.x2f.demo.core.state.quoteDraftFields
+import com.x2f.demo.core.state.quoteDraftOf
 import com.x2f.demo.core.state.liveQuoteActive
 import com.x2f.demo.core.state.liveQuoteTargetKept
 import com.x2f.demo.core.state.liveAccountOf
@@ -319,6 +329,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
                 draft = liveQuoteDraft,
                 pendingTakes = appViewModel.pendingTakes,
+                reviews = appViewModel.endpoints.asReviewApi(),
             )
         }
     }
@@ -394,7 +405,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
             then()
             return
         }
-        vm.sendAway { d ->
+        vm.sendAway(appViewModel.viewModelScope) { d ->
             liveQuoteDraft = d
             then()
         }
@@ -423,7 +434,10 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
         val target = liveTradeStartRedirectOf(s)?.let(::liveRouteOf) ?: return@LaunchedEffect
         // useTake.tsx: a 401 goes to log in with the quote's resumeHref (a pending take), as Trade signed out.
         if (target == DemoRoute.LOGIN) {
-            sendQuoteAway { replaceBackStack(backStackAfterRedirect(backStack.toList(), target)) }
+            // Review of #45 (L): the write may land after the person has left the start; only then is log in skipped.
+            sendQuoteAway {
+                if (backStack.lastOrNull() == DemoRoute.LIVE_TRADE_START) replaceBackStack(backStackAfterRedirect(backStack.toList(), target))
+            }
         } else {
             replaceBackStack(backStackAfterRedirect(backStack.toList(), target))
         }
@@ -436,13 +450,20 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
             LiveTradeStartBack.Hold -> Unit
             LiveTradeStartBack.ToQuote -> {
                 // A moved price, lien or owed fee: the quote reads them again and shows why (Quote.tsx onTakeRefused).
-                s?.let(::requoteCodeOf)?.let { liveQuoteVm?.takeRefused(it) }
+                s?.let(::requoteCodeOf)?.let { liveQuoteVm?.takeRefused(it, refusalExtraOf(s)) }
                 appViewModel.liveTrade.releaseTradeStart()
                 tradeStartVm = null
                 popBack()
             }
             LiveTradeStartBack.ToMyTrades -> navigateRoot(DemoRoute.MY_TRADES)
         }
+    }
+    // useTake.tsx: a refused take (or a moved quote) stays on the quote, which shows why (CantDoThat, the
+    // rate-first sheet, the moved price); the start goes back to it by itself.
+    LaunchedEffect(tradeStartState, appState.liveMode) {
+        val s = tradeStartState ?: return@LaunchedEffect
+        if (!appState.liveMode || backStack.lastOrNull() != DemoRoute.LIVE_TRADE_START) return@LaunchedEffect
+        if (liveTradeStartReturnsToQuote(s)) liveTradeStartBack()
     }
     val liveTradeStartPane = liveTradeStartPaneOf(appState.liveMode, tradeStartVm != null)
     BackHandler(enabled = currentRoute == DemoRoute.LIVE_TRADE_START && liveTradeStartPane == LiveTradeStartPane.Flow) {
@@ -786,12 +807,15 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 },
                                 onBack = { popBack() },
                                 myTradeTag = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag,
+                                onBlockedUsers = { navigate(DemoRoute.BLOCKED_USERS) },
+                                // No live feedback form or ban notice on Android yet: the popups' lines stay plain text.
+                                onLink = null,
                             )
                         }
                     }
                     DemoRoute.LIVE_ADD_WALLET -> if (!liveAddWalletShown(appState.liveMode, signedIn, liveQuoteTarget != null)) {
                         // Only from a live quote, signed in (the screen directory, a stale back stack: nothing to add to).
-                        LiveTradeStartPlaceholder(onBack = { popBack() })
+                        LiveAddWalletPlaceholder(onBack = { popBack() })
                     } else {
                         val vm = rememberAddWalletViewModel(appViewModel.endpoints, appViewModel.walletRecords)
                         LaunchedEffect(addWalletSession) { vm.open(addWalletSession) }
@@ -882,8 +906,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 is TradeRoomPane.Live -> key(pane.tradeCode) {
                                     TradeRoomScreen(
                                         viewModel = remember(pane.tradeCode) { appViewModel.liveTrade.roomFor(pane.tradeCode) },
-                                        // Disputes are not available on Android yet: no button, never the demo room.
-                                        onOpenDispute = null,
+                                        confirmUser = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag,
                                     )
                                 }
                                 TradeRoomPane.PickATrade, TradeRoomPane.UnconfiguredBuild -> LiveTradeRoomPlaceholder(pane)
@@ -1013,7 +1036,20 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                         onToggleTheme = { nightTheme = it },
                         onNavigate = { route -> navigate(route) },
                     )
-                    DemoRoute.BLOCKED_USERS -> BlockedUsersScreen(onBack = { popBack() })
+                    DemoRoute.BLOCKED_USERS -> if (appState.liveMode) {
+                        // Settings, Blocked users (web Blocked.tsx): a new list for each signed-in state.
+                        val vm = remember(signedIn, appState.serverUrl) {
+                            BlockedUsersViewModel(
+                                appViewModel.endpoints.asBlockedApi(),
+                                signedIn,
+                                CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+                            )
+                        }
+                        DisposableEffect(vm) { onDispose { vm.close() } }
+                        LiveBlockedUsersScreen(vm = vm, signedIn = signedIn, onLogIn = { navigate(DemoRoute.LOGIN) }, onBack = { popBack() })
+                    } else {
+                        BlockedUsersScreen(onBack = { popBack() })
+                    }
                     DemoRoute.NEWS -> NewsScreen(onBack = { popBack() })
                     DemoRoute.FAQ -> FaqScreen(::navigate, ::popBack)
                     DemoRoute.SUPPORT -> SupportScreen(onBack = { popBack() })
@@ -1322,6 +1358,6 @@ private val LIVE_QUOTE_TARGET_SAVER = Saver<LiveQuoteTarget?, List<String>>(
 
 /** The live quote's typed amount, unit and picked wallet (and the offer they belong to), for rememberSaveable. */
 private val QUOTE_DRAFT_SAVER = Saver<QuoteDraft?, List<String>>(
-    save = { d -> d?.let { listOf(it.offerId, it.text, it.unit, it.picked.orEmpty(), it.resume.orEmpty(), if (it.blockedPoster) "1" else "") } },
-    restore = { QuoteDraft(it[0], it[1], it[2], it[3].ifEmpty { null }, it.getOrNull(4)?.ifEmpty { null }, it.getOrNull(5) == "1") },
+    save = { d -> d?.let { quoteDraftFields(it) } },
+    restore = { quoteDraftOf(it) },
 )
