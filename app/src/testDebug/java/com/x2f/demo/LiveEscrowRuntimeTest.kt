@@ -1654,8 +1654,8 @@ class LiveEscrowRuntimeTest {
     private val grown = 2 * take
 
     /** A secured trade that may grow to [grown]; the buyer's standing co-sign of a release at [take] is with its party. */
-    private suspend fun standingCosign(): Triple<Device, Device, TradeEscrowRun> {
-        dealMaxFiat = fiatCentsOf(BigInteger.valueOf(grown), rate)
+    private suspend fun standingCosign(max: Long = grown): Triple<Device, Device, TradeEscrowRun> {
+        dealMaxFiat = fiatCentsOf(BigInteger.valueOf(max), rate)
         val buyer = Device(ChatRole.BUYER)
         val seller = Device(ChatRole.SELLER)
         val (b, _, _) = setUp(buyer, seller)
@@ -2766,6 +2766,130 @@ class LiveEscrowRuntimeTest {
         open.complete(Unit)
         until("the earlier intent is back (${buyer.record()!!.intent})") { buyer.record()!!.intent?.let { it.kind == "release" && it.outcome == earlier.outcome } == true }
         assertNull(buyer.record()!!.intent!!.prior)
+    }
+
+    /** The record [run] holds in memory (reflection: TradeEscrowRun.current()). */
+    private fun memoryOf(run: TradeEscrowRun): EscrowRunRecord =
+        TradeEscrowRun::class.java.getDeclaredMethod("current").apply { isAccessible = true }.invoke(run) as EscrowRunRecord
+
+    /** Changes the record [run] holds in memory, as its own code would (reflection: TradeEscrowRun.mutate()). */
+    private fun mutateRun(run: TradeEscrowRun, change: (EscrowRunRecord) -> EscrowRunRecord) {
+        TradeEscrowRun::class.java.getDeclaredMethod("mutate", Function1::class.java).apply { isAccessible = true }.invoke(run, change)
+    }
+
+    /**
+     * The buyer's standing co-sign at the take amount (its party took release A, uncommitted), with a rebind to [grown]
+     * (release B) as saved before its hand-off reached the party: the prior is A, the bound B. The API shows the take
+     * amount, so no tick hands B over (cosignPolicy refuses it there) and nothing takes the prior: it stays untaken.
+     */
+    private suspend fun liveUntakenRebind(max: Long = grown): Triple<Device, Device, TradeEscrowRun> {
+        val (buyer, seller, b) = standingCosign(max)
+        val a = buyer.record()!!.intent!!.outcome!!
+        assertEquals(a.toOutcome(), partyOf(b)?.acceptedOutcome())
+        mutateRun(b) {
+            it.copy(
+                intent = it.intent!!.copy(outcome = releaseAt(grown), done = false),
+                releasePrior = ReleasePriorRecord(take.toString(), a),
+                releaseBoundAtomic = grown.toString(),
+                releaseRebound = true,
+            )
+        }
+        delay(400) // ticks over it: nothing hands B over, the party keeps A
+        val r = memoryOf(b)
+        assertEquals(a, r.releasePrior?.outcome)
+        assertFalse(r.releaseRebindRefused)
+        assertEquals(a.toOutcome(), partyOf(b)?.acceptedOutcome())
+        return Triple(buyer, seller, b)
+    }
+
+    /**
+     * Mutant R2 (rebindRefused for any outcome): a ruling the party refused ("already signed" for the seller's release
+     * it committed to) while a rebind is untaken gives the earlier intent back, and is never taken for a refused rebind:
+     * only a seller-built, buyer-co-signed release is (web rebindRefused).
+     */
+    @Test
+    fun aRefusedRulingWhileARebindIsUntakenIsNeverTakenForARefusedRebind() = bounded {
+        val (buyer, seller, b) = liveUntakenRebind()
+        val rebound = memoryOf(b).intent!!
+        seller.runtime.closeAll() // away while disputed: it never co-signs the ruling
+        val ch = channelOf(b)!!
+        val open = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val holding = java.util.concurrent.atomic.AtomicBoolean()
+        ch.settleGate = { o -> if (o.builder == ChatRole.MOD && holding.compareAndSet(false, true)) open.await() }
+        state = "disputed"
+        val escrow = b.status.value.escrowAddress!!
+        ruling = signedRuling(escrow, "seller", disputePayouts(SettlementKind.DISPUTE_SELLER), modKey)
+        advance(1_000)
+        until("the ruling's hand-off is held") { holding.get() }
+        val saved = buyer.record()!!
+        assertEquals("ruling", saved.intent!!.kind)
+        assertEquals(rebound.outcome, saved.intent.prior?.outcome)
+        assertNotNull(saved.releasePrior)
+        assertFalse(saved.releaseRebindRefused)
+        // Meanwhile the seller releases at the take amount and the buyer's party (holding A) signs it: committed.
+        state = "secured"
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(acceptedAtomic = take.toString(), paidSeen = true))
+        val s = seller.restart()
+        until("seller ready again") { s.status.value.escrowAddress != null }
+        ledger.refuseSubmit = true // the release stays open
+        s.act(EscrowRunAction.Release)
+        until("the buyer's party committed to the seller's release", 25_000) { partyOf(b)?.committedBuilder() == ChatRole.SELLER }
+        seller.runtime.closeAll()
+        state = "released"
+        settling = null
+        open.complete(Unit)
+        until("the rebound intent is back (${buyer.record()!!.intent})") { buyer.record()!!.intent?.let { it.kind == "release" && it.outcome == rebound.outcome } == true }
+        delay(400) // the closed ticks after it
+        val r = buyer.record()!!
+        assertFalse("a refused ruling is not a refused rebind", r.releaseRebindRefused)
+        assertEquals(take.toString(), r.releasePrior?.boundAtomic)
+        assertFalse(memoryOf(b).releaseRebindRefused)
+    }
+
+    /**
+     * Mutant B8 (two rebinds at once): the party takes the rebound release B after this tick's priorTaken() and before
+     * its mayRebindUp(). With the prior still set the tick binds nothing more (one rebind at a time); the next tick drops
+     * the prior and only then moves the bound on to C.
+     */
+    @Test
+    fun aRebindThePartyTookMidTickIsNotReboundAgainUntilItsPriorIsDropped() = bounded {
+        val c = 3 * take
+        val (_, _, b) = liveUntakenRebind(max = c)
+        val a = memoryOf(b).releasePrior!!.outcome
+        val rebound = memoryOf(b).intent!!.outcome!!
+        ledger.fund(BigInteger.valueOf(escrowPlan(c, "seller").first - funds))
+        ledger.mine(12)
+        until("this device's size grew to C") { memoryOf(b).sizeAtomic == c.toString() }
+        val entries = java.util.concurrent.atomic.AtomicInteger()
+        val inWindow = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val go = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val next = kotlinx.coroutines.CompletableDeferred<EscrowRunRecord>()
+        b.rebindGate = { amount ->
+            if (amount == BigInteger.valueOf(c)) {
+                when (entries.incrementAndGet()) {
+                    1 -> {
+                        inWindow.complete(Unit)
+                        go.await()
+                    }
+                    2 -> next.complete(memoryOf(b))
+                }
+            }
+        }
+        viewAmount = c
+        inWindow.await()
+        // In the window: priorTaken() already ran (the party held A), and now the party takes B.
+        assertEquals(a, memoryOf(b).releasePrior?.outcome)
+        channelOf(b)!!.settle(rebound.toOutcome()!!)
+        assertEquals(rebound.toOutcome(), partyOf(b)?.acceptedOutcome())
+        go.complete(Unit)
+        // The next tick, at the same point (after its own priorTaken() dropped the prior): still bound to B.
+        val r = next.await()
+        assertEquals("no second rebind in the tick the prior was still set", grown.toString(), r.releaseBoundAtomic)
+        assertEquals(rebound, r.intent?.outcome)
+        b.rebindGate = null
+        // Then that tick moves the bound on to C, and the party takes it.
+        until("rebound to C") { memoryOf(b).releaseBoundAtomic == c.toString() }
+        until("the party took C (prior dropped)") { memoryOf(b).releasePrior == null }
     }
 
     private fun signedRuling(escrow: String, winner: String, to: List<Payout>, key: ChatIdentity): JsonObject {
