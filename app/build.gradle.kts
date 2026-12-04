@@ -127,6 +127,10 @@ dependencies {
     // the same code runs on the device and in plain JVM unit tests. 1.79: Ed25519 verify fix CVE-2024-30172.
     implementation("org.bouncycastle:bcprov-jdk18on:1.79")
 
+    // The seller's funding QR code (ui/screens/SellerFundQr.kt): ZXing core's QR encoder only (Apache-2.0, pure Java,
+    // no GMS / ML Kit, no Android UI module). The web uses qrcode-generator the same way (level M, smallest version).
+    implementation("com.google.zxing:core:3.5.3")
+
     // Ktor HTTP Client (OkHttp engine) for @x2f/api
     val ktorVersion = "2.3.12"
     implementation("io.ktor:ktor-client-core:$ktorVersion")

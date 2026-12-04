@@ -217,6 +217,11 @@ data class EscrowRunStatus(
      * pay form.
      */
     val restitution: Restitution? = null,
+    /**
+     * The seller's funding (web TradeFund `planOf(escrow.deal, …)`): escrowPlan over the VERIFIED attested deal and the
+     * seller's attested lien recovery and owed fee, set with [escrowAddress]; null for the buyer and before then.
+     */
+    val sellerFunding: SellerFundingFacts? = null,
 ) {
     /** Web EscrowStatus `paymentInstructions`: the text only when it is the attested one. */
     val paymentInstructions: String? get() = instructions?.takeIf { it.ok }?.text
@@ -535,7 +540,21 @@ class TradeEscrowRun internal constructor(
 
     private fun current(): EscrowRunRecord = synchronized(recLock) { rec }
 
-    private suspend fun persist() = saveLock.withLock { if (!forgotten) withContext(deps.ioDispatcher) { runStore.save(current()) } }
+    private suspend fun persist() = saveLock.withLock {
+        if (forgotten) return@withLock
+        val snap = current()
+        withContext(deps.ioDispatcher) { runStore.save(snap) }
+        saved = snap
+    }
+
+    /**
+     * The record as last stored. Web `doneUnsaved` (apps/web/src/escrow/runtime.ts on main: declared at L549, set
+     * around the saves that make an intent `done` in settle() L1405-L1407 and afterClose() L1788/L1871, read by
+     * refresh() L1483 `if (i?.done && !this.doneUnsaved) return this.set('done')`).
+     * Android keeps the stored snapshot instead of a flag, so the same rule covers every path: [refresh] shows DONE or
+     * SETTLED_WITHOUT_DEVICE only once the record that says so is stored, never from memory before its save.
+     */
+    @Volatile private var saved: EscrowRunRecord? = null
 
     // ── the run (web run()) ──────────────────────────────────────────
 
@@ -549,6 +568,7 @@ class TradeEscrowRun internal constructor(
             sizeAtomic = deal.takeAmountAtomic,
             fundedSeen = false,
         ).also { r -> runStore.save(r) } // the identity is stored before it is ever registered
+        saved = rec // as loaded or just stored
         // Web run(): a record stopped for good stays stopped; an escrow-failed alarm for an unproven settlement stays
         // shown, but the run goes on (read-only: [tickLocked] does nothing but the proof) for its recheck window.
         current().failed?.let { failed ->
@@ -751,7 +771,7 @@ class TradeEscrowRun internal constructor(
             return fail("escrow-failed")
         }
         derived = address
-        _status.update { it.copy(escrowAddress = address.address) }
+        _status.update { it.copy(escrowAddress = address.address, sellerFunding = if (role == ChatRole.SELLER) sellerFundingOf(a.terms) else null) }
         set(EscrowRunPhase.READY)
         tickNow()
     }
@@ -822,7 +842,8 @@ class TradeEscrowRun internal constructor(
             if (afterClose(c, f, v)) return
             // Web tick: a closed trade's tick goes on past afterClose (on a view that matches), so a rebind the party
             // took still drops its prior and a refused one still hands the prior back; nothing else is settled here.
-            if (derived != null && viewMatches(v) && instructionsAttested(v)) {
+            // Not during a recheck (web tick `if (this.inRecheck()) return this.refresh()`): it re-proves the close only.
+            if (!alarm && derived != null && viewMatches(v) && instructionsAttested(v)) {
                 if (priorTaken()) persist()
                 resumePrior()
             }
@@ -1172,7 +1193,8 @@ class TradeEscrowRun internal constructor(
             forgotten = true
             try {
                 // The confirmed trade first (#44 review): a forget cut short never leaves a trade that opens with no run.
-                deps.localStore.forget(code)
+                // A vault that cannot remove it keeps the whole trade: nothing else of it goes either.
+                if (!deps.localStore.forget(code)) return@withLock
                 withContext(deps.ioDispatcher) {
                     deps.vault.erase(EscrowRunStore.KEY_PREFIX + code)
                     deps.vault.erase(PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow"))
@@ -1745,8 +1767,9 @@ class TradeEscrowRun internal constructor(
                 restitution = restitutionNow(),
             )
         }
-        if (i?.done == true && derived != null) set(EscrowRunPhase.DONE)
-        else if (r.settledWithoutDevice && derived != null) set(EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+        val s = saved
+        if (i?.done == true && s?.intent?.done == true && derived != null) set(EscrowRunPhase.DONE)
+        else if (r.settledWithoutDevice && s?.settledWithoutDevice == true && derived != null) set(EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
         else if (derived != null && _status.value.phase == EscrowRunPhase.SIGNING && synchronized(inflight) { inflight.isEmpty() }) set(EscrowRunPhase.READY)
     }
 
