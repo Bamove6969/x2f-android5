@@ -63,6 +63,8 @@ import com.x2f.demo.core.security.detectSensitiveText
 import com.x2f.demo.core.state.LiveChatMessage
 import com.x2f.demo.core.state.LiveTradeUiState
 import com.x2f.demo.core.state.LiveTradeViewModel
+import com.x2f.demo.core.state.PaymentProofResult
+import com.x2f.demo.core.state.PaymentProofRules
 import com.x2f.demo.core.state.ReleaseGate
 import com.x2f.demo.core.state.RulingCheck
 import com.x2f.demo.core.state.RulingSummary
@@ -561,6 +563,7 @@ fun TradeRoomScreen(
         onOpenDispute = onOpenDispute,
         modifier = modifier,
         onDraftReturned = viewModel::onReturnedDraftTaken,
+        onSendPaymentProof = viewModel::onSendPaymentProof,
     )
 }
 
@@ -579,6 +582,8 @@ fun TradeRoomLiveContent(
     modifier: Modifier = Modifier,
     /** The composer took back the [TradeRoomUi.returnedDraft] with this token. */
     onDraftReturned: (token: Long) -> Unit = {},
+    /** The payment-proof form's "Send proof" (tx ID, tx key, then the outcome). */
+    onSendPaymentProof: (txHash: String, txKey: String, done: (PaymentProofResult) -> Unit) -> Unit = { _, _, _ -> },
 ) {
     val x2f = LocalX2fColors.current
     Column(
@@ -746,6 +751,10 @@ fun TradeRoomLiveContent(
             is TradeRoomRulingUi.Verified -> LiveStatusCard(title = "RULING · VERIFIED", headline = r.headline, detail = r.detail, tint = x2f.good)
             is TradeRoomRulingUi.Unverified -> LiveStatusCard(title = "RULING · NOT VERIFIED", headline = "Ruling refused on this device", detail = r.detail, tint = x2f.danger)
         }
+
+        // Web DisputeRuling: the ruling orders the seller to send the XMR back; keyed by the trade so a new trade never
+        // inherits a typed key.
+        ui.paymentProof?.let { payTo -> key(ui.code) { PaymentProofForm(payTo, onSendPaymentProof) } }
 
         // Never a confirm card without the address it asks about.
         val payoutGlance = ui.payoutGlance
@@ -989,6 +998,98 @@ private fun LiveChatPanel(ui: TradeRoomUi, onSendChat: (String, Boolean?) -> Uni
                     Text("Send", fontWeight = FontWeight.SemiBold)
                 }
             }
+        }
+    }
+}
+
+/**
+ * Web TxProofForm: after sending the XMR the seller types the transaction ID and key its wallet shows, and X2F checks
+ * the payment on its node. The fields live in [remember] only, never rememberSaveable: the tx key is a secret and must
+ * never reach a Bundle; the key field uses a password keyboard so the IME neither suggests nor learns it.
+ */
+@Composable
+internal fun PaymentProofForm(
+    payTo: TradeRoomPaymentProofUi,
+    onSend: (txHash: String, txKey: String, done: (PaymentProofResult) -> Unit) -> Unit,
+) {
+    val x2f = LocalX2fColors.current
+    var hash by remember { mutableStateOf("") }
+    var txKey by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var sent by remember { mutableStateOf<PaymentProofResult.Sent?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val done = sent
+    if (done != null) {
+        LiveNotice(text = done.text, tint = x2f.good)
+        return
+    }
+    val ready = PaymentProofRules.ready(hash, txKey)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = x2f.monero,
+        unfocusedBorderColor = x2f.line.copy(alpha = 0.3f),
+        focusedContainerColor = x2f.surface,
+        unfocusedContainerColor = x2f.surface,
+        focusedTextColor = x2f.ink,
+        unfocusedTextColor = x2f.ink,
+    )
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = x2f.surface,
+        border = BorderStroke(1.dp, x2f.line.copy(alpha = 0.28f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(text = "Send the XMR, then prove it", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = x2f.ink)
+            Text(text = "Send exactly ${payTo.amountXmr} XMR to the buyer's address for this trade:", fontSize = 13.sp, color = x2f.inkMuted)
+            Text(text = payTo.address, fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = x2f.ink)
+            Text(text = "Your wallet shows the transaction ID and the transaction key once the XMR is sent.", fontSize = 13.sp, color = x2f.inkMuted)
+            OutlinedTextField(
+                value = hash,
+                onValueChange = { hash = it },
+                label = { Text("Transaction ID", fontSize = 12.sp) },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = fieldColors,
+            )
+            OutlinedTextField(
+                value = txKey,
+                onValueChange = { txKey = it },
+                label = { Text("Transaction key", fontSize = 12.sp) },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = fieldColors,
+            )
+            Button(
+                onClick = {
+                    if (ready && !busy) {
+                        busy = true
+                        error = null
+                        onSend(hash, txKey) { r ->
+                            busy = false
+                            when (r) {
+                                is PaymentProofResult.Sent -> {
+                                    sent = r
+                                    hash = ""
+                                    txKey = ""
+                                }
+                                is PaymentProofResult.Refused -> error = r.text
+                            }
+                        }
+                    }
+                },
+                enabled = ready && !busy,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = x2f.monero, contentColor = x2f.onMonero),
+            ) {
+                Text("Send proof", fontWeight = FontWeight.SemiBold)
+            }
+            error?.let { Text(text = it, fontSize = 13.sp, color = x2f.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) }
         }
     }
 }

@@ -147,6 +147,7 @@ class LiveTradeViewModelTest {
     @Volatile private var tradeJson = tradeView(role = "buyer", state = "secured")
     @Volatile private var envelopesJson = """{"envelopes":[],"more":false}"""
     @Volatile private var rulingJson: String? = null
+    @Volatile private var disputeJson: String? = null
     @Volatile private var tradeStatus = HttpStatusCode.OK
     @Volatile private var tradeError = ""
 
@@ -173,6 +174,7 @@ class LiveTradeViewModelTest {
                 path == "/v1/trades/$CODE/chat" -> respond("""{"chat":"chat1","role":"buyer"}""", HttpStatusCode.OK, json)
                 path == "/v1/chats/chat1/envelopes" && req.method == HttpMethod.Post -> respond("""{"id":"e9"}""", HttpStatusCode.Created, json)
                 path == "/v1/chats/chat1/envelopes" -> respond(envelopesJson, HttpStatusCode.OK, json)
+                path == "/v1/trades/$CODE/dispute" -> disputeJson?.let { respond(it, HttpStatusCode.OK, json) } ?: respond("""{"error":"not-found"}""", HttpStatusCode.NotFound, json)
                 path == "/v1/trades/$CODE/ruling-statement" ->
                     rulingJson?.let { respond(it, HttpStatusCode.OK, json) } ?: respond("", HttpStatusCode.NoContent)
                 else -> respond("""{"error":"not-found"}""", HttpStatusCode.NotFound, json)
@@ -878,6 +880,39 @@ class LiveTradeViewModelTest {
         CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
         FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, escrowRuns = runs,
     )
+
+    private fun disputeWith(outcome: String) = """{"incidentId":"i1","openedBy":"buyer","reason":"paid","openedAt":"t","afterRefund":true,"goalAt":"t","replyDueAt":"t","round":1,"status":"ruled","ruling":{"round":1,"outcome":"$outcome","reason":"r","moderatorName":"m","ruledAt":"t"},"serverNow":"t"}"""
+
+    @Test
+    fun theSellersPaymentProofIsSentOnlyWhileTheFormIsDue() {
+        tradeJson = tradeView(role = "seller", state = "disputed")
+        disputeJson = disputeWith("seller-sends-xmr")
+        val sent = java.util.Collections.synchronizedList(mutableListOf<Triple<String, String, String>>())
+        val sender = com.x2f.demo.core.state.PaymentProofSender { code, h, k -> sent += Triple(code, h, k); "accepted" }
+        val restitution = com.x2f.demo.core.state.Restitution(BUYER_PAYOUT, java.math.BigInteger(AMOUNT.toString()))
+        val run = FakeRun(EscrowRunStatus(phase = EscrowRunPhase.DONE, role = "seller", restitution = restitution))
+        val vm = LiveTradeViewModel(
+            CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
+            FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, escrowRuns = FakeRuns(run), proofSender = sender,
+        )
+        loaded(vm)
+        awaitState(vm, "the form is due") { it.paymentProofDue }
+        val hash = "ab".repeat(32)
+        val key = "cd".repeat(32)
+        assertEquals(com.x2f.demo.core.state.PaymentProofResult.Sent("accepted"), runBlocking { vm.sendPaymentProof(hash.uppercase(), key) })
+        assertEquals(listOf(Triple(CODE, hash, key)), sent.toList())
+        // Not due (no verified target; another outcome): nothing is sent.
+        run.status.value = run.status.value.copy(restitution = null)
+        awaitState(vm, "no target") { !it.paymentProofDue }
+        assertTrue(runBlocking { vm.sendPaymentProof(hash, key) } is com.x2f.demo.core.state.PaymentProofResult.Refused)
+        run.status.value = run.status.value.copy(restitution = restitution)
+        disputeJson = disputeWith("no-action")
+        vm.refresh()
+        awaitState(vm, "another outcome") { it.disputeOutcome == "no-action" && !it.paymentProofDue }
+        assertTrue(runBlocking { vm.sendPaymentProof(hash, key) } is com.x2f.demo.core.state.PaymentProofResult.Refused)
+        assertEquals(1, sent.size)
+        assertFalse(vm.state.value.toString().contains(key))
+    }
 
     @Test
     fun aRoomWithARunShowsItTakesThePromptThroughItAndStopsItOnTeardown() {

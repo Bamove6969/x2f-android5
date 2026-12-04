@@ -462,6 +462,13 @@ data class TradeViewDto(
     /** The seller's view only, when this trade funds the seller's lien. */
     val sellerLienRecoveryAtomic: String? = null,
     val txHash: String? = null,
+    /**
+     * Settled-without-device proof (web adapters.ts): the API recorded this trade's settle after the settled
+     * statement shipped. Kept raw: only a JSON `true` counts ([settledStatementExpected]); anything else, or none,
+     * is false (it can only add to what the device expects by itself).
+     */
+    @kotlinx.serialization.SerialName("settledStatementExpected")
+    val settledStatementExpectedJson: JsonElement? = null,
     val takenAt: String,
     val setupBy: String? = null,
     val fundBy: String? = null,
@@ -497,6 +504,10 @@ data class TradeViewDto(
     @kotlinx.serialization.Transient
     val instructionsMalformed: Boolean = paymentInstructionsJson != null && paymentInstructionsJson !is kotlinx.serialization.json.JsonNull &&
         instructionsText(paymentInstructionsJson) == null
+
+    /** Web adapters.ts `settledStatementExpected === true`: a JSON boolean true only. */
+    val settledStatementExpected: Boolean
+        get() = (settledStatementExpectedJson as? kotlinx.serialization.json.JsonPrimitive)?.let { !it.isString && it.content == "true" } == true
 
     /** Web adapters.ts `securedSeen`: the escrow has been secured per the view (`securedAt` set). */
     val securedSeen: Boolean get() = securedAt != null
@@ -560,7 +571,10 @@ data class TradeWalletRequest(
 
 /** `POST /v1/trades/:code/payment-proof` body. */
 @Serializable
-data class PaymentProofRequest(val txHash: String, val txKey: String)
+data class PaymentProofRequest(val txHash: String, val txKey: String) {
+    /** The tx key is a secret of the seller's payment: never in a log. */
+    override fun toString(): String = "PaymentProofRequest(<redacted>)"
+}
 
 /** `POST /v1/trades/:code/payment-proof` answer: 200 `accepted`, 202 `pending-confirmations`. */
 @Serializable
@@ -1380,6 +1394,24 @@ class TradesApi internal constructor(private val t: X2fTransport) {
      */
     suspend fun attestation(code: String): ChatAttestationDto =
         t.get(seg("v1", "trades", code, "attestation"), ChatAttestationDto.serializer())
+
+    /**
+     * `GET /v1/trades/:code/after-refund-statement`: the moderation service's signed after-refund statement (untrusted
+     * until verified on-device, core/security/AfterRefundStatementVerifier.kt), or null on 204.
+     */
+    suspend fun afterRefundStatement(code: String): RulingStatementEnvelopeDto? {
+        val answer = t.exchange(HttpMethod.Get, seg("v1", "trades", code, "after-refund-statement"))
+        return if (answer.status == 204 || answer.text.isBlank()) null else t.decode(RulingStatementEnvelopeDto.serializer(), answer)
+    }
+
+    /**
+     * `GET /v1/trades/:code/settled-statement`: the moderation service's signed settled statement (untrusted until
+     * verified on-device, core/security/SettledStatementVerifier.kt), or null on 204 (none stored yet).
+     */
+    suspend fun settledStatement(code: String): RulingStatementEnvelopeDto? {
+        val answer = t.exchange(HttpMethod.Get, seg("v1", "trades", code, "settled-statement"))
+        return if (answer.status == 204 || answer.text.isBlank()) null else t.decode(RulingStatementEnvelopeDto.serializer(), answer)
+    }
 
     /** `GET /v1/trades/:code/ruling-statement`: the signed statement, or null on 204 (no ruling statement yet). */
     suspend fun rulingStatement(code: String): RulingStatementEnvelopeDto? {

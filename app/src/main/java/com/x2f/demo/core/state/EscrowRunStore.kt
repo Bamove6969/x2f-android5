@@ -93,6 +93,19 @@ data class EscrowRunRecord(
      * state past securing). From then on every view must carry the payment instructions, whatever a later one says.
      */
     val securedSeen: Boolean = false,
+    /**
+     * Web EscrowRecord `settledWithoutDevice`: the trade was closed by the other two parties and this device proved
+     * it (settled statement verified, its tx proven on this device's own daemon: core/escrow/SettledProof.kt).
+     */
+    val settledWithoutDevice: Boolean = false,
+    /** Web EscrowRecord `failed`: `escrow-failed` once a settlement could not be proven (kept across restarts). */
+    val failed: String? = null,
+    /** Web `settledRecheckFrom`: when that alarm was raised (ms); the proof is rechecked for SettledProof.RECHECK_WINDOW_MS. */
+    val settledRecheckFrom: Long? = null,
+    /** Web `settledRecoveredAt`: when a recheck proved the settlement after all (ms). */
+    val settledRecoveredAt: Long? = null,
+    /** Web `afterRefundRound` (review p4t22 residual (a)): the highest after-refund round verified here; a lower one never shows the pay form. */
+    val afterRefundRound: Int? = null,
 ) {
     override fun toString(): String = "EscrowRunRecord(code=$code, role=$role, registered=$registered, attested=${attestation != null}, intent=${intent?.kind})"
 

@@ -317,6 +317,8 @@ data class EscrowRunView(
     val paymentInstructions: String? = null,
     /** Web EscrowStatus `instructionsMismatch`: the server showed other instructions (or method); warn, never show them. */
     val instructionsMismatch: Boolean = false,
+    /** Web EscrowStatus `restitution` (seller): the after-refund pay form's target, only from a statement verified here. */
+    val restitution: Restitution? = null,
 ) {
     override fun toString(): String =
         "EscrowRunView(phase=$phase, error=$error, refusal=$refusal, ready=${escrowAddress != null}, instructionsMismatch=$instructionsMismatch)"
@@ -324,7 +326,7 @@ data class EscrowRunView(
     companion object {
         fun of(s: EscrowRunStatus) = EscrowRunView(
             s.phase, s.error, s.retryable, s.refusal, s.escrowAddress, s.receivedAtomic, s.confirmedAtomic, s.amountAtomic, s.fiatCents,
-            s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner, s.paymentInstructions, s.instructionsMismatch,
+            s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner, s.paymentInstructions, s.instructionsMismatch, s.restitution,
         )
     }
 }
@@ -390,7 +392,17 @@ data class LiveTradeUiState(
      * peers confirmed and EscrowAddressCheck committed (the web's funding screen shows only that one).
      */
     val escrowRun: EscrowRunView? = null,
+    /**
+     * The dispute's latest ruling outcome as the API shows it (`GET /v1/trades/:code/dispute`), read for the seller of a
+     * trade with a dispute mark; null otherwise. It only selects the pay form: the form's address and amount come from
+     * [EscrowRunView.restitution] alone (attested terms and a statement verified on this device).
+     */
+    val disputeOutcome: String? = null,
 ) {
+    /** DisputeRuling.tsx proofDue: the seller's payment-proof form shows. */
+    val paymentProofDue: Boolean
+        get() = PaymentProofRules.proofDue(disputeOutcome, trade?.role, escrowRun?.restitution, trade?.amountAtomic)
+
     /** The buyer marks paid once the escrow is secured and nothing in [markPaidBlock] holds it. */
     val canMarkPaid: Boolean get() = trade?.role == ROLE_BUYER && trade.state == "secured" && markPaidBlock == null && sessionProblem == null
 }
@@ -473,6 +485,8 @@ class LiveTradeViewModel(
      * and [closeEscrow] stops it on teardown. Null (or no run for the trade): the room's earlier path.
      */
     private val escrowRuns: EscrowRunSource? = null,
+    /** `POST /v1/trades/:code/payment-proof` (the seller's proof of a `seller-sends-xmr` payment). */
+    private val proofSender: PaymentProofSender = api.asPaymentProofSender(),
 ) : ViewModel() {
 
     private val code = tradeCode.trim()
@@ -590,6 +604,22 @@ class LiveTradeViewModel(
         scope.launch { release(confirmFinish) }
     }
 
+    /**
+     * The payment-proof form's "Send proof" ([PaymentProofRules]); [done] gets the outcome on the main scope. The tx key
+     * is passed through, never kept here.
+     */
+    fun onSendPaymentProof(txHash: String, txKey: String, done: (PaymentProofResult) -> Unit) {
+        scope.launch { done(sendPaymentProof(txHash, txKey)) }
+    }
+
+    /** Sends the seller's proof only while the form is due; reloads after the API took it. */
+    suspend fun sendPaymentProof(txHash: String, txKey: String): PaymentProofResult {
+        if (!_state.value.paymentProofDue) return PaymentProofResult.Refused("not-due", PaymentProofRules.proofRefusalText("wrong-state"))
+        val r = PaymentProofs.send(proofSender, code, txHash, txKey)
+        if (r is PaymentProofResult.Sent) refresh()
+        return r
+    }
+
     /** "Yes, it's my wallet" on the payout prompt; [promptToken] is the [LiveTradeUiState.payoutPromptToken] it showed. */
     fun onConfirmPayout(promptToken: String) {
         scope.launch { confirmPayout(promptToken) }
@@ -624,6 +654,23 @@ class LiveTradeViewModel(
     private suspend fun applyTradeLocked(trade: TradeViewDto) {
         _state.update { it.copy(trade = trade) }
         updateEscrowView(trade)
+        loadDisputeOutcome(trade)
+    }
+
+    /** The seller of a disputed trade (web DisputeScreen): the latest ruling's outcome, for the pay form only. */
+    private suspend fun loadDisputeOutcome(trade: TradeViewDto) {
+        val outcome = if (trade.role == ROLE_SELLER && trade.dispute != null) {
+            try {
+                api.disputes.get(code).ruling?.outcome
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _state.value.disputeOutcome // kept on a failed re-read, as the web keeps its last view
+            }
+        } else {
+            null
+        }
+        _state.update { it.copy(disputeOutcome = outcome) }
     }
 
     private suspend fun fetchTrade(): TradeViewDto? = try {
