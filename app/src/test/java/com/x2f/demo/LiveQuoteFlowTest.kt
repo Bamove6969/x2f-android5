@@ -19,6 +19,7 @@ import com.x2f.demo.core.state.QuoteDraft
 import com.x2f.demo.core.state.TradeGate
 import com.x2f.demo.core.state.canTrade
 import com.x2f.demo.core.state.checkedWalletsOf
+import com.x2f.demo.core.state.WALLET_RECORDS_RESET_FAILED
 import kotlinx.coroutines.asCoroutineDispatcher
 import com.x2f.demo.core.state.WALLET_RECORDS_RESET_CONFIRM
 import com.x2f.demo.core.state.WALLET_RECORDS_UNREADABLE
@@ -681,6 +682,82 @@ class LiveQuoteFlowTest {
         // A corrupt entry is unreadable for good: the confirmed reset clears it.
         assertTrue(storeOf(vault).resetUnreadable())
         assertFalse(vault.map.containsKey(WalletRecordStore.KEY))
+    }
+
+    @Test
+    fun walletRecords_anAddressTypedWhileTheReadFails_winsOverTheVaultsOldEntryForThatId() = runBlocking {
+        val vault = MemVault()
+        val old = addr('B', "XYZ123")
+        storeOf(vault).recordTypedAddress(W1, old)
+        // The person types another address for W1 while the vault cannot be read: kept in memory only.
+        val store = storeOf(vault)
+        vault.failReads = true
+        val typedNow = addr('C', "QWE789")
+        assertTrue(runCatching { store.recordTypedAddress(W1, typedNow) }.isFailure)
+        // Reads work again: a list naming W1 with the vault's old address is a swap (memory first, as the web).
+        vault.failReads = false
+        val c = store.check()
+        assertFalse(c.matchesRecord(W1, old))
+        assertTrue(c.matchesRecord(W1, typedNow))
+    }
+
+    @Test
+    fun walletRecords_aStagedAddressTypedWhileTheReadFails_stillCatchesItsLookAlike() = runBlocking {
+        val vault = MemVault()
+        storeOf(vault).recordTypedAddress(W1, addr('B', "XYZ123"))
+        val store = storeOf(vault)
+        vault.failReads = true
+        val staged = addr('D', "QQQ999")
+        assertTrue(runCatching { store.recordStagedAddress(staged) }.isFailure)
+        vault.failReads = false
+        val c = store.check()
+        assertFalse(c.matchesRecord(W3, addr('E', "QQQ999")))
+        assertTrue(c.matchesRecord(W3, staged))
+    }
+
+    /** Records whose check and reset answer as told, counting the resets asked of them. */
+    private class ScriptedRecords : WalletRecords {
+        @Volatile var unreadable = false
+        @Volatile var resetFails = false
+        val resets = java.util.concurrent.atomic.AtomicInteger()
+        override suspend fun check(): RecordCheck {
+            if (unreadable) throw WalletRecordsUnreadable("wallet records undecryptable")
+            return RecordCheck { _, _ -> true }
+        }
+        override suspend fun resetUnreadable(): Boolean {
+            resets.incrementAndGet()
+            if (resetFails) error("keystore")
+            unreadable = false
+            return true
+        }
+    }
+
+    @Test
+    fun vm_theResetIsAskedOnlyWhileUnreadable_andAFailedResetSaysSoUntilAReloadWorks() = runBlocking {
+        val records = ScriptedRecords()
+        val vm = vm(FakeApi(), records = records, scope = CoroutineScope(SupervisorJob() + Dispatchers.Default))
+        awaitTrue("wallets") { vm.state.value.wallets is QuoteLoad.Ready }
+        // Readable: the quote never asks the store to reset (its own guard aside).
+        vm.resetWalletRecords()
+        delay(50)
+        assertEquals(0, records.resets.get())
+        vm.close()
+
+        records.unreadable = true
+        records.resetFails = true
+        val vm2 = vm(FakeApi(), records = records, scope = CoroutineScope(SupervisorJob() + Dispatchers.Default))
+        awaitTrue("unreadable") { vm2.state.value.walletRecordsUnreadable }
+        vm2.resetWalletRecords()
+        awaitTrue("reset failed") { vm2.state.value.walletRecordsResetFailed }
+        assertEquals(1, records.resets.get())
+        assertEquals(QuoteLoad.Failed, vm2.state.value.wallets)
+        assertTrue(WALLET_RECORDS_RESET_FAILED.contains("could not be reset"))
+        records.resetFails = false
+        vm2.resetWalletRecords()
+        awaitTrue("wallets ready") { vm2.state.value.wallets is QuoteLoad.Ready }
+        assertFalse(vm2.state.value.walletRecordsResetFailed)
+        assertFalse(vm2.state.value.walletRecordsUnreadable)
+        vm2.close()
     }
 
     @Test
