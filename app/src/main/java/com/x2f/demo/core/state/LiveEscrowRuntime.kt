@@ -285,6 +285,9 @@ class EscrowRuntimeDeps(
  * ([TradeEscrowStarter]). Runs live in children of [scope].
  */
 class LiveEscrowRuntime(private val deps: EscrowRuntimeDeps, private val scope: CoroutineScope) : EscrowRunSource {
+    /** The network the runs check escrow addresses against ([EscrowRuntimeDeps.network]). */
+    val network: MoneroNetwork get() = deps.network
+
     private val lock = Mutex()
 
     /**

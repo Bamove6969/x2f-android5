@@ -343,7 +343,7 @@ class EscrowDaemonConfigTest {
         }
         // Each part of the answer must agree: a nettype with another network's flag, or no flag, is refused too.
         for (answer in listOf(
-            listOf("stagenet", "1", "0", "0"), listOf("stagenet", "0", "0", "0"), listOf("stagenet", "0", "1", "1"),
+            listOf("stagenet", "1", "0", "0"), listOf("stagenet", "1", "0", "1"), listOf("stagenet", "0", "0", "0"), listOf("stagenet", "0", "1", "1"),
             listOf("mainnet", "0", "0", "1"), listOf("testnet", "0", "1", "0"), listOf("fakechain", "0", "0", "0"),
         )) {
             val bridge = FakeWallet2Bridge().apply { daemonNetwork = answer }

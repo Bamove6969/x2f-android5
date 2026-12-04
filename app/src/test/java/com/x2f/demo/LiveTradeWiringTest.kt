@@ -610,12 +610,16 @@ class LiveTradeWiringTest {
             assertNull(config.toString(), g.escrowRuns)
             assertSame(config.toString(), com.x2f.demo.core.state.EscrowNotConfiguredRuns, g.roomEscrowRuns)
             assertNull(g.tradeStarter)
+            // The room the graph makes shows that state (web RUNTIME_FAILED), never the wallet-direct path.
+            val vm = g.roomFor(CODE)
+            await(vm, "the stopped escrow") { vm.state.value.escrowRun?.error == "escrow-failed" }
             g.close()
         }
-        // Runnable: the rooms act through the party.
+        // Runnable: the rooms act through the party, on the build's network.
         val ok = graph(relay.copy(daemon = daemon), party)
         assertNotNull(ok.escrowRuns)
         assertSame(ok.escrowRuns, ok.roomEscrowRuns)
+        assertEquals(com.x2f.demo.core.escrow.MoneroNetwork.STAGENET, ok.escrowRuns!!.network)
         ok.close()
         // An incomplete build opens no live room at all (UnconfiguredBuild pane); no party vault: no escrow state here.
         for ((config, pv) in listOf(relay.copy(daemon = daemon, modSigningPublicHex = "") to party, relay.copy(daemon = daemon) to null)) {
