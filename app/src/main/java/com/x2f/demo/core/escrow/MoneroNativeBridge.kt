@@ -111,7 +111,11 @@ interface MoneroNativeBridge {
      */
     fun walletCreate(walletId: String, networkType: Int, password: ByteArray): NativeCallResult = v2Missing()
 
-    /** wallet2 `load("", password, keys, cache)` from [walletSave]'s buffers; `BAD_SAVED_SESSION` when they do not open. */
+    /**
+     * wallet2 `load("", password, keys, cache)` from [walletSave]'s buffers; `BAD_SAVED_SESSION` when they do not open.
+     * An empty [cacheData] (v7) opens the wallet from its keys only (a restored backup; wallet2 then starts from an
+     * empty chain and rescans); empty keys are refused.
+     */
     fun walletOpen(
         walletId: String,
         networkType: Int,
@@ -431,9 +435,10 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
     /**
      * Must equal `X2F_MONERO_CONTRACT_VERSION` in `x2f_monero_jni.cpp`. v2 added the multisig session calls, v3 the
      * settlement calls (and real describe / sign), v4 the tx-key proof reads (outgoing, get_tx_key, check_tx_key), v5
-     * the daemon network read (get_info) every connect checks, v6 the disconnect from a daemon that check refuses.
+     * the daemon network read (get_info) every connect checks, v6 the disconnect from a daemon that check refuses, v7
+     * the keys-only [walletOpen] (an empty cache: a trade restored from a backup).
      */
-    const val CONTRACT_VERSION = 6
+    const val CONTRACT_VERSION = 7
 
     private val state: NativeLoadState by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { load() }
 
