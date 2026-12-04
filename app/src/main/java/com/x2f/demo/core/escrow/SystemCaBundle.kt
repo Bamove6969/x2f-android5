@@ -44,9 +44,10 @@ object SystemCaBundle {
      * verification (closed).
      */
     fun write(dir: File, entries: Map<String, X509Certificate> = platformEntries()): String? {
-        val text = pem(entries)
-        if (text.isEmpty()) return null
         return try {
+            // Inside the try: a certificate that cannot be encoded is no bundle, never an exception to the caller.
+            val text = pem(entries)
+            if (text.isEmpty()) return null
             dir.mkdirs()
             val target = File(dir, FILE_NAME)
             val tmp = File(dir, "$FILE_NAME.tmp")
@@ -62,4 +63,26 @@ object SystemCaBundle {
     }
 
     private const val SYSTEM_PREFIX = "system:"
+}
+
+/**
+ * The CA bundle path for an https node proxy, made on first use: [NativeMultisigSession] asks for it when a wallet
+ * first connects, on the wallet lane (never the main thread, and never for a wallet that is not connected). A path,
+ * once made, is kept for the process; a failed make (null or an exception) is not kept, so the next connect makes it
+ * again. One instance is shared by every session of an engine.
+ */
+class MemoCaFile(private val make: () -> String?) : () -> String? {
+    @Volatile private var made: String? = null
+
+    @Synchronized
+    override fun invoke(): String? {
+        made?.let { return it }
+        val path = try {
+            make()
+        } catch (_: Exception) {
+            null
+        }
+        if (path != null) made = path
+        return path
+    }
 }

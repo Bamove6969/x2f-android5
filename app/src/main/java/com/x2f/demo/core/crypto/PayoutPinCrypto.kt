@@ -1,5 +1,6 @@
 package com.x2f.demo.core.crypto
 
+import com.x2f.demo.core.escrow.MoneroNetwork
 import com.x2f.demo.core.security.PayoutOutput
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -32,18 +33,44 @@ private val ED25519_X509_PREFIX: ByteArray = byteArrayOf(
 )
 
 /**
- * Structural validator for Monero mainnet addresses:
- * - 95-character Base58 standard address starting with `4`
- * - 95-character Base58 subaddress starting with `8`
- * - 106-character Base58 integrated address starting with `4`
+ * The first Base58 character of each address kind on [network]: the encoded network byte (Monero
+ * `cryptonote_config.h`), as the web's `apps/api/src/wallets/address.ts` checks it through
+ * `MoneroUtils.isValidAddress(address, networkType)`.
  *
- * Rejects any character outside the Monero Base58 alphabet (including `0`, `O`, `I`, `l`,
- * whitespace, and punctuation).
+ * | network | standard (tag) | subaddress (tag) | integrated (tag) |
+ * |---|---|---|---|
+ * | mainnet | `4` (18) | `8` (42) | `4` (19) |
+ * | stagenet | `5` (24) | `7` (36) | `5` (25) |
+ *
+ * Regtest wallets use the mainnet format ([MoneroNetwork.REGTEST]).
  */
-fun isValidMoneroAddress(address: String): Boolean {
+class MoneroAddressPrefixes private constructor(val standard: Char, val subaddress: Char, val integrated: Char) {
+    companion object {
+        private val MAINNET = MoneroAddressPrefixes('4', '8', '4')
+        private val STAGENET = MoneroAddressPrefixes('5', '7', '5')
+
+        fun of(network: MoneroNetwork): MoneroAddressPrefixes = when (network) {
+            MoneroNetwork.MAINNET, MoneroNetwork.REGTEST -> MAINNET
+            MoneroNetwork.STAGENET -> STAGENET
+        }
+    }
+}
+
+/**
+ * Structural validator for Monero addresses of [network] (the build's network, `-Px2f.moneroNetwork`;
+ * [MoneroAddressPrefixes]):
+ * - 95-character Base58 standard address (mainnet `4`, stagenet `5`)
+ * - 95-character Base58 subaddress (mainnet `8`, stagenet `7`)
+ * - 106-character Base58 integrated address (mainnet `4`, stagenet `5`)
+ *
+ * An address of another network is refused. Rejects any character outside the Monero Base58 alphabet
+ * (including `0`, `O`, `I`, `l`, whitespace, and punctuation).
+ */
+fun isValidMoneroAddress(address: String, network: MoneroNetwork = MoneroNetwork.MAINNET): Boolean {
+    val p = MoneroAddressPrefixes.of(network)
     val validLengthAndPrefix = when (address.length) {
-        MONERO_STANDARD_OR_SUBADDRESS_LEN -> address[0] == '4' || address[0] == '8'
-        MONERO_INTEGRATED_ADDRESS_LEN -> address[0] == '4'
+        MONERO_STANDARD_OR_SUBADDRESS_LEN -> address[0] == p.standard || address[0] == p.subaddress
+        MONERO_INTEGRATED_ADDRESS_LEN -> address[0] == p.integrated
         else -> false
     }
     if (!validLengthAndPrefix) return false

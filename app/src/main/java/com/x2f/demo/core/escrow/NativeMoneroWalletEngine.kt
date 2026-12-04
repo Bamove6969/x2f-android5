@@ -134,8 +134,11 @@ class NativeMoneroWalletEngine(
      * native call; setup never needs it.
      */
     private val daemonUri: String? = null,
-    /** PEM CA bundle for an https [daemonUri] (native OpenSSL has no CA store on Android); see [MoneroNativeBridge.walletConnect]. */
-    private val daemonCaFile: String? = null,
+    /**
+     * The PEM CA bundle for an https [daemonUri] (native OpenSSL has no CA store on Android; see
+     * [MoneroNativeBridge.walletConnect]), asked for on the wallet lane when a session first connects. Null: none.
+     */
+    private val daemonCaFile: (() -> String?)? = null,
     /**
      * How long a create/open, and the close after a failed one, wait for the native wallet thread (real time; each
      * bound applies once, so a cancelled create/open can take up to twice this). Tests shorten it.

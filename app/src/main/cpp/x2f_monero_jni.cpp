@@ -65,7 +65,7 @@ extern "C" {
 namespace {
 
 // Must equal JniMoneroNativeBridge.CONTRACT_VERSION in Kotlin.
-constexpr jint X2F_MONERO_CONTRACT_VERSION = 4;
+constexpr jint X2F_MONERO_CONTRACT_VERSION = 5;
 
 constexpr const char* kNotBuiltMessage =
     "x2f_monero was built without wallet2; native Monero escrow is unavailable in this build";
@@ -1383,6 +1383,28 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeCheckTxKey(
     });
 #else
     (void)walletId; (void)txHash; (void)txKeyHex; (void)addresses;
+    return notBuilt(env);
+#endif
+}
+
+// v5. monerod /get_info through the connected wallet (X2F's node proxy allows it): the daemon's network, which Kotlin
+// checks against the wallet's at every connect before any other daemon read. OK fields: nettype ("mainnet",
+// "stagenet", "testnet" or "fakechain"), then mainnet, testnet, stagenet ("0"/"1"). No daemon connected or no OK
+// answer: DAEMON_UNAVAILABLE.
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeDaemonInfo(JNIEnv* env, jclass, jstring walletId) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        if (s.wallet->is_offline()) return err(env, "DAEMON_UNAVAILABLE", "no daemon connected");
+        cryptonote::COMMAND_RPC_GET_INFO::request req = AUTO_VAL_INIT(req);
+        cryptonote::COMMAND_RPC_GET_INFO::response res = AUTO_VAL_INIT(res);
+        if (!s.wallet->invoke_http_json("/get_info", req, res) || res.status != CORE_RPC_STATUS_OK) {
+            return err(env, "DAEMON_UNAVAILABLE", "daemon info: no OK answer");
+        }
+        return ok(env, {res.nettype, res.mainnet ? "1" : "0", res.testnet ? "1" : "0", res.stagenet ? "1" : "0"});
+    });
+#else
+    (void)walletId;
     return notBuilt(env);
 #endif
 }

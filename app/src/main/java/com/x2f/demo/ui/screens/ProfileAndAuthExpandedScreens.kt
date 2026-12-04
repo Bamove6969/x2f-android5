@@ -69,7 +69,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.x2f.demo.core.crypto.computePayoutPinHash
+import com.x2f.demo.core.crypto.MoneroAddressPrefixes
 import com.x2f.demo.core.crypto.isValidMoneroAddress
+import com.x2f.demo.core.escrow.EscrowDaemonConfig
+import com.x2f.demo.core.escrow.MoneroNetwork
 import com.x2f.demo.model.DemoRoute
 import com.x2f.demo.ui.components.X2fAvatar
 import com.x2f.demo.ui.components.X2fBadgePill
@@ -1866,12 +1869,18 @@ fun SetupPgpChallengeScreen(
 fun SetupWalletScreen(
     onNavigate: (DemoRoute) -> Unit,
     onBack: () -> Unit,
+    /** The build's Monero network (`-Px2f.moneroNetwork`); mainnet when the build names none. */
+    network: MoneroNetwork = EscrowDaemonConfig.buildNetwork(),
 ) {
     val x2f = LocalX2fColors.current
     var address by remember { mutableStateOf("") }
     val trimmed = address.trim()
 
-    val isValid = isValidMoneroAddress(trimmed)
+    val isValid = isValidMoneroAddress(trimmed, network)
+    val prefixes = MoneroAddressPrefixes.of(network)
+    val std = prefixes.standard
+    val sub = prefixes.subaddress
+    val netName = network.name.lowercase(java.util.Locale.ROOT)
     val invalidBase58Chars = remember(trimmed) {
         trimmed.filter { it !in MONERO_BASE58_ALPHABET }.toSet()
     }
@@ -1890,25 +1899,25 @@ fun SetupWalletScreen(
     }
 
     val validationText = when {
-        trimmed.isEmpty() -> "Starts with 4 (primary/integrated) or 8 (subaddress), 95 or 106 Base58 chars"
+        trimmed.isEmpty() -> "Starts with $std (primary/integrated) or $sub (subaddress), 95 or 106 Base58 chars"
         hasInvalidBase58 -> {
             val badSample = invalidBase58Chars.take(4).joinToString(", ") { ch ->
                 if (ch.isWhitespace()) "space" else "'$ch'"
             }
             "Invalid Monero Base58 char(s): $badSample (0, O, I, l and symbols disallowed)"
         }
-        !isValid && trimmed.firstOrNull() != '4' && trimmed.firstOrNull() != '8' ->
-            "Monero mainnet addresses must start with 4 or 8"
-        !isValid && trimmed.length == 106 && trimmed.firstOrNull() != '4' ->
-            "106-character integrated addresses must start with 4"
+        !isValid && trimmed.firstOrNull() != std && trimmed.firstOrNull() != sub ->
+            "Monero $netName addresses must start with $std or $sub"
+        !isValid && trimmed.length == 106 && trimmed.firstOrNull() != prefixes.integrated ->
+            "106-character integrated addresses must start with ${prefixes.integrated}"
         !isValid ->
             "Length is ${trimmed.length} (expected 95 standard/subaddress or 106 integrated)"
         trimmed.length == 106 ->
-            "Valid Monero integrated address (4...) · Base58 verified"
-        trimmed.startsWith("8") ->
-            "Valid Monero subaddress (8...) · Base58 verified"
+            "Valid Monero integrated address (${prefixes.integrated}...) · Base58 verified"
+        trimmed.first() == sub ->
+            "Valid Monero subaddress ($sub...) · Base58 verified"
         else ->
-            "Valid Monero primary address (4...) · Base58 verified"
+            "Valid Monero primary address ($std...) · Base58 verified"
     }
 
     val validationTint = when {

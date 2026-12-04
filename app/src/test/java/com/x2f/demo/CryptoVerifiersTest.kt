@@ -184,6 +184,33 @@ class CryptoVerifiersTest {
         }
     }
 
+    @Test
+    fun isValidMoneroAddressTakesEachNetworksOwnPrefixes() {
+        val net = com.x2f.demo.core.escrow.MoneroNetwork.STAGENET
+        val main = com.x2f.demo.core.escrow.MoneroNetwork.MAINNET
+        // The web's known-good primary addresses (apps/api/src/wallets/address.ts KNOWN_GOOD).
+        val webMainnet = "45jbUykptBnFdRdx6S1dYkY8pjefaP2B58TAP6QkBiRXPeMWEJQaN2sjHgyThrvPehRjCgZsLLwhNTZQxLcuW1U97m3N3vS"
+        val webStagenet = "53dxXP3XQ8XG2xyKwxE71xMz3twFhBZXXbgPpuhXe8SgQAaqqWhXfnQRv9mLjhiWrZWZbpm9iJtw3D9Z4geYNMVGLfbcDiA"
+        val stagenet = listOf(webStagenet, "5" + "A".repeat(94), "7" + "B".repeat(94), "5" + "C".repeat(105))
+        val mainnet = listOf(webMainnet, validStandardAddress, validSubaddress, validIntegratedAddress)
+        for (a in stagenet) {
+            assertTrue("stagenet accepts $a", isValidMoneroAddress(a, net))
+            assertFalse("mainnet refuses $a", isValidMoneroAddress(a, main))
+            assertFalse("the default is mainnet: $a", isValidMoneroAddress(a))
+        }
+        for (a in mainnet) {
+            assertTrue("mainnet accepts $a", isValidMoneroAddress(a, main))
+            assertTrue("the default is mainnet: $a", isValidMoneroAddress(a))
+            assertFalse("stagenet refuses $a", isValidMoneroAddress(a, net))
+            // Regtest wallets use the mainnet format.
+            assertTrue(isValidMoneroAddress(a, com.x2f.demo.core.escrow.MoneroNetwork.REGTEST))
+        }
+        // Stagenet integrated addresses start with 5 only; testnet (9, A, B) is no app network.
+        for (bad in listOf("7" + "C".repeat(105), "9" + "A".repeat(94), "A" + "A".repeat(105), "B" + "A".repeat(94), "5" + "0".repeat(94), "5" + "A".repeat(93))) {
+            assertFalse(bad, isValidMoneroAddress(bad, net))
+        }
+    }
+
     // --- Payout Pin Hash ---
 
     @Test

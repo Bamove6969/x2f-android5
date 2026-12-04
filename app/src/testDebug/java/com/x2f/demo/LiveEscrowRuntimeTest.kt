@@ -287,7 +287,12 @@ class LiveEscrowRuntimeTest {
     }
 
     /** One phone: its vault and pins survive restarts (a new runtime over the same stores is a new process). */
-    private inner class Device(val role: ChatRole, val dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default, proofs: Boolean = false) {
+    private inner class Device(
+        val role: ChatRole,
+        val dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default,
+        proofs: Boolean = false,
+        val network: com.x2f.demo.core.escrow.MoneroNetwork = com.x2f.demo.core.escrow.MoneroNetwork.MAINNET,
+    ) {
         val vault = Vault()
         val pinVault = PayoutPinStoreTest.FakePinVault()
         val pins = PayoutPinStore(pinVault, Dispatchers.Unconfined) { now }
@@ -312,6 +317,7 @@ class LiveEscrowRuntimeTest {
                 transports = EscrowTransportFactory { channel, r, _, _ -> relay.open(channel, r).also { onOpen?.invoke(channel) } },
                 modSigningPublicHex = modKey.signPublic,
                 feeWallets = fees,
+                network = network,
                 pollMs = 40,
                 rulingPollMs = 40,
                 partyResendMs = 40,
@@ -467,6 +473,22 @@ class LiveEscrowRuntimeTest {
         assertEquals(EscrowRunPhase.READY, b.status.value.phase)
         // Nothing secret in the run record's text form, and nothing plaintext outside the vault (one store).
         assertTrue(buyer.vault.values.keys.any { it.startsWith("escrow_run_v1_") })
+    }
+
+    @Test
+    fun theEscrowAddressIsCheckedAgainstTheBuildsNetwork() = runBlocking {
+        // The staging wallets derive a mainnet address: a device built for stagenet refuses to commit it.
+        val buyer = Device(ChatRole.BUYER, network = com.x2f.demo.core.escrow.MoneroNetwork.STAGENET)
+        val seller = Device(ChatRole.SELLER)
+        val b = buyer.run()
+        val s = seller.run()
+        until("both registered") { registered.size == 2 }
+        Moderator().also { it.start() }
+        until("seller ready, buyer stopped (${b.status.value})") { s.status.value.escrowAddress != null && b.status.value.phase == EscrowRunPhase.ERROR }
+        assertEquals("escrow-failed", b.status.value.error)
+        assertEquals(null, b.status.value.escrowAddress)
+        assertEquals(null, LocalEscrowStore(buyer.vault).read(code))
+        assertEquals('4', s.status.value.escrowAddress!![0])
     }
 
     @Test
