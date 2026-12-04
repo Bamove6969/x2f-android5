@@ -1365,7 +1365,8 @@ fun StaffPaySetupScreen(
     var saved by remember { mutableStateOf(false) }
 
     val trimmed = subaddress.trim()
-    val isValid = trimmed.length == 95 && trimmed.first() == sub && com.x2f.demo.core.crypto.isValidMoneroAddress(trimmed, network)
+    // Decoded: the network tag and the Keccak checksum, not only the prefix and the alphabet.
+    val isValid = com.x2f.demo.core.crypto.isChecksummedMoneroSubaddress(trimmed, network)
 
     Column(
         modifier = Modifier
