@@ -338,13 +338,26 @@ class DisputeRoomTest {
         assertEquals("buyer", r.escrowWinner)
         assertTrue(r.sellerRestitution)
         assertFalse(verifiedFactsOf(base.copy(trade = trade(role = "buyer"), escrowRun = run), null).sellerRestitution)
+        // Run mode: the run's verified statement pays this device's own confirmed address, so its ending shows.
+        val buyerRoom = base.copy(trade = trade(role = "buyer"), escrowRun = run.copy(rulingPaysOwnEnd = "w9Qa"))
+        val f = verifiedFactsOf(buyerRoom, "abcd")
+        assertTrue(f.paysThisDevice)
+        assertEquals("w9Qa", f.ownAddressEnd)
+        assertEquals(RulingTrust.Shown("w9Qa"), DisputeRoomRules.rulingTrust(dispute(ruling = ruling("release-to-buyer")), "buyer", f))
+        // A run whose statement pays elsewhere: no destination.
+        assertFalse(verifiedFactsOf(base.copy(trade = trade(role = "buyer"), escrowRun = run), "abcd").paysThisDevice)
+        assertEquals(RulingTrust.Shown(null), DisputeRoomRules.rulingTrust(dispute(ruling = ruling("release-to-buyer")), "buyer", verifiedFactsOf(base.copy(trade = trade(role = "buyer"), escrowRun = run), "abcd")))
+        // The room's own check, when it ran, decides (not the run).
+        val own = verifiedFactsOf(buyerRoom.copy(ruling = RulingCheck.Verified(RulingSummary("buyer", 1, false))), "abcd")
+        assertFalse(own.paysThisDevice)
+        assertEquals("abcd", own.ownAddressEnd)
     }
 
     @Test
-    fun theDestinationNamesTheWalletAppAndSaysSentOnceExecuted() {
-        val d = dispute(ruling = ruling(walletApp = "cake"))
-        assertEquals("Goes to Cake Wallet, address ending …k3Fz.", DisputeRoomRules.destinationLine(d, false, "k3Fz"))
-        assertEquals("Sent to your wallet, address ending …k3Fz.", DisputeRoomRules.destinationLine(dispute(ruling = ruling(walletApp = "zzz")), true, "k3Fz"))
+    fun theDestinationNeverNamesTheApisWalletAppAndSaysSentOnceExecuted() {
+        // The API's walletApp ("cake") is not verified on this device: always "your wallet".
+        assertEquals("Goes to your wallet, address ending …k3Fz.", DisputeRoomRules.destinationLine(false, "k3Fz"))
+        assertEquals("Sent to your wallet, address ending …k3Fz.", DisputeRoomRules.destinationLine(true, "k3Fz"))
     }
 
     // ----- The appeal --------------------------------------------------------------------------
@@ -353,15 +366,15 @@ class DisputeRoomTest {
     fun theAppealWindowIsOpenStrictlyBeforeItsDeadlineOnTheServerClock() {
         val until = t("2026-12-06T12:00:00.000Z")
         val d = dispute(status = "ruled", ruling = ruling())
-        assertEquals(Appeal.Open(until, 48), DisputeRoomRules.appeal(d, "buyer", "sam", until - 1))
-        assertEquals(Appeal.Closed("6 Dec 2026, 12:00 UTC"), DisputeRoomRules.appeal(d, "buyer", "sam", until))
-        assertEquals(Appeal.Open(until, 72), DisputeRoomRules.appeal(d.copy(appealWindowH = 72), "seller", "sam", until - 1))
-        assertEquals(Appeal.Open(until, DisputeRoomRules.APPEAL_WINDOW_H), DisputeRoomRules.appeal(d.copy(appealWindowH = 0), "seller", "sam", 0))
-        assertEquals(Appeal.Final, DisputeRoomRules.appeal(d.copy(status = "final"), "buyer", "sam", 0))
-        assertEquals(Appeal.Final, DisputeRoomRules.appeal(dispute(status = "ruled", ruling = ruling(appealUntil = null)), "buyer", "sam", 0))
-        assertEquals(Appeal.Final, DisputeRoomRules.appeal(dispute(status = "final", ruling = ruling(round = 2, appealUntil = null)), "buyer", "sam", 0))
-        assertEquals(Appeal.Final, DisputeRoomRules.appeal(dispute(), "buyer", "sam", 0))
-        assertEquals(Appeal.Final, DisputeRoomRules.appeal(dispute(status = "ruled", ruling = ruling(appealUntil = "nonsense")), "buyer", "sam", 0))
+        assertEquals(Appeal.Open(until, 48), DisputeRoomRules.appeal(d, "buyer", "sam", until - 1, null))
+        assertEquals(Appeal.Closed("6 Dec 2026, 12:00 UTC"), DisputeRoomRules.appeal(d, "buyer", "sam", until, null))
+        assertEquals(Appeal.Open(until, 72), DisputeRoomRules.appeal(d.copy(appealWindowH = 72), "seller", "sam", until - 1, null))
+        assertEquals(Appeal.Open(until, DisputeRoomRules.APPEAL_WINDOW_H), DisputeRoomRules.appeal(d.copy(appealWindowH = 0), "seller", "sam", 0, null))
+        assertEquals(Appeal.Final, DisputeRoomRules.appeal(d.copy(status = "final"), "buyer", "sam", 0, null))
+        assertEquals(Appeal.Final, DisputeRoomRules.appeal(dispute(status = "ruled", ruling = ruling(appealUntil = null)), "buyer", "sam", 0, null))
+        assertEquals(Appeal.Final, DisputeRoomRules.appeal(dispute(status = "final", ruling = ruling(round = 2, appealUntil = null)), "buyer", "sam", 0, null))
+        assertEquals(Appeal.Final, DisputeRoomRules.appeal(dispute(), "buyer", "sam", 0, null))
+        assertEquals(Appeal.Final, DisputeRoomRules.appeal(dispute(status = "ruled", ruling = ruling(appealUntil = "nonsense")), "buyer", "sam", 0, null))
     }
 
     @Test
@@ -372,26 +385,45 @@ class DisputeRoomTest {
                 "Appeal sent. A second moderator will look at it. If they overturn the ruling, you get a lien until you pay the trade's XMR back.",
                 "Your appeal is waiting for an independent reviewer.",
             ),
-            DisputeRoomRules.appeal(mine, "buyer", "sam", 0),
+            DisputeRoomRules.appeal(mine, "buyer", "sam", 0, "release-to-buyer"),
         )
         assertEquals(
             Appeal.Sent(
                 "sam appealed. A second moderator will look at it. If they overturn the ruling, the other trader gets a lien until they pay the trade's XMR back.",
                 "The appeal is waiting for an independent reviewer.",
             ),
-            DisputeRoomRules.appeal(mine, "seller", "sam", 0),
+            DisputeRoomRules.appeal(mine, "seller", "sam", 0, "release-to-buyer"),
         )
         assertEquals(
             "Appeal sent. A second moderator will look at it. The XMR has already moved; if they overturn the ruling, the other trader gets a lien until they pay it back.",
-            DisputeRoomRules.appealSentText(dispute(ruling = ruling(executedAt = NOW), appeal = AppealMarkDto("seller", NOW)), "seller", "sam"),
+            DisputeRoomRules.appealSentText(dispute(ruling = ruling(executedAt = NOW), appeal = AppealMarkDto("seller", NOW)), "seller", "sam", "release-to-buyer"),
         )
         assertEquals(
             "sam appealed. A second moderator will look at it. The XMR has already moved; if they overturn the ruling, you get a lien until you pay it back.",
-            DisputeRoomRules.appealSentText(dispute(ruling = ruling(executedAt = NOW), appeal = AppealMarkDto("seller", NOW)), "buyer", "sam"),
+            DisputeRoomRules.appealSentText(dispute(ruling = ruling(executedAt = NOW), appeal = AppealMarkDto("seller", NOW)), "buyer", "sam", "release-to-buyer"),
         )
-        assertEquals("Appeal sent. A second moderator will decide.", DisputeRoomRules.appealSentText(dispute(afterRefund = true, ruling = ruling("no-action"), appeal = AppealMarkDto("buyer", NOW)), "buyer", "sam"))
-        assertEquals("Appeal sent. A second moderator will look at it.", DisputeRoomRules.appealSentText(dispute(ruling = ruling("no-action"), appeal = AppealMarkDto("buyer", NOW)), "buyer", "sam"))
-        assertNull((DisputeRoomRules.appeal(mine.copy(appealWaiting = false), "buyer", "sam", 0) as Appeal.Sent).waiting)
+        assertEquals("Appeal sent. A second moderator will decide.", DisputeRoomRules.appealSentText(dispute(afterRefund = true, ruling = ruling("no-action"), appeal = AppealMarkDto("buyer", NOW)), "buyer", "sam", "no-action"))
+        assertEquals("Appeal sent. A second moderator will look at it.", DisputeRoomRules.appealSentText(dispute(ruling = ruling("no-action"), appeal = AppealMarkDto("buyer", NOW)), "buyer", "sam", "no-action"))
+        assertNull((DisputeRoomRules.appeal(mine.copy(appealWaiting = false), "buyer", "sam", 0, null) as Appeal.Sent).waiting)
+    }
+
+    @Test
+    fun anAppealInSaysNothingOfAnOutcomeThisDeviceDidNotVerify() {
+        // The API says the XMR moved to the buyer; this device verified nothing (Pending) or another winner (Refused).
+        val d = dispute(status = "appealed", ruling = ruling(executedAt = NOW), appeal = AppealMarkDto("seller", NOW))
+        for (trust in listOf(RulingTrust.Pending, RulingTrust.Refused("outcome-differs"), RulingTrust.Refused("bad-signature"))) {
+            val outcome = DisputeRoomRules.verifiedOutcome(d, trust)
+            assertNull(outcome)
+            for (role in listOf("buyer", "seller")) {
+                val text = (DisputeRoomRules.appeal(d, role, "sam", 0, outcome) as Appeal.Sent).text
+                assertEquals(if (role == "seller") "Appeal sent. A second moderator will look at it." else "sam appealed. A second moderator will look at it.", text)
+                assertFalse(text, text.contains("already moved") || text.contains("lien"))
+            }
+        }
+        // Verified: the API's outcome is the one shown, with its receiver and lien.
+        assertEquals("release-to-buyer", DisputeRoomRules.verifiedOutcome(d, RulingTrust.Shown(null)))
+        assertTrue((DisputeRoomRules.appeal(d, "buyer", "sam", 0, "release-to-buyer") as Appeal.Sent).text.contains("you get a lien"))
+        assertNull(DisputeRoomRules.verifiedOutcome(dispute(), RulingTrust.Shown(null)))
     }
 
     @Test
@@ -451,9 +483,15 @@ class DisputeRoomTest {
         var reads = ArrayDeque<() -> DisputeViewDto?>()
         var appealAnswer: () -> DisputeViewDto? = { null }
         var appealGate: CompletableDeferred<Unit>? = null
+        /** The next read waits for this (once). */
+        var readGate: CompletableDeferred<Unit>? = null
 
         override suspend fun read(code: String): DisputeViewDto? {
             synchronized(posts) { posts += "read" }
+            readGate?.let { g ->
+                readGate = null
+                g.await()
+            }
             return reads.removeFirstOrNull()?.invoke() ?: throw IllegalStateException("no read queued")
         }
 
@@ -556,21 +594,26 @@ class DisputeRoomTest {
         val refreshed = mutableListOf<Int>()
         val r = room(calls, tv, clock, refreshed)
         assertEquals(LiveActionResult.Refused("not-loaded"), r.appeal("a good long reason"))
+        assertEquals("This trade couldn't be loaded. Try again in a moment.", r.state.value.appealError)
         calls.reads.addLast { dispute(status = "ruled", ruling = ruling()) }
         r.onTrade(tv)
         assertEquals(LiveActionResult.Refused("bad-why"), r.appeal(" too short "))
+        assertEquals("Say why in 10 to 1000 characters.", r.state.value.appealError)
         clock.advance(t("2026-12-06T12:00:00.000Z") - clock.ms)
         assertEquals(LiveActionResult.Refused("appeal-not-open"), r.appeal("a good long reason"))
+        assertEquals("The time for this has passed.", r.state.value.appealError)
         clock.advance(-1)
         val answered = dispute(status = "appealed", ruling = ruling(), appeal = AppealMarkDto("buyer", NOW))
         calls.appealAnswer = { answered }
         assertEquals(LiveActionResult.Done, r.appeal("a good long reason"))
         assertEquals(answered, r.state.value.dispute)
         assertFalse(r.state.value.appealing)
+        assertNull(r.state.value.appealError)
         assertEquals(listOf("read", "appeal:a good long reason"), postsOf(calls))
         assertEquals(1, synchronized(refreshed) { refreshed.size })
         // One appeal per dispute: the answer shows it, so no second one is sent.
         assertEquals(LiveActionResult.Refused("appeal-not-open"), r.appeal("another good reason"))
+        assertEquals("This trade can't take that right now.", r.state.value.appealError)
         assertEquals(2, postsOf(calls).size)
     }
 
@@ -630,8 +673,36 @@ class DisputeRoomTest {
         val first = async { r.appeal("a good long reason") }
         while (!r.state.value.appealing) yield()
         assertEquals(LiveActionResult.Refused("busy"), r.appeal("a good long reason"))
+        assertEquals("Another step on this trade is still running. Try again when it's done.", r.state.value.appealError)
         gate.complete(Unit)
         assertEquals(LiveActionResult.Done, first.await())
+        assertNull(r.state.value.appealError)
         assertEquals(1, postsOf(calls).count { it.startsWith("appeal:") })
+    }
+
+    @Test
+    fun aReadThatStartedBeforeTheAppealsAnswerNeverBringsTheFormBack() = runBlocking {
+        val calls = FakeCalls()
+        val tv = trade()
+        val r = room(calls, tv, Clock(t(NOW)))
+        calls.reads.addLast { dispute(status = "ruled", ruling = ruling()) }
+        r.onTrade(tv)
+        // A re-read is on its way; the server answers it with the dispute from before the appeal.
+        val gate = CompletableDeferred<Unit>()
+        calls.readGate = gate
+        calls.reads.addLast { dispute(status = "ruled", ruling = ruling()) }
+        val stale = async { r.onTrade(tv, force = true) }
+        while (postsOf(calls).count { it == "read" } < 2) yield()
+        val answered = dispute(status = "appealed", ruling = ruling(), appeal = AppealMarkDto("buyer", NOW))
+        calls.appealAnswer = { answered }
+        assertEquals(LiveActionResult.Done, r.appeal("a good long reason"))
+        gate.complete(Unit)
+        stale.await()
+        assertEquals(answered, r.state.value.dispute)
+        // A read that starts after the answer is taken as usual.
+        val later = answered.copy(status = "final")
+        calls.reads.addLast { later }
+        r.onTrade(tv, force = true)
+        assertEquals(later, r.state.value.dispute)
     }
 }

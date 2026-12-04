@@ -211,6 +211,11 @@ data class EscrowRunStatus(
     val handedOff: Boolean = false,
     /** The verified ruling's winner, or null. */
     val rulingWinner: String? = null,
+    /**
+     * The last 4 characters of this device's own address (its confirmed payout or refund address) when the ruling
+     * statement this run verified pays it; null otherwise (none verified in this run, or it pays elsewhere).
+     */
+    val rulingPaysOwnEnd: String? = null,
     /** Null while the view carries no instructions (before the escrow is secured, or before any check ran). */
     val instructions: InstructionsCheck? = null,
     /**
@@ -1817,6 +1822,7 @@ class TradeEscrowRun internal constructor(
                 intentKind = i?.takeIf { x -> !x.auto }?.kind,
                 handedOff = handed,
                 rulingWinner = ruling?.winner ?: r.rulingWinner,
+                rulingPaysOwnEnd = ruling?.takeIf { confirmed.ownAddress in it.paysTo }?.let { confirmed.ownAddress.takeLast(4) },
                 instructions = instructions,
                 restitution = restitutionNow(),
             )

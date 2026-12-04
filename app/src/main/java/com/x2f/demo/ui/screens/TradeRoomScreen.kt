@@ -608,6 +608,8 @@ fun TradeRoomScreen(
                 trust = { d -> DisputeRoomRules.rulingTrust(d, t.role, verifiedFactsOf(state, disputeRoom.ownAddressEnd)) },
                 serverNow = viewModel::serverNow,
                 onAppeal = viewModel.disputeRoom::appeal,
+                onPoll = viewModel::pollDisputeWhileShown,
+                onRetry = viewModel::refresh,
             )
         }
     }

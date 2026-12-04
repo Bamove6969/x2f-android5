@@ -676,6 +676,9 @@ class LiveEscrowRuntimeTest {
         advance(1_000) // the next ruling poll is due
         until("seller saw the ruling") { s.status.value.rulingWinner == "seller" }
         until("buyer saw the ruling") { b.status.value.rulingWinner == "seller" }
+        // The statement pays the seller's own refund address: its ending; the buyer's payout: nothing.
+        until("seller's own ending") { s.status.value.rulingPaysOwnEnd == sellerRefund.takeLast(4) }
+        assertNull(b.status.value.rulingPaysOwnEnd)
         // Round 1 verified seller ruling that pays the buyer nothing: no payout prompt.
         assertNull(b.status.value.payoutToConfirm)
         // The moderator builds the ruling's set; the seller co-signs it.
@@ -700,6 +703,7 @@ class LiveEscrowRuntimeTest {
         ).map { Payout(it.address, BigInteger.valueOf(it.amountAtomic), it.bearsNetworkFee) }
         ruling = signedRuling(escrow, "buyer", to, modKey)
         until("buyer saw the ruling") { b.status.value.rulingWinner == "buyer" }
+        until("buyer's own ending") { b.status.value.rulingPaysOwnEnd == buyerPayout.takeLast(4) }
         assertEquals(buyerPayout, b.status.value.payoutToConfirm)
         assertEquals("payout-not-confirmed", b.status.value.refusal)
     }

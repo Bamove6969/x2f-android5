@@ -63,6 +63,10 @@ internal fun LiveDisputeSection(
     trust: (DisputeViewDto) -> RulingTrust,
     serverNow: () -> Long?,
     onAppeal: suspend (why: String) -> LiveActionResult,
+    /** Web DisputeScreen's POLL_MS re-read, run while the room shows a disputed trade. */
+    onPoll: suspend () -> Unit = {},
+    /** Reads the trade and the dispute again now (the dispute page's "Try again"). */
+    onRetry: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var now by remember { mutableLongStateOf(serverNow() ?: 0L) }
@@ -72,13 +76,41 @@ internal fun LiveDisputeSection(
             delay(1_000)
         }
     }
+    val disputed = trade.state == "disputed"
+    if (disputed) LaunchedEffect(trade.code) { onPoll() }
     if (serverNow() == null) return
     var chatView by rememberSaveable(trade.code) { mutableStateOf(false) }
     var writing by rememberSaveable(trade.code) { mutableStateOf(false) }
+    // FileAppeal.tsx opens the dispute page; here "File appeal" opens the ruling card with its form in place.
+    var appealOpened by rememberSaveable(trade.code) { mutableStateOf(false) }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // A disputed trade waits for its first dispute read (web: the room busy); never the open form.
-        if (DisputeRoomRules.hasDispute(trade) && !room.read) {
+        val until = trade.appealUntil
+        if (!disputed && !appealOpened) {
+            // FileAppeal.tsx: on the trade page once it is no longer disputed, while the trade view's window is open.
+            // The ruling card (and its "Appeal this ruling") is the dispute page's, so it does not show here as well.
+            if (until != null && DisputeRoomRules.appealOpen(until, now)) {
+                DisputeRoomRules.fileAppealLine(until)?.let { Text(it, fontSize = 13.sp, color = LocalX2fColors.current.inkMuted) }
+                OutlinedButton(
+                    onClick = {
+                        chatView = false
+                        writing = true
+                        appealOpened = true
+                        if (room.dispute == null) onRetry()
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("File appeal", color = LocalX2fColors.current.ink) // COPY-UNSIGNED
+                }
+            }
+        } else if (DisputeRoomRules.hasDispute(trade) && !room.read) {
+            // A disputed trade waits for its first dispute read (web: the room busy); never the open form.
             Text("Loading the dispute…", fontSize = 13.sp, color = LocalX2fColors.current.inkMuted) // COPY-UNSIGNED
+        } else if (!disputed && room.dispute == null) {
+            // The dispute page whose dispute could not be read (web DisputeScreen's failed load).
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("This trade couldn't be loaded. ", fontSize = 13.sp, color = LocalX2fColors.current.danger) // COPY-UNSIGNED
+                TextButton(onClick = onRetry) { Text("Try again", color = LocalX2fColors.current.escrow) }
+            }
         } else {
             when (val screen = DisputeRoomRules.screenFor(trade, room.dispute, chatView)) {
                 is DisputeRoomRules.Screen.Room -> DisputeRoomPanel(trade, screen.dispute, now, onSeeRuling = { chatView = false })
@@ -94,14 +126,6 @@ internal fun LiveDisputeSection(
                     onChat = { chatView = true },
                 )
                 null -> Unit
-            }
-        }
-        // FileAppeal.tsx: on the trade page once it is no longer disputed, while the trade view's window is open.
-        val until = trade.appealUntil
-        if (trade.state != "disputed" && until != null && DisputeRoomRules.appealOpen(until, now)) {
-            DisputeRoomRules.fileAppealLine(until)?.let { Text(it, fontSize = 13.sp, color = LocalX2fColors.current.inkMuted) }
-            OutlinedButton(onClick = { chatView = false; writing = true }, shape = RoundedCornerShape(10.dp)) {
-                Text("File appeal", color = LocalX2fColors.current.ink) // COPY-UNSIGNED
             }
         }
         if (DisputeRoomRules.mustNotPay(trade)) DoNotPayBlock(trade)
@@ -210,7 +234,7 @@ private fun DisputeRulingCard(
             val copy = DisputeRoomRules.rulingCopy(d, trade)
             Text(copy.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = x2f.mod)
             Text(copy.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = x2f.ink)
-            trust.destinationEnd?.let { Text(DisputeRoomRules.destinationLine(d, copy.sent, it), fontSize = 14.sp, color = x2f.inkMuted) }
+            trust.destinationEnd?.let { Text(DisputeRoomRules.destinationLine(copy.sent, it), fontSize = 14.sp, color = x2f.inkMuted) }
             DisputeRoomRules.complyLine(d, trade)?.let { Text(it, fontSize = 14.sp, color = x2f.inkMuted) }
             Text("Reason", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = x2f.ink)
             Text(r.reason, fontSize = 14.sp, color = x2f.ink)
@@ -230,7 +254,7 @@ private fun DisputeRulingCard(
         DisputeRoomRules.waitingForWinner(d, trade)?.let { Notice(it, x2f.escrow) }
         d.feeOwedAtomic?.let(DisputeRoomRules::feeOwedLine)?.let { Notice(it, x2f.caution) }
     }
-    AppealSection(trade, d, if (shown) r.outcome else null, nowMs, room, writing, onWriting, onAppeal)
+    AppealSection(trade, d, DisputeRoomRules.verifiedOutcome(d, trust), nowMs, room, writing, onWriting, onAppeal)
     if (shown) Text(DisputeRoomRules.rulingCopy(d, trade).footer, fontSize = 12.sp, color = x2f.inkMuted)
 }
 
@@ -250,7 +274,10 @@ private fun AppealSection(
     val scope = rememberCoroutineScope()
     var why by rememberSaveable(trade.code) { mutableStateOf("") }
     val other = DisputeRoomRules.nameOf(trade)
-    when (val a = DisputeRoomRules.appeal(d, trade.role, other, nowMs)) {
+    val a = DisputeRoomRules.appeal(d, trade.role, other, nowMs, outcome)
+    // A refusal shows with the form; one that arrives once the form is gone shows here.
+    if (!(a is Appeal.Open && writing)) room.appealError?.let { Text(it, fontSize = 13.sp, color = x2f.danger) }
+    when (a) {
         is Appeal.Sent -> Card(border = x2f.line) {
             Text(a.text, fontSize = 14.sp, color = x2f.ink)
             a.waiting?.let { Text(it, fontSize = 13.sp, color = x2f.inkMuted) }
