@@ -281,10 +281,11 @@ class LiveEscrowRuntimeTest {
         val values = java.util.concurrent.ConcurrentHashMap<String, String>()
         override fun read(key: String): String? = values[key]
         override fun contains(key: String): Boolean = values.containsKey(key)
-        /** Writes of run records fail while set (a full or locked keystore). */
-        @Volatile var failRunWrites = false
+        /** Writes of run records that hold this text fail while set (a full or locked keystore at the tap's save). */
+        @Volatile var failRunWritesWith: String? = null
         override fun write(key: String, value: String) {
-            if (failRunWrites && key.startsWith("escrow_run_v1_")) throw java.io.IOException("write failed")
+            val bad = failRunWritesWith
+            if (bad != null && key.startsWith("escrow_run_v1_") && bad in value) throw java.io.IOException("write failed")
             values[key] = value
         }
         override fun erase(key: String): Boolean {
@@ -1947,9 +1948,9 @@ class LiveEscrowRuntimeTest {
         val modSocket = relay.open(signalsChannel, ChatRole.MOD)
         val guard = com.x2f.demo.core.crypto.ChatReplayGuard(signalsChannel)
         fund()
-        buyer.vault.failRunWrites = true
+        buyer.vault.failRunWritesWith = "buyer-cancel"
         val tap = runCatching { b.act(EscrowRunAction.BuyerCancel) }.exceptionOrNull()
-        buyer.vault.failRunWrites = false
+        buyer.vault.failRunWritesWith = null
         assertEquals("not-saved", (tap as? EscrowRunRefused)?.reason)
         // Undone in memory too: later ticks neither show nor store it, and trade.cancel never left.
         delay(400)
@@ -1957,9 +1958,9 @@ class LiveEscrowRuntimeTest {
         assertFalse(b.status.value.intentKind == "buyer-cancel")
         assertFalse("buyer trade.cancel" in modSignals(modSocket, guard))
         cancelProposedBy = "seller"
-        buyer.vault.failRunWrites = true
+        buyer.vault.failRunWritesWith = "mutual-cancel"
         val accept = runCatching { b.act(EscrowRunAction.ProposeCancelSign) }.exceptionOrNull()
-        buyer.vault.failRunWrites = false
+        buyer.vault.failRunWritesWith = null
         assertEquals("not-saved", (accept as? EscrowRunRefused)?.reason)
         assertFalse(b.status.value.intentKind == "mutual-cancel")
     }
