@@ -579,6 +579,9 @@ class TradeEscrowRun internal constructor(
             fundedSeen = false,
         ).also { r -> runStore.save(r) } // the identity is stored before it is ever registered
         saved = rec // as loaded or just stored
+        // A forget that began and was cut short: finish it and nothing else (no party, no signals, no API call). The
+        // party state may be gone already, so starting a party here would build a fresh one on a closed trade.
+        if (current().forgetting) return forget()
         // Web run(): a record stopped for good stays stopped; an escrow-failed alarm for an unproven settlement stays
         // shown, but the run goes on (read-only: [tickLocked] does nothing but the proof) for its recheck window.
         current().failed?.let { failed ->
@@ -1210,11 +1213,23 @@ class TradeEscrowRun internal constructor(
     /** In the halt, after the party and signals stopped: nothing is saved from here on, and every store of the trade goes. */
     private suspend fun forgetStores() {
         saveLock.withLock {
+            // The marker first: once it is stored, any run that resumes this record only forgets (see [run]). Not
+            // stored (the vault refused or threw) means nothing was erased, and the next run's keep rules forget again.
+            try {
+                val marked = mutate { it.copy(forgetting = true) }
+                if (saved?.forgetting != true) withContext(deps.ioDispatcher) { runStore.save(marked) }
+                saved = marked
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                forgotten = true
+                return@withLock
+            }
             forgotten = true
             try {
                 // The confirmed trade goes last but for the run record (#55 review): a forget cut short (a vault that
-                // refuses or throws) keeps both, so the trade still opens, its run resumes from the same record
-                // (closedSeenAt, settled), and the keep rule forgets again; erasing what is already gone is harmless.
+                // refuses or throws) keeps both, so the trade still opens, its run loads the marked record and only
+                // forgets again (whatever the engine does); erasing what is already gone is harmless.
                 // The run record outlives the confirmed trade so a confirmed trade never opens without it (that run
                 // would make and register a fresh identity); only a failure of that very last erase leaves it behind,
                 // unreachable (no confirmed trade opens it).
