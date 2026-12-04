@@ -906,6 +906,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 is TradeRoomPane.Live -> key(pane.tradeCode) {
                                     TradeRoomScreen(
                                         viewModel = remember(pane.tradeCode) { appViewModel.liveTrade.roomFor(pane.tradeCode) },
+                                        confirmUser = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag,
                                     )
                                 }
                                 TradeRoomPane.PickATrade, TradeRoomPane.UnconfiguredBuild -> LiveTradeRoomPlaceholder(pane)
