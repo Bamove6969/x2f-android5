@@ -16,6 +16,8 @@ import com.x2f.demo.core.escrow.NATIVE_ERR_NOT_READY
 import com.x2f.demo.core.escrow.NATIVE_ERR_WALLET
 import com.x2f.demo.core.escrow.NATIVE_ERR_UNKNOWN
 import com.x2f.demo.core.escrow.NATIVE_ERR_WALLET_NOT_OPEN
+import com.x2f.demo.core.escrow.NATIVE_ERR_WALLET_BUSY
+import com.x2f.demo.core.escrow.onNativeWalletLane
 import com.x2f.demo.core.escrow.NATIVE_SESSION_NO_PASSWORDS
 import com.x2f.demo.core.escrow.NATIVE_SESSION_UNAVAILABLE
 import com.x2f.demo.core.escrow.NATIVE_WALLET_PASSWORD_KEY
@@ -353,6 +355,60 @@ class NativeMultisigSessionTest {
         bridge.calls.clear()
         assertEquals(EscrowEngineException.BAD_SAVED_SESSION, code { engine.resumeMultisigSession(SavedMultisigSession(1, "AAAA", "AAAA")) })
         assertFalse("close" in bridge.calls)
+    }
+
+    @Test
+    fun aNativeOpenThatAnswersAnyErrButACleanRefusalIsClosedToo() = runBlocking {
+        val saved = engine.createMultisigSession().let { val v = it.save(); it.close(); v }
+        // The wallet was made natively, but the answer is an Err that is not a clean refusal (a result that did not
+        // decode under OOM, a native exception, a wallet2 error after the insert): it may be open, so it is closed.
+        for (answer in listOf(
+            NativeCallResult.Err(NATIVE_ERR_MALFORMED, "makeResult returned null"),
+            NativeCallResult.Err(NATIVE_ERR_EXCEPTION, "std::bad_alloc"),
+            NativeCallResult.Err(NATIVE_ERR_WALLET, "after the insert"),
+        )) {
+            for (open in listOf<suspend () -> Unit>({ engine.createMultisigSession() }, { engine.resumeMultisigSession(saved) })) {
+                bridge.openAnswer = answer
+                bridge.calls.clear()
+                assertNotEquals("ok", code { open() })
+                assertTrue("${answer.code}: no close in ${bridge.calls}", "close" in bridge.calls)
+                assertTrue("${answer.code} left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
+            }
+        }
+        bridge.openAnswer = null
+        // The clean refusals opened nothing and close nothing (native checks them before any wallet is made).
+        bridge.calls.clear()
+        assertEquals(EscrowEngineException.BAD_SAVED_SESSION, code { engine.resumeMultisigSession(SavedMultisigSession(1, "AAAA", "AAAA")) })
+        assertFalse("close" in bridge.calls)
+    }
+
+    @Test
+    fun aCreateQueuedBehindAHungCallIsBusyAndTheLateWalletIsClosedOnceTheLaneMoves() = runBlocking {
+        val busy = NativeMoneroWalletEngine(
+            bridge = bridge,
+            walletPasswords = passwords,
+            newWalletId = { "w${walletIds.incrementAndGet()}" },
+            nativeWaitMs = 200,
+        )
+        val hung = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        // A wallet2 call that hangs the wallet thread (a daemon that never answers).
+        val hang = launch(Dispatchers.Default) { onNativeWalletLane { hung.countDown(); release.await() } }
+        try {
+            hung.await()
+            bridge.calls.clear()
+            val started = System.nanoTime()
+            assertEquals("native-error:$NATIVE_ERR_WALLET_BUSY", code { busy.createMultisigSession() })
+            assertTrue("bounded", System.nanoTime() - started < 10_000_000_000L)
+            // Nothing ran yet: the create and the close after it are both still queued behind the hung call.
+            assertTrue(bridge.calls.isEmpty())
+        } finally {
+            release.countDown() // a failed assertion must not leave the wallet thread (and this test) hung
+        }
+        hang.join()
+        onNativeWalletLane { } // one thread, in order: the late create and then its close ran before this
+        assertEquals(listOf("create", "close"), bridge.calls.toList())
+        assertTrue("left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
     }
 
     @Test
