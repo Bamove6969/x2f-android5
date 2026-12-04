@@ -123,7 +123,10 @@ import java.util.Base64
  * core/escrow/SettledProof.kt), the landed proof of an own settle (its intent, a refused rebind's prior, the intent a
  * ruling replaced), the emptied-elsewhere alarm, and the keep rule (30 days from closedSeenAt, then every store goes
  * once the escrow reads empty in a block and settled). The buyer's growth rebind before paid (gap 2) is ported too.
- * Not ported: buyer-cancel and mutual-cancel taps, chat preparation.
+ * The buyer's cancel and the mutual cancel's accept (web act `buyer-cancel`, `propose-cancel-sign`) are taps like the
+ * release: checked against a fresh view (web `fresh`, [viewSupports]) and saved before anything leaves (`trade.cancel`
+ * for the buyer's cancel). Nothing is built for them before the policy allows it (a mutual cancel only once the trade
+ * settles as one). Not ported: chat preparation.
  */
 
 /** The API calls the escrow runtime makes. */
@@ -245,6 +248,18 @@ sealed interface EscrowRunAction {
 
     /** The buyer's "I've paid" with the total it confirmed. */
     data class Paid(val fiatCents: BigInteger) : EscrowRunAction
+
+    /**
+     * Web act `buyer-cancel`: the buyer's own cancel before "I've paid". The intent is saved before `trade.cancel`
+     * leaves, so a restart still builds the refund to the seller (the buyer builds it, the moderator co-signs).
+     */
+    data object BuyerCancel : EscrowRunAction
+
+    /**
+     * Web act `propose-cancel-sign`: accepting the seller's standing mutual-cancel proposal is saved on this device
+     * first (escrow first, then the API's `accept-cancel`); it is built only once the trade settles as a mutual cancel.
+     */
+    data object ProposeCancelSign : EscrowRunAction
 
     /** The buyer confirmed [address] (as the prompt showed it) is its own wallet. */
     data class ConfirmPayout(val address: String) : EscrowRunAction {
@@ -579,11 +594,17 @@ class TradeEscrowRun internal constructor(
             sizeAtomic = deal.takeAmountAtomic,
             fundedSeen = false,
         ).also { r -> runStore.save(r) } // the identity is stored before it is ever registered
+        saved = rec // as loaded or just stored
+        // A forget that began and was cut short: finish it and nothing else (no party, no signals, no API call). The
+        // party state may be gone already, so starting a party here would build a fresh one on a closed trade.
+        if (current().forgetting) return forget()
         // Web run() (Plan 6 Task 18): a record restored from a backup runs only as restoredForRun makes it (a fresh
         // export/import round before any build or co-sign, both seqs past the lost device's, R26), stored before
         // anything else runs.
-        if (stored?.restored == true) rec = withContext(deps.ioDispatcher) { restoredForRun(deps.vault, stored) }
-        saved = rec // as loaded, just stored, or as restoredForRun stored it
+        if (stored?.restored == true) {
+            rec = withContext(deps.ioDispatcher) { restoredForRun(deps.vault, stored) }
+            saved = rec // as restoredForRun stored it
+        }
         // Web run(): a record stopped for good stays stopped; an escrow-failed alarm for an unproven settlement stays
         // shown, but the run goes on (read-only: [tickLocked] does nothing but the proof) for its recheck window.
         current().failed?.let { failed ->
@@ -1215,11 +1236,23 @@ class TradeEscrowRun internal constructor(
     /** In the halt, after the party and signals stopped: nothing is saved from here on, and every store of the trade goes. */
     private suspend fun forgetStores() {
         saveLock.withLock {
+            // The marker first: once it is stored, any run that resumes this record only forgets (see [run]). Not
+            // stored (the vault refused or threw) means nothing was erased, and the next run's keep rules forget again.
+            try {
+                val marked = mutate { it.copy(forgetting = true) }
+                if (saved?.forgetting != true) withContext(deps.ioDispatcher) { runStore.save(marked) }
+                saved = marked
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                forgotten = true
+                return@withLock
+            }
             forgotten = true
             try {
                 // The confirmed trade goes last but for the run record (#55 review): a forget cut short (a vault that
-                // refuses or throws) keeps both, so the trade still opens, its run resumes from the same record
-                // (closedSeenAt, settled), and the keep rule forgets again; erasing what is already gone is harmless.
+                // refuses or throws) keeps both, so the trade still opens, its run loads the marked record and only
+                // forgets again (whatever the engine does); erasing what is already gone is harmless.
                 // The run record outlives the confirmed trade so a confirmed trade never opens without it (that run
                 // would make and register a fresh identity); only a failure of that very last erase leaves it behind,
                 // unreachable (no confirmed trade opens it).
@@ -1842,6 +1875,8 @@ class TradeEscrowRun internal constructor(
                 }
                 tickLocked()
             }
+            EscrowRunAction.BuyerCancel -> tickLock.withLock { cancelTap("buyer-cancel") }
+            EscrowRunAction.ProposeCancelSign -> tickLock.withLock { cancelTap("mutual-cancel") }
             is EscrowRunAction.Paid -> tickLock.withLock {
                 if (role != ChatRole.BUYER) throw EscrowRunRefused("not-buyer")
                 checkPin()
@@ -1914,6 +1949,43 @@ class TradeEscrowRun internal constructor(
                 tickLocked()
             }
         }
+    }
+
+    /**
+     * Web act `buyer-cancel` / `propose-cancel-sign` (under [tickLock]). Refusals: `not-buyer` (only the buyer cancels
+     * alone), `escrow-not-running` (no party or, for the buyer's cancel, no signals yet: web "escrow not running" /
+     * "signals channel is not running yet"), `not-loaded` / `wrong-state` (the fresh view does not allow [kind]: web
+     * "the trade does not allow"), `not-saved` (the tap is undone), `signal-not-sent` (saved, `trade.cancel` did not
+     * leave: the saved tap still builds the refund, as on the web).
+     */
+    private suspend fun cancelTap(kind: String) {
+        val buyerCancel = kind == "buyer-cancel"
+        if (buyerCancel && role != ChatRole.BUYER) throw EscrowRunRefused("not-buyer")
+        if (channel == null) throw EscrowRunRefused("escrow-not-running")
+        loadView()
+        val v = view ?: throw EscrowRunRefused("not-loaded")
+        if (!viewSupports(kind, v)) throw EscrowRunRefused("wrong-state")
+        val s = if (buyerCancel) signals ?: throw EscrowRunRefused("escrow-not-running") else null
+        val before = current()
+        mutate { it.copy(intent = IntentRecord(kind, null, done = false, auto = false)) }
+        try {
+            persist() // the intent is saved before trade.cancel leaves: a restart still builds the refund
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            mutate { before }
+            throw EscrowRunRefused("not-saved")
+        }
+        if (s != null) {
+            try {
+                s.send(SignalType.CANCEL)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw EscrowRunRefused("signal-not-sent")
+            }
+        }
+        tickLocked()
     }
 
     override fun toString(): String = "TradeEscrowRun($code, ${role.wire})"
