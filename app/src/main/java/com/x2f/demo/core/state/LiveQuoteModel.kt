@@ -168,6 +168,12 @@ sealed interface Quote {
         val usdCents: BigInteger?,
         val usdPerXmrCents: BigInteger?,
         val range: OfferRange,
+        /**
+         * The index in [QuoteOffer.tiers] of the band `inTier` locked this quote in, or null for an offer
+         * without bands. Bands may overlap (flexOffer.ts checkBands), so the bands card marks this one rather
+         * than the first band whose range holds the amount.
+         */
+        val tierIndex: Int? = null,
     ) : Quote
 }
 
@@ -238,7 +244,7 @@ private fun quoteInRange(offer: QuoteOffer, market: MarketNow?, text: String, un
     val typed = parseAmount(text, unit, quoteExponent(offer, market))
     if (typed == null || typed.signum() == 0) return Quote.Enter(rate)
     if (offer.tiers.isNotEmpty() && market != null) {
-        inTier(offer, market.centsPerXmr, typed, unit)?.let { return okQuote(offer, market, it.rate, it.amountAtomic, it.range) }
+        inTier(offer, market.centsPerXmr, typed, unit)?.let { return okQuote(offer, market, it.rate, it.amountAtomic, it.range, it.index) }
     }
     val range = quoteRange(offer)
     val amountAtomic = snapToBound(if (unit == UNIT_FIAT) atomicForFiat(typed, rate) else typed, typed, unit, range, rate)
@@ -261,7 +267,7 @@ private fun snapToBound(amount: BigInteger, typed: BigInteger, unit: String, ran
     return amount
 }
 
-private class Banded(val tier: QuoteTier, val rate: BigInteger, val amountAtomic: BigInteger, val range: OfferRange)
+private class Banded(val index: Int, val tier: QuoteTier, val rate: BigInteger, val amountAtomic: BigInteger, val range: OfferRange)
 
 /**
  * The band a typed amount trades in (quoteModel.ts `inTier`, as the take's pickTier): of the bands holding
@@ -270,11 +276,11 @@ private class Banded(val tier: QuoteTier, val rate: BigInteger, val amountAtomic
  */
 private fun inTier(offer: QuoteOffer, marketCentsPerXmr: BigInteger, typed: BigInteger, unit: String): Banded? {
     val holding = mutableListOf<Banded>()
-    for (tier in offer.tiers) {
+    for ((index, tier) in offer.tiers.withIndex()) {
         val rate = runCatching { rateFor(marketCentsPerXmr, tier.marginBps + offer.adjustBps) }.getOrNull() ?: continue
         val range = runCatching { OfferRange(offer.amountUnit, tier.min, tier.max) }.getOrNull() ?: continue
         val amountAtomic = snapToBound(if (unit == UNIT_FIAT) atomicForFiat(typed, rate) else typed, typed, unit, range, rate)
-        if (amountAtomic.signum() > 0 && rangeAllows(range, amountAtomic, rate) == RangeCheck.OK) holding += Banded(tier, rate, amountAtomic, range)
+        if (amountAtomic.signum() > 0 && rangeAllows(range, amountAtomic, rate) == RangeCheck.OK) holding += Banded(index, tier, rate, amountAtomic, range)
     }
     if (holding.isEmpty()) return null
     val done = offer.viewerTrades ?: 0
@@ -287,7 +293,7 @@ private fun inTier(offer: QuoteOffer, marketCentsPerXmr: BigInteger, typed: BigI
     return best
 }
 
-private fun okQuote(offer: QuoteOffer, market: MarketNow?, rate: BigInteger, amountAtomic: BigInteger, range: OfferRange): Quote.Ok {
+private fun okQuote(offer: QuoteOffer, market: MarketNow?, rate: BigInteger, amountAtomic: BigInteger, range: OfferRange, tierIndex: Int? = null): Quote.Ok {
     val total = fiatCentsOf(amountAtomic, rate)
     val usd = market?.usdCentsPerXmr
     val toUsd: ((BigInteger) -> BigInteger)? = if (offer.currency != "USD" && usd != null) {
@@ -304,6 +310,7 @@ private fun okQuote(offer: QuoteOffer, market: MarketNow?, rate: BigInteger, amo
         usdCents = toUsd?.invoke(total),
         usdPerXmrCents = toUsd?.invoke(rate),
         range = range,
+        tierIndex = tierIndex,
     )
 }
 

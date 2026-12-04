@@ -26,12 +26,16 @@ data class Band(val unit: String, val from: BigInteger, val to: BigInteger, val 
  */
 fun offerBands(o: QuoteOffer): List<Band> {
     if (o.tiers.isNotEmpty()) {
-        return o.tiers.sortedWith(compareBy<QuoteTier> { it.min }.thenBy { it.max })
+        return tierOrder(o).map { o.tiers[it] }
             .map { t -> Band(o.amountUnit, t.min, t.max, t.marginBps + o.adjustBps, t.minTrades ?: 0) }
     }
     val r = quoteRange(o)
     return listOf(Band(r.unit, r.min, r.max, o.marginBps, o.minTrades))
 }
+
+/** The indices of [QuoteOffer.tiers] in [offerBands]' order: lowest first, by min then max (stable). */
+private fun tierOrder(o: QuoteOffer): List<Int> =
+    o.tiers.indices.sortedWith(compareBy<Int> { o.tiers[it].min }.thenBy { o.tiers[it].max })
 
 /** bands.ts `BandAt`. */
 sealed interface BandAt {
@@ -50,9 +54,19 @@ fun bandAt(bands: List<Band>, amount: BigInteger): BandAt {
     return BandAt.Between
 }
 
-/** QuoteBands.tsx `quoteBandAt`: a good quote's fiat total in fiat bands, its XMR in XMR bands; else nowhere. */
-fun quoteBandAt(q: Quote?, bands: List<Band>): BandAt? {
+/**
+ * QuoteBands.tsx `quoteBandAt`: where a good quote is on [offer]'s bands ([offerBands]); else nowhere. A banded
+ * quote is in the band `inTier` locked it in ([Quote.Ok.tierIndex]): bands may overlap when their margin or
+ * completed-trades rule differ (flexOffer.ts checkBands), and the quote takes the best band the viewer qualifies
+ * for, not the first whose range holds the amount (post-merge review of #50). Unbanded: its fiat total in fiat
+ * bands, its XMR in XMR bands.
+ */
+fun quoteBandAt(q: Quote?, offer: QuoteOffer, bands: List<Band> = offerBands(offer)): BandAt? {
     val ok = q as? Quote.Ok ?: return null
+    ok.tierIndex?.let { i ->
+        val at = tierOrder(offer).indexOf(i)
+        if (at >= 0) return BandAt.In(at)
+    }
     return bandAt(bands, if (bands.first().unit == UNIT_XMR) ok.amountAtomic else ok.fiatCents)
 }
 
@@ -161,7 +175,7 @@ data class QuoteBandsView(val rows: List<BandRow>, val clips: List<Clip>, val up
 fun quoteBandsOf(offer: QuoteOffer, q: Quote?, market: MarketNow?, withMarkup: Boolean): QuoteBandsView {
     val bands = offerBands(offer)
     val marketCents = market?.centsPerXmr
-    val at = quoteBandAt(q, bands)
+    val at = quoteBandAt(q, offer, bands)
     val exponent = quoteExponent(offer, market)
     val rows = bands.mapIndexed { i, b ->
         val rate = runCatching { bandRate(b, marketCents, withMarkup) }.getOrNull()
