@@ -137,7 +137,9 @@ passes it through.
 **TLS.** Never autodetected (epee's autodetect falls back to plain text when the handshake fails). `https://` is
 `ssl_support_t::e_ssl_support_enabled` with `ssl_verification_t::system_ca`: the chain must verify against the CAs
 and the host name is checked (RFC 2818). `http://` (`e_ssl_support_disabled`) is accepted only for a loopback host
-(`localhost`, `127.0.0.0/8`). A `.onion` host is refused over either scheme: no SOCKS proxy is wired, so wallet2
+(`localhost`, `127.0.0.0/8`, written without a trailing dot: `localhost.` skips the hosts file and goes to
+DNS). Host names are compared case-insensitively, and ports must be 1 to 65535. A `.onion` host (in any case, with
+or without trailing dots) is refused over either scheme: no SOCKS proxy is wired, so wallet2
 would give the name to the system resolver. Anything else is refused in Kotlin (`isDaemonAddress`,
 `unsupported`) and again in C++ (`daemonTransport`, `BAD_ARGUMENT`). An Android build of OpenSSL has no CA store, so
 `daemonCaFile` must name a PEM CA bundle (exported to `SSL_CERT_FILE`, which `set_default_verify_paths` reads; it is

@@ -521,6 +521,8 @@ bool daemonTransport(const std::string& address, bool& https) {
     if (colon != std::string::npos) {
         const std::string port = rest.substr(colon + 1);
         if (port.empty() || port.size() > 5 || !std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; })) return false;
+        const unsigned long number = std::stoul(port);
+        if (number == 0 || number > 65535) return false;
         host = rest.substr(0, colon);
     }
     if (host.empty()) return false;
@@ -528,8 +530,12 @@ bool daemonTransport(const std::string& address, bool& https) {
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return false;
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');  // DNS names are case-insensitive
     }
-    while (!host.empty() && host.back() == '.') host.pop_back();  // the root dot ("x.onion." is x.onion)
-    if (host.empty() || host == "onion" || isOnion(host)) return false;
+    // wallet2 gets the name as written, so the trailing (root) dot is stripped only to refuse .onion in any spelling;
+    // the http loopback allowance takes only a name without it ("localhost." skips the hosts file and goes to DNS,
+    // which could answer with a remote host).
+    std::string rooted = host;
+    while (!rooted.empty() && rooted.back() == '.') rooted.pop_back();  // "x.onion." is x.onion
+    if (rooted.empty() || rooted == "onion" || isOnion(rooted)) return false;
     return https || isLoopback(host);
 }
 

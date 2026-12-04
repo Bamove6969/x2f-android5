@@ -659,9 +659,14 @@ internal fun isBoundedHex(value: String, max: Int, magicHex: String): Boolean =
 internal fun isDaemonAddress(uri: String): Boolean {
     if (uri.length > 256) return false
     val m = DAEMON_ADDRESS.matchEntire(uri) ?: return false
-    // DNS names are case-insensitive and may end in the root dot: check the name as a resolver sees it.
-    val host = m.groupValues[2].lowercase(java.util.Locale.ROOT).trimEnd('.')
-    if (host.isEmpty() || host == "onion" || host.endsWith(".onion")) return false
+    val port = m.groupValues[3].removePrefix(":")
+    if (port.isNotEmpty() && port.toInt() !in 1..65535) return false
+    // DNS names are case-insensitive. wallet2 gets the name as written, so the trailing (root) dot is stripped only
+    // to refuse .onion in any spelling; the http loopback allowance takes only a name without it ("localhost." skips
+    // the hosts file and goes to DNS, which could answer with a remote host).
+    val host = m.groupValues[2].lowercase(java.util.Locale.ROOT)
+    val rooted = host.trimEnd('.')
+    if (rooted.isEmpty() || rooted == "onion" || rooted.endsWith(".onion")) return false
     if (m.groupValues[1] == "https") return true
     return host == "localhost" || LOOPBACK_V4.matches(host)
 }
