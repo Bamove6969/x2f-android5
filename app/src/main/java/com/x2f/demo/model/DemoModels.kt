@@ -35,9 +35,11 @@ enum class DemoRoute(val title: String, val section: DemoSection) {
     SETUP_AUTHENTICATOR("Authenticator App", DemoSection.ONBOARDING),
     LOGIN("Sign In", DemoSection.ONBOARDING),
 
-    // 2. Marketplace & Offers (16)
+    // 2. Marketplace & Offers (17)
     BROWSE("Browse Offers", DemoSection.MARKETPLACE),
     OFFER_QUOTE("Offer Quote", DemoSection.MARKETPLACE),
+    /** Live API only: the take on a live quote, then the hand-off to the trade room (LiveTradeStartNav.kt). */
+    LIVE_TRADE_START("Start Trade", DemoSection.MARKETPLACE),
     MY_OFFERS("My Offers", DemoSection.MARKETPLACE),
     POST_OFFER("Post Offer", DemoSection.MARKETPLACE),
     FLEX_OFFER_POST("Post Flexible Offer", DemoSection.MARKETPLACE),

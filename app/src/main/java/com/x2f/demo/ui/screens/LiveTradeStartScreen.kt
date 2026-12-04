@@ -26,7 +26,7 @@ import java.math.BigDecimal
  * The live trade start's progress ([LiveTradeStartViewModel]). It shows only what this device confirmed
  * (the deal at the rate that locked, the last 6 characters of the picked wallet) and the step it is on.
  * It never shows a deposit address: none exists on this device until its own party derived one.
- * Behind FLAG_SECURE in live mode (liveSecureRoute maps the live quote to a sensitive route).
+ * Behind FLAG_SECURE: [com.x2f.demo.model.DemoRoute.LIVE_TRADE_START] is in SENSITIVE_ROUTES.
  */
 @Composable
 fun LiveTradeStartScreen(
@@ -128,4 +128,24 @@ internal fun xmrText(atomic: String): String {
 internal fun minorText(minor: String): String {
     val v = minor.toBigIntegerOrNull() ?: return minor
     return BigDecimal(v, 2).toPlainString()
+}
+
+/**
+ * [com.x2f.demo.model.DemoRoute.LIVE_TRADE_START] with no live start open (demo mode, the screen
+ * directory, a stale back stack, or a build with no escrow store): nothing is taken from here.
+ */
+@Composable
+fun LiveTradeStartPlaceholder(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    val x2f = LocalX2fColors.current
+    Column(
+        modifier = modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        X2fScreenHeader(title = "Start trade", subtitle = "Live API", onBack = onBack)
+        X2fNoticeBanner(
+            title = "No trade is being started",
+            body = "A live trade starts from Trade on a live quote, while connected to a live server and signed in.",
+            accent = x2f.caution,
+        )
+    }
 }
