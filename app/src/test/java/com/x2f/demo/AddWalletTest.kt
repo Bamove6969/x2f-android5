@@ -94,6 +94,7 @@ class AddWalletTest {
         /** When set, the key's answer waits for it (NonCancellable: a late answer still arrives). */
         var keyGate: kotlinx.coroutines.CompletableDeferred<PasskeyFlowResult<ConfirmToken?>>? = null
         var pgpGate: kotlinx.coroutines.CompletableDeferred<String>? = null
+        var pgpStartGate: kotlinx.coroutines.CompletableDeferred<PgpChallengeDto>? = null
         @Volatile var keyCancelled = false
         var cancellableKey = false
         /** Each me() / rule() first throws these in turn. */
@@ -132,7 +133,11 @@ class AddWalletTest {
             }
             return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { gate.await() }
         }
-        override suspend fun pgpStart(action: JsonObject) = PgpChallengeDto("ch-1", "-----BEGIN PGP MESSAGE-----").also { confirmActions += action }
+        override suspend fun pgpStart(action: JsonObject): PgpChallengeDto {
+            confirmActions += action
+            pgpStartGate?.let { g -> return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { g.await() } }
+            return PgpChallengeDto("ch-1", "-----BEGIN PGP MESSAGE-----")
+        }
         override suspend fun pgpFinish(challengeId: String, code: String): String {
             pgpCodes += code
             pgpGate?.let { g -> return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { g.await() } }
@@ -558,6 +563,44 @@ class AddWalletTest {
         assertEquals(walletAction(other), rig.vm.state.value.confirm?.action)
     }
 
+
+    @Test
+    fun confirm_aLateFailureOrChallengeForAnEarlierAddress_neverTouchesTheLaterSheet() = runBlocking {
+        val rig = Rig()
+        rig.api.answers += confirmRequired()
+        rig.fill(address = typed)
+        rig.vm.save()
+        awaitTrue("confirm A") { rig.vm.state.value.confirm != null }
+        // A's key fails late, and A's PGP message arrives late.
+        val lateKey = kotlinx.coroutines.CompletableDeferred<PasskeyFlowResult<ConfirmToken?>>()
+        rig.api.keyGate = lateKey
+        rig.vm.confirmWithKey("passkey")
+        rig.vm.cancelConfirm()
+        awaitTrue("A closed") { !rig.vm.state.value.saving }
+        rig.api.keyGate = null
+        rig.api.answers += confirmRequired()
+        rig.fill(address = other)
+        rig.vm.save()
+        awaitTrue("confirm B") { rig.vm.state.value.confirm?.action == walletAction(other) }
+        lateKey.complete(PasskeyFlowResult.Ceremony(PasskeyOutcome.Cancelled))
+        delay(50)
+        assertNull("A's failure is not B's", rig.vm.state.value.confirm?.error)
+
+        val lateChallenge = kotlinx.coroutines.CompletableDeferred<PgpChallengeDto>()
+        rig.api.pgpStartGate = lateChallenge
+        rig.vm.startPgp()
+        rig.vm.cancelConfirm()
+        awaitTrue("B closed") { !rig.vm.state.value.saving }
+        rig.api.pgpStartGate = null
+        rig.api.answers += confirmRequired()
+        rig.fill(address = typed)
+        rig.vm.save()
+        awaitTrue("confirm C") { rig.vm.state.value.confirm?.action == walletAction(typed) }
+        lateChallenge.complete(PgpChallengeDto("ch-late", "-----BEGIN PGP MESSAGE----- for B"))
+        delay(50)
+        assertNull("B's message is not C's", rig.vm.state.value.confirm?.pgp)
+    }
+
     @Test
     fun confirm_cancel_reset_andClear_cancelTheMethodsCallInFlight() = runBlocking {
         val rig = Rig()
@@ -582,10 +625,15 @@ class AddWalletTest {
 
     @Test
     fun prove_aSecondWhileOneIsOpen_isRefusedBusy_andTheFirstStays() = runBlocking {
+        // Bounded: a second prove that waits instead of being refused must fail here, never hang the run.
+        withTimeout(10_000) { secondProve() }
+    }
+
+    private suspend fun kotlinx.coroutines.CoroutineScope.secondProve() {
         val rig = Rig()
         val first = launch(Dispatchers.Unconfined) { runCatching { rig.vm.prove(walletAction(typed)) } }
         awaitTrue("open") { rig.vm.state.value.confirm != null }
-        val e = runCatching { rig.vm.prove(walletAction(other)) }.exceptionOrNull()
+        val e = runCatching { withTimeout(2_000) { rig.vm.prove(walletAction(other)) } }.exceptionOrNull()
         assertTrue(e is com.x2f.demo.core.state.ConfirmAbort && e.busy)
         assertEquals(walletAction(typed), rig.vm.state.value.confirm?.action)
         rig.vm.cancelConfirm()
