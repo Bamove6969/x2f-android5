@@ -63,17 +63,22 @@ import com.x2f.demo.ui.theme.LocalX2fColors
  * The caller calls [AddWalletViewModel.reset] when it opens the screen.
  */
 @Composable
-fun rememberAddWalletViewModel(endpoints: X2fApiEndpoints, records: TypedAddressRecords): AddWalletViewModel =
-    viewModel(
+fun rememberAddWalletViewModel(endpoints: X2fApiEndpoints, records: TypedAddressRecords): AddWalletViewModel {
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    return viewModel(
         key = "live-add-wallet",
         factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 val passkeys = PasskeyServerFlow(endpoints.webauthn, AndroidCredentialPasskeyAuthenticator(activityProvider = { ForegroundActivity.get() }))
-                return AddWalletViewModel(endpoints.asAddWalletApi(passkeys), records) as T
+                val signer = com.x2f.demo.core.security.DeviceSessionProofSigner(
+                    com.x2f.demo.core.security.AndroidKeystoreDeviceKeyProvider(appContext),
+                )
+                return AddWalletViewModel(endpoints.asAddWalletApi(passkeys, signer), records) as T
             }
         },
     )
+}
 
 /**
  * Add a new address (web NewAddressSheet.tsx), opened from the live quote's wallet picker and its
@@ -84,6 +89,8 @@ fun rememberAddWalletViewModel(endpoints: X2fApiEndpoints, records: TypedAddress
 @Composable
 fun AddWalletScreen(
     vm: AddWalletViewModel,
+    /** This opening ([AddWalletViewModel.open]): a form left from another opening is never shown or handed on. */
+    session: Int,
     onUsable: (walletId: String) -> Unit,
     onWaits: () -> Unit,
     onBack: () -> Unit,
@@ -97,10 +104,14 @@ fun AddWalletScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         X2fScreenHeader(title = NewAddressCopy.TITLE, onBack = onBack)
+        // Until open(session) has reset the form, what is held belongs to an earlier opening: show none of it.
+        if (s.session != session) return@Column
         when (val done = s.done) {
             is AddWalletDone.Usable -> {
-                // Handed to the quote at once (picked there for this trade).
-                androidx.compose.runtime.LaunchedEffect(done.walletId) { onUsable(done.walletId) }
+                // Handed to the quote once (picked there for this trade), never again for a later opening.
+                androidx.compose.runtime.LaunchedEffect(session, done.walletId) {
+                    if (vm.consumeDone(session, done.walletId)) onUsable(done.walletId)
+                }
                 return@Column
             }
             is AddWalletDone.Waits -> {
@@ -114,6 +125,11 @@ fun AddWalletScreen(
             // A team member: wallets are the lead's (Quote.tsx never offers the sheet then).
             Text(addressRuleText(canAddHere = false), color = x2f.inkMuted)
             return@Column
+        }
+        if (s.loaded && s.owner == null) {
+            // The account could not be read: Save stays off until it is (the API decides who may add).
+            Text("Your account could not be checked right now. Try again in a moment.", color = x2f.inkMuted)
+            TextButton(onClick = vm::retryLoad) { Text("Try again", color = x2f.moneroInk) }
         }
 
         val confirm = s.confirm
@@ -214,7 +230,8 @@ private fun ConfirmCard(vm: AddWalletViewModel, c: ConfirmUi, rule: com.x2f.demo
                     onValueChange = vm::setPgpCode,
                     label = { Text("Login code") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                    // A login code: no suggestions, no learning, never shown in the keyboard's history.
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 X2fPrimaryButton("Confirm", onClick = vm::finishPgp, enabled = idle && c.pgpCode.isNotBlank(), modifier = Modifier.fillMaxWidth())

@@ -51,6 +51,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonNull
@@ -90,18 +91,51 @@ class AddWalletTest {
         var key: PasskeyFlowResult<ConfirmToken?> = PasskeyFlowResult.Done(ConfirmToken("tok-key"))
         val confirmActions = mutableListOf<JsonObject>()
         var pgpCodes = mutableListOf<String>()
-        override suspend fun rule() = WalletRuleDto(firstWallet = false, strongMethods = listOf("passkey"), password = "none", waitHours = 0)
-        override suspend fun me() = AccountMeDto(tradeTag = "Aurora", methods = methods, member = member)
+        /** When set, the key's answer waits for it (NonCancellable: a late answer still arrives). */
+        var keyGate: kotlinx.coroutines.CompletableDeferred<PasskeyFlowResult<ConfirmToken?>>? = null
+        var pgpGate: kotlinx.coroutines.CompletableDeferred<String>? = null
+        @Volatile var keyCancelled = false
+        var cancellableKey = false
+        /** Each me() / rule() first throws these in turn. */
+        val meFailures = ArrayDeque<Exception>()
+        val ruleFailures = ArrayDeque<Exception>()
+        var renewOk = true
+        var renews = 0
+        override suspend fun rule(): WalletRuleDto {
+            ruleFailures.removeFirstOrNull()?.let { throw it }
+            return WalletRuleDto(firstWallet = false, strongMethods = listOf("passkey"))
+        }
+        override suspend fun me(): AccountMeDto {
+            meFailures.removeFirstOrNull()?.let { throw it }
+            return AccountMeDto(tradeTag = "Aurora", methods = methods, member = member)
+        }
+        override suspend fun renewSessionProof(): Boolean {
+            renews++
+            return renewOk
+        }
         override suspend fun add(body: AddWalletRequest): WalletAddResult {
             adds += body
             val a = answers.removeFirst()
             if (a is Exception) throw a
             return a as WalletAddResult
         }
-        override suspend fun webauthnConfirm(action: JsonObject): PasskeyFlowResult<ConfirmToken?> = key.also { confirmActions += action }
+        override suspend fun webauthnConfirm(action: JsonObject): PasskeyFlowResult<ConfirmToken?> {
+            confirmActions += action
+            val gate = keyGate ?: return key
+            if (cancellableKey) {
+                try {
+                    return gate.await()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    keyCancelled = true
+                    throw e
+                }
+            }
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { gate.await() }
+        }
         override suspend fun pgpStart(action: JsonObject) = PgpChallengeDto("ch-1", "-----BEGIN PGP MESSAGE-----").also { confirmActions += action }
         override suspend fun pgpFinish(challengeId: String, code: String): String {
             pgpCodes += code
+            pgpGate?.let { g -> return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { g.await() } }
             if (code != "right") throw refusal(401, "code-invalid")
             return "tok-pgp"
         }
@@ -414,18 +448,19 @@ class AddWalletTest {
         assertTrue(isAddressShape("4" + "a".repeat(105)))
         assertFalse(isAddressShape(typed.dropLast(1)))
         assertFalse(isAddressShape(typed.dropLast(1) + "0")) // 0 is not base58
-        assertEquals("Confirm with a passkey and a PGP key and they work at once.", ruleNote(WalletRuleDto(false, listOf("passkey", "pgp"), "none", 0)))
-        assertEquals("Your first wallet works at once.", ruleNote(WalletRuleDto(true, emptyList(), "none", 0)))
+        assertEquals("Confirm with a passkey and a PGP key and they work at once.", ruleNote(WalletRuleDto(false, listOf("passkey", "pgp"))))
+        assertEquals("Your first wallet works at once.", ruleNote(WalletRuleDto(true, emptyList())))
         assertEquals("Saving asks you to confirm it's you. New wallets work at once.", ruleNote(null))
-        assertEquals("Confirm with your passkey or PGP key and this wallet works at once.", walletWaitNote(WalletRuleDto(false, listOf("passkey", "pgp"), "none", 0), batch = false))
-        assertEquals("Confirm it's you and these wallets work at once.", walletWaitNote(WalletRuleDto(false, emptyList(), "none", 0), batch = true))
+        assertEquals("Confirm with your passkey or PGP key and this wallet works at once.", walletWaitNote(WalletRuleDto(false, listOf("passkey", "pgp")), batch = false))
+        assertEquals("Confirm it's you and these wallets work at once.", walletWaitNote(WalletRuleDto(false, emptyList()), batch = true))
     }
 
     // ---------------------------------------------------------------------------- the quote
 
     @Test
     fun quote_offersTheAddToTheOwner_picksAUsableWallet_andTheScreenIsSecure() {
-        assertTrue(liveAddWalletOffered(LiveAuthPhase.Unknown))
+        assertFalse("never before the session is read", liveAddWalletOffered(LiveAuthPhase.Unknown))
+        assertFalse(liveAddWalletOffered(LiveAuthPhase.LoggedOut))
         assertTrue(liveAddWalletOffered(LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "Aurora"))))
         assertFalse(liveAddWalletOffered(LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "Aurora", member = JsonObject(mapOf("id" to JsonPrimitive("m")))))))
         val target = LiveQuoteTarget("sell", "ZELLE", "USD", "offer-1")
@@ -440,6 +475,214 @@ class AddWalletTest {
         assertTrue(X2fJson.decodeFromString(AccountMeDto.serializer(), """{"tradeTag":"A","member":null}""").isOwner)
         assertTrue(X2fJson.decodeFromString(AccountMeDto.serializer(), """{"tradeTag":"A"}""").isOwner)
         assertTrue(X2fJson.parseToJsonElement("""{"a":1}""").jsonObject.isNotEmpty())
+    }
+
+
+    // ------------------------------------------------------------------ review #41 (M-1, M-2, M-3, L-*)
+
+    @Test
+    fun handOff_isOncePerOpening_aReopenedScreenNeverReplaysTheOldWallet() = runBlocking {
+        val rig = Rig()
+        rig.api.answers += WalletAddResult.Added(listOf(wallet(id = "w-1")))
+        rig.fill()
+        rig.vm.save()
+        awaitTrue("done") { rig.vm.state.value.done != null }
+        assertFalse("another opening's screen takes nothing", rig.vm.consumeDone(2, "w-1"))
+        assertTrue(rig.vm.consumeDone(1, "w-1"))
+        assertFalse("never twice", rig.vm.consumeDone(1, "w-1"))
+        rig.vm.open(2)
+        assertEquals(2, rig.vm.state.value.session)
+        assertNull(rig.vm.state.value.done)
+        assertFalse(rig.vm.consumeDone(2, "w-1"))
+        assertFalse(rig.vm.consumeDone(1, "w-1"))
+        // The same opening again (a rotation) keeps the form.
+        rig.fill()
+        rig.vm.open(2)
+        assertEquals(typed, rig.vm.state.value.trimmed)
+    }
+
+    @Test
+    fun confirm_aLateKeyAnswerForAnEarlierAddress_isNeverSentWithALaterOne() = runBlocking {
+        val rig = Rig()
+        rig.api.answers += confirmRequired()
+        rig.fill(address = typed)
+        rig.vm.save()
+        awaitTrue("confirm A") { rig.vm.state.value.confirm != null }
+        val late = kotlinx.coroutines.CompletableDeferred<PasskeyFlowResult<ConfirmToken?>>()
+        rig.api.keyGate = late
+        rig.vm.confirmWithKey("passkey")
+        rig.vm.cancelConfirm()
+        awaitTrue("A closed") { !rig.vm.state.value.saving }
+        // B: a new confirm for another address, its own key not tapped yet.
+        rig.api.keyGate = null
+        rig.api.answers += confirmRequired()
+        rig.api.answers += WalletAddResult.Added(listOf(wallet(address = other)))
+        rig.fill(address = other)
+        rig.vm.save()
+        awaitTrue("confirm B") { rig.vm.state.value.confirm?.action == walletAction(other) }
+        late.complete(PasskeyFlowResult.Done(ConfirmToken("tok-for-A")))
+        delay(50)
+        assertEquals(listOf<String?>(null, null), rig.api.adds.map { it.confirmToken })
+        assertEquals(walletAction(other), rig.vm.state.value.confirm?.action)
+        assertNull("A's answer leaves B's sheet as it is", rig.vm.state.value.confirm?.error)
+        rig.vm.confirmWithKey("passkey")
+        awaitTrue("B done") { rig.vm.state.value.done != null }
+        assertEquals("tok-key", rig.api.adds.last().confirmToken)
+        assertEquals(walletAction(other).json(), rig.api.confirmActions.last())
+    }
+
+    @Test
+    fun confirm_aLatePgpAnswer_isNeverSentWithALaterAddress() = runBlocking {
+        val rig = Rig()
+        rig.api.answers += confirmRequired()
+        rig.fill(address = typed)
+        rig.vm.save()
+        awaitTrue("confirm A") { rig.vm.state.value.confirm != null }
+        rig.vm.startPgp()
+        awaitTrue("challenge") { rig.vm.state.value.confirm?.pgp != null }
+        val late = kotlinx.coroutines.CompletableDeferred<String>()
+        rig.api.pgpGate = late
+        rig.vm.setPgpCode("right")
+        rig.vm.finishPgp()
+        rig.vm.cancelConfirm()
+        awaitTrue("A closed") { !rig.vm.state.value.saving }
+        rig.api.pgpGate = null
+        rig.api.answers += confirmRequired()
+        rig.fill(address = other)
+        rig.vm.save()
+        awaitTrue("confirm B") { rig.vm.state.value.confirm?.action == walletAction(other) }
+        late.complete("tok-for-A")
+        delay(50)
+        assertEquals(2, rig.api.adds.size)
+        assertTrue(rig.api.adds.none { it.confirmToken == "tok-for-A" })
+        assertEquals(walletAction(other), rig.vm.state.value.confirm?.action)
+    }
+
+    @Test
+    fun confirm_cancel_reset_andClear_cancelTheMethodsCallInFlight() = runBlocking {
+        val rig = Rig()
+        rig.api.answers += confirmRequired()
+        rig.fill()
+        rig.vm.save()
+        awaitTrue("confirm") { rig.vm.state.value.confirm != null }
+        rig.api.cancellableKey = true
+        rig.api.keyGate = kotlinx.coroutines.CompletableDeferred()
+        rig.vm.confirmWithKey("passkey")
+        rig.vm.cancelConfirm()
+        awaitTrue("cancelled") { rig.api.keyCancelled }
+
+        rig.api.keyCancelled = false
+        rig.api.answers += confirmRequired()
+        rig.vm.save()
+        awaitTrue("confirm") { rig.vm.state.value.confirm != null }
+        rig.vm.confirmWithKey("passkey")
+        rig.vm.reset()
+        awaitTrue("cancelled by reset") { rig.api.keyCancelled }
+    }
+
+    @Test
+    fun prove_aSecondWhileOneIsOpen_isRefusedBusy_andTheFirstStays() = runBlocking {
+        val rig = Rig()
+        val first = launch(Dispatchers.Unconfined) { runCatching { rig.vm.prove(walletAction(typed)) } }
+        awaitTrue("open") { rig.vm.state.value.confirm != null }
+        val e = runCatching { rig.vm.prove(walletAction(other)) }.exceptionOrNull()
+        assertTrue(e is com.x2f.demo.core.state.ConfirmAbort && e.busy)
+        assertEquals(walletAction(typed), rig.vm.state.value.confirm?.action)
+        rig.vm.cancelConfirm()
+        first.join()
+        assertNull(rig.vm.state.value.confirm)
+    }
+
+    @Test
+    fun save_anAnswerInAnotherCase_withSpaces_orWithTwoWallets_isAMismatch() = runBlocking {
+        for (answer in listOf(
+            listOf(wallet(address = typed.lowercase())),
+            listOf(wallet(address = " $typed ")),
+            listOf(wallet(), wallet(id = "w-2")),
+        )) {
+            val rig = Rig()
+            rig.api.answers += WalletAddResult.Added(answer)
+            rig.fill()
+            rig.vm.save()
+            awaitTrue("error") { rig.vm.state.value.error != null }
+            assertEquals(NewAddressCopy.MISMATCH, rig.vm.state.value.error)
+            assertNull(rig.vm.state.value.done)
+        }
+    }
+
+    @Test
+    fun redacted_theStateTheConfirmAndTheRequest_neverPrintTheAddressOrSecrets() = runBlocking {
+        val rig = Rig()
+        rig.api.answers += confirmRequired()
+        rig.fill(label = "Savings")
+        val filled = rig.vm.state.value.toString()
+        assertEquals(typed, rig.vm.state.value.trimmed)
+        assertFalse(filled.contains(typed))
+        assertFalse(filled.contains(typed.takeLast(6)))
+        assertFalse(filled.contains("Savings"))
+        rig.vm.save()
+        awaitTrue("confirm") { rig.vm.state.value.confirm != null }
+        rig.vm.startPgp()
+        awaitTrue("challenge") { rig.vm.state.value.confirm?.pgp != null }
+        rig.vm.setPgpCode("secret-code")
+        val c = rig.vm.state.value.confirm.toString()
+        assertFalse(c.contains(typed.takeLast(6)))
+        assertFalse(c.contains(sha(typed)))
+        assertFalse(c.contains("secret-code"))
+        assertFalse(c.contains("BEGIN PGP"))
+        val r = AddWalletRequest("other", "Savings", typed, true, "tok-1").toString()
+        assertFalse(r.contains(typed))
+        assertFalse(r.contains("tok-1"))
+    }
+
+    @Test
+    fun ruleDto_decodesTheLiveApisAnswer() {
+        // apps/api/src/wallets/routes.ts walletRule: { firstWallet, strongMethods } only.
+        val r = X2fJson.decodeFromString(WalletRuleDto.serializer(), """{"firstWallet":true,"strongMethods":["pgp","passkey","security-key"]}""")
+        assertEquals(WalletRuleDto(true, listOf("pgp", "passkey", "security-key")), r)
+        assertEquals(WalletRuleDto(false, emptyList()), X2fJson.decodeFromString(WalletRuleDto.serializer(), """{"firstWallet":false,"strongMethods":[]}"""))
+    }
+
+    @Test
+    fun load_andProve_answerSessionProofRequired_byRenewingOnce() = runBlocking {
+        val proof = refusal(401, "session-proof-required")
+        val api = Api().apply { ruleFailures += proof; meFailures += proof }
+        val rig = Rig(api)
+        awaitTrue("loaded") { rig.vm.state.value.loaded }
+        assertEquals(true, rig.vm.state.value.owner)
+        assertEquals(false, rig.vm.state.value.rule?.firstWallet)
+        assertEquals(2, api.renews)
+        // In prove: the methods are read again after a renewal.
+        api.answers += confirmRequired()
+        api.meFailures += proof
+        rig.fill()
+        rig.vm.save()
+        awaitTrue("confirm") { rig.vm.state.value.confirm != null }
+        assertEquals(3, api.renews)
+        // A renewal that fails: the account is unknown, and Save stays off.
+        val failing = Api().apply { meFailures += proof; renewOk = false }
+        val r2 = Rig(failing)
+        awaitTrue("loaded") { r2.vm.state.value.loaded }
+        assertNull(r2.vm.state.value.owner)
+        r2.fill()
+        assertFalse(r2.vm.state.value.canSave)
+        r2.vm.save()
+        assertTrue(failing.adds.isEmpty())
+        // Another refusal is not renewed.
+        val other401 = Api().apply { meFailures += refusal(401, "not-authenticated") }
+        val r3 = Rig(other401)
+        awaitTrue("loaded") { r3.vm.state.value.loaded }
+        assertEquals(0, other401.renews)
+        r3.vm.retryLoad()
+        awaitTrue("owner") { r3.vm.state.value.owner == true }
+    }
+
+    @Test
+    fun route_isShownOnlyLive_signedIn_fromAQuote() {
+        assertTrue(com.x2f.demo.core.state.liveAddWalletShown(true, true, true))
+        assertFalse(com.x2f.demo.core.state.liveAddWalletShown(false, true, true))
+        assertFalse(com.x2f.demo.core.state.liveAddWalletShown(true, false, true))
+        assertFalse(com.x2f.demo.core.state.liveAddWalletShown(true, true, false))
     }
 
     companion object {

@@ -765,15 +765,15 @@ data class WalletDto(
     val inUseByTrade: String? = null,
 )
 
-/** `GET /v1/wallets/rule`. */
+/**
+ * `GET /v1/wallets/rule` (apps/api wallets/routes.ts `WalletRule`): `{ firstWallet, strongMethods }` only
+ * (owner, 26 Nov 2026: no passwords and no waits any more).
+ */
 @Serializable
 data class WalletRuleDto(
     val firstWallet: Boolean,
     /** pgp, passkey, security-key. */
     val strongMethods: List<String> = emptyList(),
-    /** none, immediate, waits. */
-    val password: String,
-    val waitHours: Int,
 )
 
 /** One wallet to add. [label] 1-40 characters; [oneTime] absent means saved for future trades. */
@@ -793,7 +793,11 @@ data class AddWalletRequest(
     val address: String,
     val oneTime: Boolean? = null,
     val confirmToken: String? = null,
-)
+) {
+    /** Never prints the address or the confirm token. */
+    override fun toString(): String =
+        "AddWalletRequest(app=$app, oneTime=$oneTime, address=<redacted>, confirmToken=${if (confirmToken == null) "null" else "<redacted>"})"
+}
 
 /** `POST /v1/wallets` body for a batch under one confirm. */
 @Serializable

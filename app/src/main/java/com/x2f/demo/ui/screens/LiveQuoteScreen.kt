@@ -175,6 +175,8 @@ fun LiveQuoteScreen(
                 is QuoteLoad.Ready -> if (w.value.isNotEmpty()) X2fCard {
                     Text(copy.walletLegend, color = x2f.ink, fontWeight = FontWeight.SemiBold)
                     Text(copy.walletQuestion, color = x2f.inkMuted, fontSize = 13.sp)
+                    // WalletPicker.tsx: the rule for adding an address, under the question.
+                    Text(com.x2f.demo.core.state.addressRuleText(canAddHere = onAddWallet != null), color = x2f.inkMuted, fontSize = 12.sp)
                     v.usable.forEach { wallet ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

@@ -394,11 +394,11 @@ fun confirmMethods(accountMethods: List<String>): List<String> = listOf("passkey
 // ------------------------------------------------------------------------------- the quote's hand-off
 
 /**
- * Quote.tsx `canAddAddress` (`session.me.member == null`): offered unless the account signed in here is
- * known to be a team member. Before the session is read (Unknown) it is offered; the add screen reads
- * the account again and the API refuses a member either way.
+ * Quote.tsx `canAddAddress` (`session.status === 'signed-in' && session.me.member == null`): only for a
+ * session known to be signed in as the account's own owner; never before the session is read (Unknown),
+ * and never for a team member. The add screen reads the account again and the API refuses a member anyway.
  */
-fun liveAddWalletOffered(phase: LiveAuthPhase): Boolean = (phase as? LiveAuthPhase.SignedIn)?.me?.isOwner != false
+fun liveAddWalletOffered(phase: LiveAuthPhase): Boolean = (phase as? LiveAuthPhase.SignedIn)?.me?.isOwner == true
 
 /**
  * The quote's draft with [walletId] picked (NewAddressSheet.tsx `onDone` usable: picked for this
@@ -407,3 +407,9 @@ fun liveAddWalletOffered(phase: LiveAuthPhase): Boolean = (phase as? LiveAuthPha
 fun quoteDraftPicking(draft: QuoteDraft?, target: LiveQuoteTarget?, walletId: String): QuoteDraft? =
     draft?.copy(picked = walletId)
         ?: target?.let { QuoteDraft(it.offerId, "", quoteCopyOf(it.adSide).defaultUnit, walletId) }
+
+/**
+ * [com.x2f.demo.model.DemoRoute.LIVE_ADD_WALLET] shows the form only in live mode, signed in, with a live
+ * quote to hand the wallet back to; anything else (the screen directory, a stale back stack) is a placeholder.
+ */
+fun liveAddWalletShown(liveMode: Boolean, signedIn: Boolean, hasQuoteTarget: Boolean): Boolean = liveMode && signedIn && hasQuoteTarget
