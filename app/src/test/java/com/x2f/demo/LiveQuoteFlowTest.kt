@@ -19,11 +19,17 @@ import com.x2f.demo.core.state.QuoteDraft
 import com.x2f.demo.core.state.TradeGate
 import com.x2f.demo.core.state.canTrade
 import com.x2f.demo.core.state.checkedWalletsOf
+import com.x2f.demo.core.state.WALLET_RECORDS_RESET_FAILED
+import kotlinx.coroutines.asCoroutineDispatcher
+import com.x2f.demo.core.state.WALLET_RECORDS_RESET_CONFIRM
+import com.x2f.demo.core.state.WALLET_RECORDS_UNREADABLE
 import com.x2f.demo.core.state.liveQuoteActive
 import com.x2f.demo.core.state.liveQuoteTargetKept
 import com.x2f.demo.core.security.WalletRecordStore
 import com.x2f.demo.core.security.WalletRecordVault
+import com.x2f.demo.core.security.RecordCheck
 import com.x2f.demo.core.security.WalletRecords
+import com.x2f.demo.core.security.WalletRecordsUnreadable
 import com.x2f.demo.core.network.X2fJson
 import com.x2f.demo.model.DemoRoute
 import kotlinx.coroutines.CompletableDeferred
@@ -286,11 +292,17 @@ class LiveQuoteFlowTest {
             preview(walletId).also { calls += "preview $amountAtomic $walletId" }
     }
 
+    /** Records answering every check with [check] (a fake WalletRecords). */
+    private fun recordsOf(check: RecordCheck) = object : WalletRecords {
+        override suspend fun check(): RecordCheck = check
+        override suspend fun resetUnreadable(): Boolean = false
+    }
+
     private fun vm(
         api: FakeApi,
         adSide: String = "sell",
         signedIn: Boolean = true,
-        records: WalletRecords = WalletRecords { _, _ -> true },
+        records: WalletRecords = recordsOf(RecordCheck { _, _ -> true }),
         scope: CoroutineScope = this.scope,
         refreshMs: Long = 3_600_000,
         siteRefreshMs: Long = 3_600_000,
@@ -515,108 +527,297 @@ class LiveQuoteFlowTest {
     // --- PR #37 review: device wallet records, the quote's lifetime, the preview key, the gate -----------
 
     private class MemVault : WalletRecordVault {
-        val map = mutableMapOf<String, String>()
+        val map = java.util.concurrent.ConcurrentHashMap<String, String>()
         @Volatile var failReads = false
         @Volatile var failWrites = false
+        /** Throws [WalletRecordsUnreadable] on read while set (what the Keystore adapter does for an undecryptable entry). */
+        @Volatile var undecryptable = false
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        /** The thread each read, write and remove ran on. */
+        val threads: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
         var fail: Boolean
             get() = failReads && failWrites
             set(v) { failReads = v; failWrites = v }
-        override fun read(key: String): String? = if (failReads) error("keystore") else map[key]
+        override fun read(key: String): String? {
+            threads += Thread.currentThread().name
+            reads.incrementAndGet()
+            if (failReads) error("keystore")
+            if (undecryptable && map.containsKey(key)) throw WalletRecordsUnreadable("wallet records undecryptable")
+            return map[key]
+        }
         override fun write(key: String, value: String) {
+            threads += Thread.currentThread().name
             if (failWrites) error("keystore")
             map[key] = value
+        }
+        override fun remove(key: String) {
+            threads += Thread.currentThread().name
+            if (failWrites) error("keystore")
+            map.remove(key)
         }
     }
 
     private fun addr(body: Char, end: String) = "4" + body.toString().repeat(95 - 1 - end.length) + end
 
+    /** A store whose vault work runs on [io] (Unconfined unless a test names one). */
+    private fun storeOf(vault: MemVault, pins: com.x2f.demo.core.security.PayoutPinStore? = null, io: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Unconfined) =
+        WalletRecordStore(vault, pins, io)
+
     @Test
     fun walletRecords_aRecordedIdWithAnotherAddress_orALookAlikeEnding_isASwap() = runBlocking {
         val vault = MemVault()
         val pins = com.x2f.demo.core.security.PayoutPinStore(PayoutPinStoreTest.FakePinVault(), Dispatchers.Unconfined) { 1L }
-        val store = WalletRecordStore(vault, pins)
+        val store = storeOf(vault, pins)
         val mine = addr('B', "XYZ123")
         store.recordTypedAddress(W1, mine)
-        assertTrue(store.matchesRecord(W1, mine))
+        val c = store.check()
+        assertTrue(c.matchesRecord(W1, mine))
         // The id was recorded here with another address: a swap.
-        assertFalse(store.matchesRecord(W1, addr('C', "QWE789")))
+        assertFalse(c.matchesRecord(W1, addr('C', "QWE789")))
         // Any id, the same last 6 as an address typed here, different in full: a look-alike.
-        assertFalse(store.matchesRecord(W2, addr('C', "XYZ123")))
+        assertFalse(c.matchesRecord(W2, addr('C', "XYZ123")))
         // Another ending, under an id never recorded here: still trusted (added elsewhere), as on the web.
-        assertTrue(store.matchesRecord(W2, addr('C', "QWE789")))
+        assertTrue(c.matchesRecord(W2, addr('C', "QWE789")))
         // A staged add (no id yet) counts for the look-alike check too.
         store.recordStagedAddress(addr('D', "QQQ999"))
-        assertFalse(store.matchesRecord(W3, addr('E', "QQQ999")))
+        assertFalse(store.check().matchesRecord(W3, addr('E', "QQQ999")))
         // Typing an address here pins it as the person's own payout (web pinTypedPayout).
         assertTrue(pins.isPinned(mine))
         // Kept in the vault (Keystore in production): a new store over it knows them, and never names them in toString.
-        val again = WalletRecordStore(vault)
-        assertFalse(again.matchesRecord(W1, addr('C', "QWE789")))
+        val again = storeOf(vault)
+        assertFalse(again.check().matchesRecord(W1, addr('C', "QWE789")))
         assertFalse(again.toString().contains("XYZ123"))
-        // The vault failing: no answer at all, never "no records" (fails closed).
+        assertFalse(again.check().toString().contains("XYZ123"))
+        // The vault failing: no answer at all, never "no records" (fails closed), and not "unreadable" for good.
         vault.fail = true
-        assertThrows(Exception::class.java) { store.matchesRecord(W2, addr('C', "XYZ123")) }
-        assertThrows(Exception::class.java) { store.matchesRecord(W2, addr('C', "QWE789")) }
-        Unit
+        val e = runCatching { store.check() }.exceptionOrNull()
+        assertTrue(e != null && e !is WalletRecordsUnreadable)
+    }
+
+    @Test
+    fun walletRecords_oneVaultReadPerCheck_andTheVaultWorkRunsOnTheIoDispatcher() = runBlocking {
+        val io = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "records-io") }
+        try {
+            val vault = MemVault()
+            val store = storeOf(vault, io = io.asCoroutineDispatcher())
+            store.recordTypedAddress(W1, addr('B', "XYZ123"))
+            store.recordStagedAddress(addr('D', "QQQ999"))
+            vault.reads.set(0)
+            val check = store.check()
+            val listed = pickWalletsOf(listOf(wallet(W1), wallet(W2), wallet(W3)))
+            checkedWalletsOf(listed, check)
+            assertEquals(1, vault.reads.get())
+            assertTrue(vault.threads.toString(), vault.threads.isNotEmpty() && vault.threads.all { it.startsWith("records-io") })
+        } finally {
+            io.shutdown()
+        }
     }
 
     @Test
     fun walletRecords_aNewStoreWhoseReadThrows_failsTheWallets_andTrustsNoLookAlike() = runBlocking {
         val vault = MemVault()
-        WalletRecordStore(vault).recordTypedAddress(W3, addr('B', ADDRESS.takeLast(6)))
+        storeOf(vault).recordTypedAddress(W3, addr('B', ADDRESS.takeLast(6)))
         // A new process: the vault read throws. The look-alike of the address typed here is not trusted...
         vault.failReads = true
-        val fresh = WalletRecordStore(vault)
-        assertThrows(Exception::class.java) { fresh.matchesRecord(W1, ADDRESS) }
-        assertThrows(Exception::class.java) { checkedWalletsOf(pickWalletsOf(listOf(wallet(W1))), fresh) }
-        // ...and the quote's wallets fail, so there is no take.
+        val fresh = storeOf(vault)
+        assertTrue(runCatching { fresh.check() }.isFailure)
+        // ...and the quote's wallets fail, so there is no take; no reset is offered for a read failing for now.
         val vm = vm(FakeApi(), records = fresh)
         vm.setText("412.50")
         awaitTrue("wallets failed") { vm.state.value.wallets == QuoteLoad.Failed }
         assertNull(vm.view().takeQuote)
         assertFalse(vm.view().addressSwapped)
+        assertFalse(vm.state.value.walletRecordsUnreadable)
+        // A reset is refused (it throws, nothing is removed): the records may be readable again later.
+        assertTrue(runCatching { fresh.resetUnreadable() }.isFailure)
         vm.close()
-        // An entry that does not decode is unreadable too, never "no records".
         vault.failReads = false
-        vault.map[WalletRecordStore.KEY] = "not json"
-        assertThrows(Exception::class.java) { WalletRecordStore(vault).matchesRecord(W1, ADDRESS) }
-        Unit
+        assertTrue(vault.map.containsKey(WalletRecordStore.KEY))
+    }
+
+    @Test
+    fun walletRecords_unreadableForGood_ownMessage_tradeOffUntilAConfirmedReset_thenTrustedAsElsewhere() = runBlocking {
+        val vault = MemVault()
+        val lookAlike = addr('B', ADDRESS.takeLast(6))
+        storeOf(vault).recordTypedAddress(W3, lookAlike)
+        // The entry can never be decrypted again (a lost Keystore key): its own state, not "try again".
+        vault.undecryptable = true
+        val store = storeOf(vault)
+        assertThrows(WalletRecordsUnreadable::class.java) { runBlocking { store.check() } }
+        val vm = vm(FakeApi(), records = store)
+        vm.setText("412.50")
+        awaitTrue("wallets failed") { vm.state.value.wallets == QuoteLoad.Failed }
+        assertTrue(vm.state.value.walletRecordsUnreadable)
+        assertNull(vm.view().takeQuote)
+        assertTrue(WALLET_RECORDS_UNREADABLE.contains("Trade stays off"))
+        assertTrue(WALLET_RECORDS_RESET_CONFIRM.contains("added on another device"))
+        // Still off with nothing confirmed; the person confirms the reset: the wallets are read again and
+        // trusted as wallets added elsewhere are (the look-alike of the lost record is no longer caught).
+        assertTrue(vault.map.containsKey(WalletRecordStore.KEY))
+        vm.resetWalletRecords()
+        awaitTrue("wallets ready") { vm.state.value.wallets is QuoteLoad.Ready }
+        assertFalse(vm.state.value.walletRecordsUnreadable)
+        assertFalse(vault.map.containsKey(WalletRecordStore.KEY))
+        assertTrue(storeOf(vault).check().matchesRecord(W1, ADDRESS))
+        awaitTrue("take quote") { vm.view().takeQuote != null }
+        vm.close()
+    }
+
+    @Test
+    fun walletRecords_aCorruptEntry_isUnreadable_andNoAddressReachesTheError() = runBlocking {
+        val vault = MemVault()
+        val secret = addr('Z', "SECRET")
+        // Valid JSON text, wrong shape: the decoder's message would quote it, addresses and all.
+        vault.map[WalletRecordStore.KEY] = """{"ids":["$secret"],"staged":"$secret"}"""
+        val store = storeOf(vault)
+        val e = runCatching { store.check() }.exceptionOrNull()
+        assertTrue(e is WalletRecordsUnreadable)
+        assertNull(e!!.cause)
+        assertFalse(e.stackTraceToString().contains("SECRET"))
+        assertFalse(e.stackTraceToString().contains(secret))
+        vault.map[WalletRecordStore.KEY] = "not json $secret"
+        val e2 = runCatching { storeOf(vault).check() }.exceptionOrNull()!!
+        assertTrue(e2 is WalletRecordsUnreadable)
+        assertFalse(e2.stackTraceToString().contains("SECRET"))
+        // A corrupt entry is unreadable for good: the confirmed reset clears it.
+        assertTrue(storeOf(vault).resetUnreadable())
+        assertFalse(vault.map.containsKey(WalletRecordStore.KEY))
+    }
+
+    @Test
+    fun walletRecords_anAddressTypedWhileTheReadFails_winsOverTheVaultsOldEntryForThatId() = runBlocking {
+        val vault = MemVault()
+        val old = addr('B', "XYZ123")
+        storeOf(vault).recordTypedAddress(W1, old)
+        // The person types another address for W1 while the vault cannot be read: kept in memory only.
+        val store = storeOf(vault)
+        vault.failReads = true
+        val typedNow = addr('C', "QWE789")
+        assertTrue(runCatching { store.recordTypedAddress(W1, typedNow) }.isFailure)
+        // Reads work again: a list naming W1 with the vault's old address is a swap (memory first, as the web).
+        vault.failReads = false
+        val c = store.check()
+        assertFalse(c.matchesRecord(W1, old))
+        assertTrue(c.matchesRecord(W1, typedNow))
+    }
+
+    @Test
+    fun walletRecords_aStagedAddressTypedWhileTheReadFails_stillCatchesItsLookAlike() = runBlocking {
+        val vault = MemVault()
+        storeOf(vault).recordTypedAddress(W1, addr('B', "XYZ123"))
+        val store = storeOf(vault)
+        vault.failReads = true
+        val staged = addr('D', "QQQ999")
+        assertTrue(runCatching { store.recordStagedAddress(staged) }.isFailure)
+        vault.failReads = false
+        val c = store.check()
+        assertFalse(c.matchesRecord(W3, addr('E', "QQQ999")))
+        assertTrue(c.matchesRecord(W3, staged))
+    }
+
+    /** Records whose check and reset answer as told, counting the resets asked of them. */
+    private class ScriptedRecords : WalletRecords {
+        @Volatile var unreadable = false
+        @Volatile var resetFails = false
+        val resets = java.util.concurrent.atomic.AtomicInteger()
+        override suspend fun check(): RecordCheck {
+            if (unreadable) throw WalletRecordsUnreadable("wallet records undecryptable")
+            return RecordCheck { _, _ -> true }
+        }
+        override suspend fun resetUnreadable(): Boolean {
+            resets.incrementAndGet()
+            if (resetFails) error("keystore")
+            unreadable = false
+            return true
+        }
+    }
+
+    @Test
+    fun vm_theResetIsAskedOnlyWhileUnreadable_andAFailedResetSaysSoUntilAReloadWorks() = runBlocking {
+        val records = ScriptedRecords()
+        val vm = vm(FakeApi(), records = records, scope = CoroutineScope(SupervisorJob() + Dispatchers.Default))
+        awaitTrue("wallets") { vm.state.value.wallets is QuoteLoad.Ready }
+        // Readable: the quote never asks the store to reset (its own guard aside).
+        vm.resetWalletRecords()
+        delay(50)
+        assertEquals(0, records.resets.get())
+        vm.close()
+
+        records.unreadable = true
+        records.resetFails = true
+        val vm2 = vm(FakeApi(), records = records, scope = CoroutineScope(SupervisorJob() + Dispatchers.Default))
+        awaitTrue("unreadable") { vm2.state.value.walletRecordsUnreadable }
+        vm2.resetWalletRecords()
+        awaitTrue("reset failed") { vm2.state.value.walletRecordsResetFailed }
+        assertEquals(1, records.resets.get())
+        assertEquals(QuoteLoad.Failed, vm2.state.value.wallets)
+        assertTrue(WALLET_RECORDS_RESET_FAILED.contains("could not be reset"))
+        records.resetFails = false
+        vm2.resetWalletRecords()
+        awaitTrue("wallets ready") { vm2.state.value.wallets is QuoteLoad.Ready }
+        assertFalse(vm2.state.value.walletRecordsResetFailed)
+        assertFalse(vm2.state.value.walletRecordsUnreadable)
+        vm2.close()
+    }
+
+    @Test
+    fun walletRecords_aResetNeverClearsReadableRecords() = runBlocking {
+        val vault = MemVault()
+        val store = storeOf(vault)
+        store.recordTypedAddress(W1, addr('B', "XYZ123"))
+        val before = vault.map.toMap()
+        assertFalse(store.resetUnreadable())
+        assertEquals(before, vault.map)
+        // The VM offers it only in the unreadable state: a readable store's quote never calls it.
+        val vm = vm(FakeApi(), records = store)
+        awaitTrue("wallets") { vm.state.value.wallets is QuoteLoad.Ready }
+        vm.resetWalletRecords()
+        assertEquals(before, vault.map)
+        // Addresses typed in this process survive a reset of the unreadable entry, and are written back.
+        vault.undecryptable = true
+        val mem = storeOf(vault)
+        runCatching { mem.recordTypedAddress(W2, addr('C', "QWE789")) }
+        assertTrue(mem.resetUnreadable())
+        vault.undecryptable = false
+        assertFalse(mem.check().matchesRecord(W3, addr('D', "QWE789")))
+        assertFalse(storeOf(vault).check().matchesRecord(W3, addr('D', "QWE789")))
+        vm.close()
     }
 
     @Test
     fun walletRecords_aRecordDuringAFailingRead_leavesTheEarlierRecordsIntact() = runBlocking {
         val vault = MemVault()
         val first = addr('B', "XYZ123")
-        WalletRecordStore(vault).recordTypedAddress(W1, first)
+        storeOf(vault).recordTypedAddress(W1, first)
         val before = vault.map.toMap()
         // The read fails while another address is recorded: nothing is written, and the caller is told.
         vault.failReads = true
-        val store = WalletRecordStore(vault)
+        val store = storeOf(vault)
         assertThrows(Exception::class.java) { runBlocking { store.recordTypedAddress(W2, addr('C', "QWE789")) } }
         assertThrows(Exception::class.java) { runBlocking { store.recordStagedAddress(addr('D', "QQQ999")) } }
         assertEquals(before, vault.map)
         // Read back later, the earlier record still guards W1 and its ending.
         vault.failReads = false
-        val later = WalletRecordStore(vault)
+        val later = storeOf(vault).check()
         assertFalse(later.matchesRecord(W1, addr('C', "QWE789")))
         assertFalse(later.matchesRecord(W2, addr('C', "XYZ123")))
         // A failed write is surfaced too.
         vault.failWrites = true
-        assertThrows(Exception::class.java) { runBlocking { later.recordTypedAddress(W3, addr('E', "RTY456")) } }
+        assertThrows(Exception::class.java) { runBlocking { storeOf(vault).recordTypedAddress(W3, addr('E', "RTY456")) } }
         assertEquals(before, vault.map)
     }
 
     @Test
     fun wallets_aSwappedWalletIsNeverOffered_orPickedAsTheDefault() {
-        val records = WalletRecords { id, address -> !(id == W1 && address == ADDRESS) }
+        val records = RecordCheck { id, address -> !(id == W1 && address == ADDRESS) }
         val listed = pickWalletsOf(listOf(wallet(W1, isDefault = true), wallet(W2)))
         val checked = checkedWalletsOf(listed, records)
         assertEquals(listOf(W2), checked.listed.map { it.id })
         assertTrue(checked.addressSwapped)
-        assertFalse(checkedWalletsOf(listed, WalletRecords { _, _ -> true }).addressSwapped)
+        assertFalse(checkedWalletsOf(listed, RecordCheck { _, _ -> true }).addressSwapped)
 
         val api = FakeApi()
-        val vm = vm(api, records = records)
+        val vm = vm(api, records = recordsOf(records))
         vm.setText("412.50")
         awaitTrue("wallets") { vm.state.value.wallets is QuoteLoad.Ready }
         val v = vm.view()
