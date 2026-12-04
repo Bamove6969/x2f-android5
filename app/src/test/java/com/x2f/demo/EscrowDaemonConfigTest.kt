@@ -111,6 +111,16 @@ class EscrowDaemonConfigTest {
         } finally {
             dir.deleteRecursively()
         }
+        // A bundle that cannot take its place is no bundle (never a path to something else), and leaves nothing.
+        val blocked = Files.createTempDirectory("ca").toFile()
+        try {
+            java.io.File(blocked, SystemCaBundle.FILE_NAME).mkdirs()
+            java.io.File(blocked, SystemCaBundle.FILE_NAME + "/x").writeText("x")
+            assertNull(SystemCaBundle.write(blocked, mapOf("system:a" to a)))
+            assertEquals(listOf(SystemCaBundle.FILE_NAME), blocked.list()!!.toList())
+        } finally {
+            blocked.deleteRecursively()
+        }
     }
 
     private suspend fun connectOnce(bridge: FakeWallet2Bridge, daemon: EscrowDaemonConfig?, caAsks: MutableList<Unit>) {
