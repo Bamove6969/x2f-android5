@@ -124,6 +124,20 @@ class NativeWalletPasswords(
         parse(vault.read(NATIVE_WALLET_PASSWORD_KEY) ?: error("native wallet password was not stored"))
     }
 
+    /**
+     * A restored trade's wallet password (core/escrow/EscrowBackup.kt restoreInto), under the same process-wide lock
+     * as [password]: written when this install has none yet, accepted when it is the one already here. Another
+     * password already here is refused (false), nothing written: every wallet saved under it would stop opening,
+     * and the restored wallet would never open under it either. An unreadable entry is refused too.
+     */
+    fun adopt(hex: String): Boolean = synchronized(PROCESS_LOCK) {
+        if (!PASSWORD_HEX.matches(hex)) return false
+        vault.read(NATIVE_WALLET_PASSWORD_KEY)?.let { return it == hex }
+        if (vault.contains(NATIVE_WALLET_PASSWORD_KEY)) return false
+        vault.write(NATIVE_WALLET_PASSWORD_KEY, hex)
+        vault.read(NATIVE_WALLET_PASSWORD_KEY) == hex
+    }
+
     private fun parse(stored: String): ByteArray {
         check(PASSWORD_HEX.matches(stored)) { "native wallet password entry is malformed" }
         return stored.toByteArray(Charsets.US_ASCII)

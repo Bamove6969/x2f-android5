@@ -152,6 +152,12 @@ data class EscrowRunRecord(
      * tap, and the prior goes back to the party.
      */
     val releaseRebindRefused: Boolean = false,
+    /**
+     * Web EscrowRecord `restored` (Plan 6 Task 18): this record came from a backup (core/escrow/EscrowBackup.kt
+     * restoreInto) and has not run on this device yet. The runtime's first start makes it safe to resume
+     * (restoredForRun: a fresh export/import round before any build or co-sign, R26), then clears it.
+     */
+    val restored: Boolean = false,
 ) {
     override fun toString(): String = "EscrowRunRecord(code=$code, role=$role, registered=$registered, attested=${attestation != null}, intent=${intent?.kind})"
 
