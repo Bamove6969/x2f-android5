@@ -391,14 +391,15 @@ class LiveAuthViewModel(
     }
 
     /**
-     * Serialises user actions, marks busy, and maps every failure to [LiveAuthUiState.error]. A tap
-     * while another action runs is dropped; [wait] queues instead (the approval's session).
-     */
-    /**
      * A sign-in or sign-up begins: whoever finishes it may be another account than the one whose cookie
      * was held. An unresolved session (Unknown: the session check failed with a network error, a 5xx, a
      * 429 or a proof retry) is not signed in from here on (LoggedOut), and the attempt is counted, so the
      * account it ends in never inherits the unresolved session's room or trade start (sameLiveSession).
+     *
+     * Deliberately one way: a sign-in that then fails, is refused or is cancelled (the passkey sheet
+     * closed, a wrong recovery code, a blank field) leaves the phase at LoggedOut, not back at Unknown.
+     * The held cookie may still be valid; the next refresh (opening Sign in again) reads it and moves
+     * on from there. Going back to Unknown would let a later SignedIn match the released session again.
      */
     private fun beginSignIn() = _state.update {
         it.copy(
@@ -407,6 +408,10 @@ class LiveAuthViewModel(
         )
     }
 
+    /**
+     * Serialises user actions, marks busy, and maps every failure to [LiveAuthUiState.error]. A tap
+     * while another action runs is dropped; [wait] queues instead (the approval's session).
+     */
     private suspend fun action(wait: Boolean = false, block: suspend () -> Unit) {
         if (wait) actionLock.lock() else if (!actionLock.tryLock()) return
         _state.update { it.copy(busy = true, error = null) }
