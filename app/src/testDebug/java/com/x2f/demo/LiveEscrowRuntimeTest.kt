@@ -1,6 +1,7 @@
 package com.x2f.demo
 
 import com.x2f.demo.core.crypto.AttestedDeal
+import com.x2f.demo.core.crypto.AttestedRecovery
 import com.x2f.demo.core.crypto.AttestedTerms
 import com.x2f.demo.core.crypto.ChatIdentity
 import com.x2f.demo.core.crypto.ChatParticipants
@@ -196,6 +197,13 @@ class LiveEscrowRuntimeTest {
 
     private fun keys(signPublic: String, boxPublic: String) = JsonObject(mapOf("signPublic" to JsonPrimitive(signPublic), "boxPublic" to JsonPrimitive(boxPublic)))
 
+    /**
+     * The seller's lien extra and owed fee (atomic) the moderator attests and the seller's device confirmed at take,
+     * with the owed fee's rate (bps) and the lien's recovery address; null: neither (set before the devices are made).
+     */
+    private class SellerExtras(val lienAtomic: Long, val owedAtomic: Long, val owedRateBps: Int, val lienAddress: String)
+    @Volatile private var sellerExtras: SellerExtras? = null
+
     private fun attestationBody(): JsonObject {
         val b = registered.getValue(ChatRole.BUYER)
         val s = registered.getValue(ChatRole.SELLER)
@@ -222,6 +230,14 @@ class LiveEscrowRuntimeTest {
                         "payWindowMin" to JsonPrimitive(60),
                         "buyerPayout" to JsonPrimitive(buyerPayout),
                         "sellerRefund" to JsonPrimitive(sellerRefund),
+                    ) + (
+                        sellerExtras?.let { x ->
+                            mapOf(
+                                "sellerLienRecovery" to JsonObject(mapOf("address" to JsonPrimitive(x.lienAddress), "amountAtomic" to JsonPrimitive(x.lienAtomic.toString()))),
+                                "sellerFeeOwedAtomic" to JsonPrimitive(x.owedAtomic.toString()),
+                                "sellerFeeOwedRateBps" to JsonPrimitive(x.owedRateBps),
+                            )
+                        } ?: emptyMap()
                     ),
                 ),
             ),
@@ -314,6 +330,8 @@ class LiveEscrowRuntimeTest {
         val confirmed = ConfirmedTradeRecord(
             code = code, role = role.wire, ownAddress = own,
             deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), dealMaxFiat.toString()),
+            sellerLienRecoveryAtomic = sellerExtras?.takeIf { role == ChatRole.SELLER }?.lienAtomic?.toString(),
+            sellerFeeOwedAtomic = sellerExtras?.takeIf { role == ChatRole.SELLER }?.owedAtomic?.toString(),
         )
         /** Called as each transport of this device opens (after it opened). */
         @Volatile var onOpen: ((String) -> Unit)? = null
@@ -513,6 +531,35 @@ class LiveEscrowRuntimeTest {
         assertEquals(SellerFundingFacts("seller", BigInteger.valueOf(take) + fee, fee, BigInteger.ZERO, BigInteger.ZERO), s.status.value.sellerFunding)
         // The buyer's run never carries one.
         assertNotNull(b.status.value.escrowAddress)
+        assertNull(b.status.value.sellerFunding)
+    }
+
+    @Test
+    fun theSellersFundingCarriesTheAttestedLienExtraAndOwedFee() = runBlocking {
+        // A seller who owes a fee and bears a lien extra: both confirmed on this device at take, both attested.
+        val lien = 50_000_000_000L
+        val owed = 7_000_000_000L
+        sellerExtras = SellerExtras(lien, owed, owedRateBps = 100, lienAddress = "4" + "L".repeat(94))
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        assertNotNull(s.status.value.escrowAddress)
+        val verified = AttestedTerms(
+            deal = AttestedDeal("seller", BigInteger.valueOf(take), "USD", rate, dealMaxFiat, "sepa", goldenInstructionsSha),
+            payWindowMin = 60,
+            buyerPayout = buyerPayout,
+            sellerRefund = sellerRefund,
+            sellerLienRecovery = AttestedRecovery("4" + "L".repeat(94), BigInteger.valueOf(lien)),
+            sellerFeeOwedAtomic = BigInteger.valueOf(owed),
+            sellerFeeOwedRateBps = 100,
+        )
+        assertEquals(sellerFundingOf(verified), s.status.value.sellerFunding)
+        // The amount at take, its 1% fee, the lien extra and the owed fee: each one passed into the plan.
+        val fee = BigInteger.valueOf(take / 100)
+        val expected = SellerFundingFacts("seller", BigInteger.valueOf(take) + fee + BigInteger.valueOf(lien + owed), fee, BigInteger.valueOf(lien), BigInteger.valueOf(owed))
+        assertEquals(expected, s.status.value.sellerFunding)
+        // The same figure as the web's escrowPlan(take, poster, sellerLien, sellerOwed).
+        assertEquals(escrowPlan(take, "seller", lien, owed).first, s.status.value.sellerFunding!!.fundsAtomic.toLong())
         assertNull(b.status.value.sellerFunding)
     }
 
