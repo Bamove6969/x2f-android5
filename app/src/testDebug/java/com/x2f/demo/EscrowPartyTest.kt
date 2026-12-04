@@ -325,6 +325,121 @@ class EscrowPartyTest {
         }
     }
 
+    private class NativeRun(val bridge: FakeWallet2Bridge, val nodes: List<Node>, val o: Outcome, val seller: kotlinx.coroutines.Deferred<String?>, val buyer: kotlinx.coroutines.Deferred<String?>)
+
+    private val payB = "4" + "B".repeat(94)
+    private val payC = "4" + "C".repeat(94)
+
+    /** B (990 XMR less the whole fee) and C (10 XMR), released by the seller (builder) and the buyer's co-sign. */
+    private suspend fun nativeRelease(setup: (FakeWallet2Bridge) -> Unit = {}, afterMine: (FakeWallet2Bridge) -> Unit = {}): NativeRun {
+        val bridge = FakeWallet2Bridge()
+        val nodes = nativeTrio(bridge, BigInteger("1000000000000"))
+        setup(bridge)
+        val o = Outcome(listOf(Payout(payB, BigInteger("990000000000"), bearsNetworkFee = true), Payout(payC, BigInteger("10000000000"))), ChatRole.SELLER, ChatRole.BUYER)
+        val seller = nodes[1].party.settle(o)
+        val buyer = nodes[0].party.settle(o)
+        repeat(20) {
+            nodes.forEach { it.party.tick() }
+            pump(nodes)
+            bridge.chain.mine()
+            afterMine(bridge)
+        }
+        assertTrue(nodes.map { it.party.failure }.toString(), buyer.isCompleted)
+        return NativeRun(bridge, nodes, o, seller, buyer)
+    }
+
+    /** A checkTxKey answer with one field changed ([i]: 0 inPool, 1 fee, 2.. received). */
+    private fun keyAnswer(answer: com.x2f.demo.core.escrow.NativeCallResult, i: Int, f: (String) -> String): com.x2f.demo.core.escrow.NativeCallResult {
+        val ok = answer as? com.x2f.demo.core.escrow.NativeCallResult.Ok ?: return answer
+        return com.x2f.demo.core.escrow.NativeCallResult.Ok(ok.fields.mapIndexed { j, v -> if (j == i) f(v) else v })
+    }
+
+    @Test
+    fun aNativeBuilderTakesNoDoneForAPayoutShortByMoreThanItsFeeShare() = runBlocking {
+        // B is answered one atomic unit below 990 XMR less the fee: positive, but short (amount guard, not >= 0).
+        for (short in listOf(false, true)) {
+            val run = nativeRelease(setup = { b ->
+                if (short) b.rewrite = { name, _, a -> if (name == "checkTxKey") keyAnswer(a, 2) { (BigInteger(it) - BigInteger.ONE).toString() } else a }
+            })
+            assertEquals("short=$short", !short, run.seller.isCompleted)
+            assertEquals("short=$short", !short, run.nodes[1].party.landed(run.o) != null)
+            run.nodes.forEach { it.party.stop() }
+        }
+    }
+
+    @Test
+    fun aNativeBuilderTakesNoDoneWhileTheKeyCheckSaysThePoolForATxInABlock() = runBlocking {
+        for (pool in listOf(false, true)) {
+            val run = nativeRelease(setup = { b ->
+                if (pool) b.rewrite = { name, _, a -> if (name == "checkTxKey") keyAnswer(a, 0) { "1" } else a }
+            })
+            assertTrue(run.bridge.chain.txs.values.single().second)
+            assertEquals("pool=$pool", !pool, run.seller.isCompleted)
+            assertEquals("pool=$pool", !pool, run.nodes[1].party.landed(run.o) != null)
+            run.nodes.forEach { it.party.stop() }
+        }
+    }
+
+    @Test
+    fun aNativeBuilderNeverTakesAnOutgoingPoolTxAsLanded() = runBlocking {
+        // The named tx does not read as spent; the wallet lists the same set under another hash, which the daemon
+        // has in a block and the builder's key proves. landed() takes only a row the wallet shows in a block.
+        val other = "ab".repeat(32)
+        for (inPool in listOf(false, true)) {
+            val run = nativeRelease(
+                setup = { b ->
+                    b.rewrite = { name, h, a ->
+                        when {
+                            name == "spentBy" && h != other -> com.x2f.demo.core.escrow.NativeCallResult.Ok(listOf("0"))
+                            name == "outgoing" && inPool && a is com.x2f.demo.core.escrow.NativeCallResult.Ok ->
+                                com.x2f.demo.core.escrow.NativeCallResult.Ok(a.fields.mapIndexed { j, v -> if (j > 0 && (j - 1) % 4 == 1 && a.fields[j - 1] == other) "" else v })
+                            else -> a
+                        }
+                    }
+                },
+                afterMine = { b ->
+                    val h = b.chain.txs.keys.firstOrNull { it != other }
+                    if (h != null && other !in b.chain.txs) {
+                        b.chain.txs[other] = b.chain.txs[h]!!
+                        b.chain.sets[other] = b.chain.sets[h]!!
+                    }
+                },
+            )
+            assertTrue("inPool=$inPool", !run.seller.isCompleted) // settle's DONE takes only the named tx
+            assertEquals("inPool=$inPool", if (inPool) null else other, run.nodes[1].party.landed(run.o))
+            run.nodes.forEach { it.party.stop() }
+        }
+    }
+
+    @Test
+    fun keyPaysRefusesADustPayoutThatReceivedNothing() = runBlocking {
+        // A fee-bearing payout no larger than the fee: its share covers it, yet it received nothing (received > 0).
+        val run = nativeRelease()
+        val h = run.buyer.await()!!
+        val key = FakeWallet2Bridge.txKeyOf(run.bridge.chain.sets[h]!!)
+        val fee = run.bridge.chain.fee
+        val to = listOf(Payout(payB, fee, bearsNetworkFee = true), Payout(payC, BigInteger("10000000000")))
+        for (got in listOf("1", "0")) {
+            run.bridge.overrides["checkTxKey"] = com.x2f.demo.core.escrow.NativeCallResult.Ok(listOf("0", fee.toString(), got, "10000000000"))
+            assertEquals("received=$got", got != "0", run.nodes[1].party.keyPays(h, key, to))
+        }
+        run.nodes.forEach { it.party.stop() }
+    }
+
+    @Test
+    fun keyPaysRefusesAFeeAboveTheNetworkFeeCap() = runBlocking {
+        val run = nativeRelease()
+        val h = run.buyer.await()!!
+        val key = FakeWallet2Bridge.txKeyOf(run.bridge.chain.sets[h]!!)
+        val max = com.x2f.demo.core.escrow.ReleaseMath.MAX_NETWORK_FEE
+        for (fee in listOf(max, max + BigInteger.ONE)) {
+            val b = BigInteger("990000000000") - max
+            run.bridge.overrides["checkTxKey"] = com.x2f.demo.core.escrow.NativeCallResult.Ok(listOf("0", fee.toString(), b.toString(), "10000000000"))
+            assertEquals("fee=$fee", fee == max, run.nodes[1].party.keyPays(h, key, run.o.to))
+        }
+        run.nodes.forEach { it.party.stop() }
+    }
+
     @Test
     fun aNonStagingBuilderWithoutTxKeyProofsNeverTakesItsDone() {
         val (_, stagingLanded) = builderSettles(com.x2f.demo.core.escrow.WalletEngineMode.STAGING_TEST)
