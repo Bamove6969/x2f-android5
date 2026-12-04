@@ -58,9 +58,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -1108,6 +1110,54 @@ class LiveTradeViewModelTest {
         tradeJson = tradeView(role = "seller", state = "disputed")
         runBlocking { vm.reload() }
         assertEquals(reads + 2, count(path))
+    }
+
+    @Test
+    fun aModeratorJoiningAProofRequestAndTheUsersRefreshReadTheDisputeWithinTheInterval() {
+        tradeJson = tradeView(role = "seller", state = "disputed")
+        disputeJson = disputeWith("seller-sends-xmr")
+        val vm = proofVm(FakeRun(EscrowRunStatus(phase = EscrowRunPhase.DONE, role = "seller")), { _, _, _ -> "accepted" })
+        loaded(vm)
+        awaitState(vm, "outcome read") { it.disputeOutcome == "seller-sends-xmr" }
+        val path = "/v1/trades/$CODE/dispute"
+        val reads = count(path)
+        // The trade's state and dispute mark stay the same, and the clock stands still: these read it anyway.
+        disputeJson = disputeWith("no-action")
+        runBlocking { events.signals.emit(X2fStreamSignal.Event(X2fLiveEvent.ModeratorJoined(CODE, "mod"))) }
+        awaitTrue("read on the moderator's join") { count(path) == reads + 1 }
+        awaitState(vm, "the new ruling") { it.disputeOutcome == "no-action" }
+        runBlocking { events.signals.emit(X2fStreamSignal.Event(X2fLiveEvent.ProofRequested(CODE, "mod"))) }
+        awaitTrue("read on the proof request") { count(path) == reads + 2 }
+        vm.refresh()
+        awaitTrue("read on the user's refresh") { count(path) == reads + 3 }
+        // Another trade's event reads nothing; a background reload still keeps to the interval.
+        runBlocking { events.signals.emit(X2fStreamSignal.Event(X2fLiveEvent.ModeratorJoined("WXYZ-WXYZ-WXYZ-WXYZ", "mod"))) }
+        runBlocking { vm.reload() }
+        assertEquals(reads + 3, count(path))
+    }
+
+    @Test
+    fun theOpenDisputeRoomPollsTheDisputeUntilItLeaves() {
+        tradeJson = tradeView(role = "seller", state = "disputed")
+        disputeJson = disputeWith("seller-sends-xmr")
+        val vm = LiveTradeViewModel(
+            CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
+            FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope,
+            escrowRuns = FakeRuns(FakeRun(EscrowRunStatus(phase = EscrowRunPhase.DONE, role = "seller"))),
+            clockMs = { disputeClock }, disputePollMs = 50,
+        )
+        loaded(vm)
+        awaitState(vm, "outcome read") { it.disputeOutcome == "seller-sends-xmr" }
+        val path = "/v1/trades/$CODE/dispute"
+        val reads = count(path)
+        disputeJson = disputeWith("no-action")
+        val poll = scope.launch { vm.pollDisputeWhileShown() }
+        awaitTrue("polled twice") { count(path) >= reads + 2 }
+        awaitState(vm, "the polled ruling") { it.disputeOutcome == "no-action" }
+        runBlocking { poll.cancelAndJoin() }
+        val after = count(path)
+        runBlocking { delay(200) }
+        assertEquals(after, count(path))
     }
 
     @Test

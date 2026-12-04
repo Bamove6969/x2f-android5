@@ -122,7 +122,10 @@ import java.util.Base64
  * core/escrow/SettledProof.kt), the landed proof of an own settle (its intent, a refused rebind's prior, the intent a
  * ruling replaced), the emptied-elsewhere alarm, and the keep rule (30 days from closedSeenAt, then every store goes
  * once the escrow reads empty in a block and settled). The buyer's growth rebind before paid (gap 2) is ported too.
- * Not ported: buyer-cancel and mutual-cancel taps, chat preparation.
+ * The buyer's cancel and the mutual cancel's accept (web act `buyer-cancel`, `propose-cancel-sign`) are taps like the
+ * release: checked against a fresh view (web `fresh`, [viewSupports]) and saved before anything leaves (`trade.cancel`
+ * for the buyer's cancel). Nothing is built for them before the policy allows it (a mutual cancel only once the trade
+ * settles as one). Not ported: chat preparation.
  */
 
 /** The API calls the escrow runtime makes. */
@@ -208,6 +211,11 @@ data class EscrowRunStatus(
     val handedOff: Boolean = false,
     /** The verified ruling's winner, or null. */
     val rulingWinner: String? = null,
+    /**
+     * The last 4 characters of this device's own address (its confirmed payout or refund address) when the ruling
+     * statement this run verified pays it; null otherwise (none verified in this run, or it pays elsewhere).
+     */
+    val rulingPaysOwnEnd: String? = null,
     /** Null while the view carries no instructions (before the escrow is secured, or before any check ran). */
     val instructions: InstructionsCheck? = null,
     /**
@@ -254,6 +262,18 @@ sealed interface EscrowRunAction {
 
     /** The buyer's "I've paid" with the total it confirmed. */
     data class Paid(val fiatCents: BigInteger) : EscrowRunAction
+
+    /**
+     * Web act `buyer-cancel`: the buyer's own cancel before "I've paid". The intent is saved before `trade.cancel`
+     * leaves, so a restart still builds the refund to the seller (the buyer builds it, the moderator co-signs).
+     */
+    data object BuyerCancel : EscrowRunAction
+
+    /**
+     * Web act `propose-cancel-sign`: accepting the seller's standing mutual-cancel proposal is saved on this device
+     * first (escrow first, then the API's `accept-cancel`); it is built only once the trade settles as a mutual cancel.
+     */
+    data object ProposeCancelSign : EscrowRunAction
 
     /** The buyer confirmed [address] (as the prompt showed it) is its own wallet. */
     data class ConfirmPayout(val address: String) : EscrowRunAction {
@@ -1830,6 +1850,7 @@ class TradeEscrowRun internal constructor(
                 intentKind = i?.takeIf { x -> !x.auto }?.kind,
                 handedOff = handed,
                 rulingWinner = ruling?.winner ?: r.rulingWinner,
+                rulingPaysOwnEnd = ruling?.takeIf { confirmed.ownAddress in it.paysTo }?.let { confirmed.ownAddress.takeLast(4) },
                 instructions = instructions,
                 restitution = restitutionNow(),
                 afterRefundRuling = afterRefundRulingNow(),
@@ -1881,6 +1902,8 @@ class TradeEscrowRun internal constructor(
                 }
                 tickLocked()
             }
+            EscrowRunAction.BuyerCancel -> tickLock.withLock { cancelTap("buyer-cancel") }
+            EscrowRunAction.ProposeCancelSign -> tickLock.withLock { cancelTap("mutual-cancel") }
             is EscrowRunAction.Paid -> tickLock.withLock {
                 if (role != ChatRole.BUYER) throw EscrowRunRefused("not-buyer")
                 checkPin()
@@ -1953,6 +1976,43 @@ class TradeEscrowRun internal constructor(
                 tickLocked()
             }
         }
+    }
+
+    /**
+     * Web act `buyer-cancel` / `propose-cancel-sign` (under [tickLock]). Refusals: `not-buyer` (only the buyer cancels
+     * alone), `escrow-not-running` (no party or, for the buyer's cancel, no signals yet: web "escrow not running" /
+     * "signals channel is not running yet"), `not-loaded` / `wrong-state` (the fresh view does not allow [kind]: web
+     * "the trade does not allow"), `not-saved` (the tap is undone), `signal-not-sent` (saved, `trade.cancel` did not
+     * leave: the saved tap still builds the refund, as on the web).
+     */
+    private suspend fun cancelTap(kind: String) {
+        val buyerCancel = kind == "buyer-cancel"
+        if (buyerCancel && role != ChatRole.BUYER) throw EscrowRunRefused("not-buyer")
+        if (channel == null) throw EscrowRunRefused("escrow-not-running")
+        loadView()
+        val v = view ?: throw EscrowRunRefused("not-loaded")
+        if (!viewSupports(kind, v)) throw EscrowRunRefused("wrong-state")
+        val s = if (buyerCancel) signals ?: throw EscrowRunRefused("escrow-not-running") else null
+        val before = current()
+        mutate { it.copy(intent = IntentRecord(kind, null, done = false, auto = false)) }
+        try {
+            persist() // the intent is saved before trade.cancel leaves: a restart still builds the refund
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            mutate { before }
+            throw EscrowRunRefused("not-saved")
+        }
+        if (s != null) {
+            try {
+                s.send(SignalType.CANCEL)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw EscrowRunRefused("signal-not-sent")
+            }
+        }
+        tickLocked()
     }
 
     override fun toString(): String = "TradeEscrowRun($code, ${role.wire})"

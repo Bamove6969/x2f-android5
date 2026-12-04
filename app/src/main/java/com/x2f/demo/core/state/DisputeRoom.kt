@@ -327,6 +327,9 @@ object DisputeRoomRules {
         return RulingTrust.Shown(end)
     }
 
+    /** The ruling's outcome only when [trust] lets it show; null otherwise (then no line may name or imply it). */
+    fun verifiedOutcome(d: DisputeViewDto, trust: RulingTrust): String? = d.ruling?.outcome?.takeIf { trust is RulingTrust.Shown }
+
     /** The line in place of an outcome this device did not verify. COPY-UNSIGNED (Android) */
     fun trustText(t: RulingTrust): String? = when (t) {
         is RulingTrust.Shown -> null
@@ -334,21 +337,13 @@ object DisputeRoomRules {
         is RulingTrust.Refused -> "The ruling the server shows doesn't match what this device verified. It isn't shown or acted on. Ask in the chat, or appeal."
     }
 
-    /** The destination line for the side a verified ruling pays: "Goes to Cake Wallet, address ending …k3Fz." */
-    fun destinationLine(d: DisputeViewDto, sent: Boolean, end: String): String {
-        val app = WALLET_APPS[d.ruling?.destination?.walletApp] ?: "your wallet"
-        return "${if (sent) "Sent to" else "Goes to"} $app, address ending …$end."
-    }
-
-    private val WALLET_APPS: Map<String?, String> = mapOf(
-        "cake" to "Cake Wallet",
-        "edge" to "Edge",
-        "feather" to "Feather",
-        "monerujo" to "Monerujo",
-        "stack" to "Stack Wallet",
-        "monero-gui-cli" to "Monero GUI or CLI",
-        "ledger-trezor" to "Ledger or Trezor",
-    )
+    /**
+     * The destination line for the side a verified ruling pays: "Goes to your wallet, address ending …k3Fz." The web
+     * names the API's `destination.walletApp` ("Goes to Cake Wallet"); no statement this device verifies carries the
+     * wallet app, so Android always says "your wallet". [end] is this device's own address ending, and the line shows
+     * only under a verified ruling ([RulingTrust.Shown]), so "Sent to" (the API's `executedAt`) never shows alone.
+     */
+    fun destinationLine(sent: Boolean, end: String): String = "${if (sent) "Sent to" else "Goes to"} your wallet, address ending …$end."
 
     // ----- The appeal ---------------------------------------------------------------------------
 
@@ -372,7 +367,7 @@ object DisputeRoomRules {
      * `appealUntil` by the server's clock (disputes/routes.ts; the server decides, this only keeps the form from
      * sending what it would refuse).
      */
-    fun appeal(d: DisputeViewDto, role: String, other: String, nowMs: Long): Appeal {
+    fun appeal(d: DisputeViewDto, role: String, other: String, nowMs: Long, verifiedOutcome: String?): Appeal {
         val r = d.ruling ?: return Appeal.Final
         val a = d.appeal
         if (a != null) {
@@ -381,7 +376,7 @@ object DisputeRoomRules {
             } else {
                 null
             }
-            return Appeal.Sent(appealSentText(d, role, other), waiting)
+            return Appeal.Sent(appealSentText(d, role, other, verifiedOutcome), waiting)
         }
         if (r.appealUntil == null || d.status != "ruled") return Appeal.Final
         val until = DisputeOpenRules.ms(r.appealUntil) ?: return Appeal.Final
@@ -405,13 +400,18 @@ object DisputeRoomRules {
         return " If an appeal overturns the ruling, $other gets a lien until they pay the trade's XMR back." // COPY-UNSIGNED
     }
 
-    /** rules.ts `appealSentText`: the line once an appeal is in. */
-    fun appealSentText(d: DisputeViewDto, me: String, other: String): String {
+    /**
+     * rules.ts `appealSentText`: the line once an appeal is in. [verifiedOutcome] is the ruling's outcome only when
+     * this device verified it ([RulingTrust.Shown]), else null: then no receiver, no "already moved" and no lien
+     * clause, since each would repeat an unverified API claim.
+     */
+    fun appealSentText(d: DisputeViewDto, me: String, other: String, verifiedOutcome: String?): String {
         val a = d.appeal ?: return ""
         val r = d.ruling ?: return ""
         val who = if (a.by == me) "Appeal sent." else "$other appealed."
         if (d.afterRefund) return "$who A second moderator will decide." // COPY-UNSIGNED
-        val receiver = paidSide(r.outcome)
+        val outcome = verifiedOutcome ?: return "$who A second moderator will look at it."
+        val receiver = paidSide(outcome)
         if (receiver != null && r.executedAt != null) {
             return if (receiver == me) {
                 "$who A second moderator will look at it. The XMR has already moved; if they overturn the ruling, you get a lien until you pay it back."
@@ -427,8 +427,14 @@ object DisputeRoomRules {
         return "$who A second moderator will look at it.$lien"
     }
 
-    /** api.ts `refusalText` for a refused appeal (the same codes as an open). COPY-UNSIGNED */
-    fun appealRefusalText(code: String?): String = DisputeOpenRules.refusalText(code)
+    /**
+     * api.ts `refusalText` for a refused appeal (the same codes as an open), and this device's own `bad-why` (a reason
+     * the API would refuse as `bad-request`). COPY-UNSIGNED
+     */
+    fun appealRefusalText(code: String?): String = when (code) {
+        "bad-why" -> "Say why in $APPEAL_MIN to $APPEAL_MAX characters."
+        else -> DisputeOpenRules.refusalText(code)
+    }
 
     /** FileAppeal.tsx `appealOpen`: strictly before a valid deadline, by the server's clock. */
     fun appealOpen(appealUntil: String?, nowMs: Long): Boolean {

@@ -69,6 +69,8 @@ class LiveDisputeRoom(
     private val appealLock = Mutex()
     private var readFor: String? = null
     private var readAt: Long? = null
+    /** Bumped when an appeal's answer is applied: a read that started before it is dropped (it predates the appeal). */
+    @Volatile private var appealEpoch = 0
 
     /**
      * The room read [t]: read the dispute again while the trade has one (any change of its state or dispute mark at
@@ -84,6 +86,7 @@ class LiveDisputeRoom(
         val now = clockMs()
         val last = readAt
         if (!force && mark == readFor && last != null && now - last in 0 until minReadMs) return@withLock
+        val epoch = appealEpoch
         val end = try {
             ownAddressEnd(t.role)
         } catch (e: CancellationException) {
@@ -101,6 +104,8 @@ class LiveDisputeRoom(
         } catch (e: Exception) {
             Result.failure(e)
         }
+        // A read that started before an appeal's answer would bring the appeal form back: drop it.
+        if (epoch != appealEpoch) return@withLock
         _state.update { cur ->
             // A failed re-read keeps the last dispute on screen; a failed first read shows the room from the trade.
             val d = if (got.isSuccess) got.getOrNull() else cur.dispute
@@ -116,15 +121,17 @@ class LiveDisputeRoom(
      * no view: the dispute is read again.
      */
     suspend fun appeal(why: String): LiveActionResult {
-        if (!appealLock.tryLock()) return LiveActionResult.Refused("busy")
+        if (!appealLock.tryLock()) return refused("busy")
         try {
-            val t = trade() ?: return LiveActionResult.Refused("not-loaded")
-            val now = serverNow() ?: return LiveActionResult.Refused("not-loaded")
-            val d = _state.value.dispute ?: return LiveActionResult.Refused("not-loaded")
-            if (DisputeRoomRules.appeal(d, t.role, DisputeRoomRules.nameOf(t), now) !is DisputeRoomRules.Appeal.Open) {
-                return LiveActionResult.Refused("appeal-not-open")
+            val t = trade() ?: return refused("not-loaded")
+            val now = serverNow() ?: return refused("not-loaded")
+            val d = _state.value.dispute ?: return refused("not-loaded")
+            val form = DisputeRoomRules.appeal(d, t.role, DisputeRoomRules.nameOf(t), now, verifiedOutcome = null)
+            if (form !is DisputeRoomRules.Appeal.Open) {
+                // As the API would answer: past the deadline `too-late`, otherwise `wrong-state`.
+                return refused("appeal-not-open", if (form is DisputeRoomRules.Appeal.Closed) "too-late" else "wrong-state")
             }
-            if (!DisputeRoomRules.appealReady(why)) return LiveActionResult.Refused("bad-why")
+            if (!DisputeRoomRules.appealReady(why)) return refused("bad-why")
             _state.update { it.copy(appealing = true, appealError = null) }
             val answer = try {
                 calls.appeal(code, why)
@@ -137,7 +144,8 @@ class LiveDisputeRoom(
                 if ((e as? X2fApiException)?.status == 409) onTrade(t, force = true)
                 return LiveActionResult.Failed(c)
             }
-            if (answer != null) _state.update { it.copy(dispute = answer, appealing = false) } else _state.update { it.copy(appealing = false) }
+            appealEpoch++
+            if (answer != null) _state.update { it.copy(dispute = answer, appealing = false, appealError = null) } else _state.update { it.copy(appealing = false, appealError = null) }
             try {
                 refresh()
             } catch (e: CancellationException) {
@@ -151,17 +159,25 @@ class LiveDisputeRoom(
             appealLock.unlock()
         }
     }
+
+    /** A refusal on this device: the user sees why ([DisputeRoomState.appealError]), as for one from the API. */
+    private fun refused(code: String, textCode: String = code): LiveActionResult {
+        _state.update { it.copy(appealError = DisputeRoomRules.appealRefusalText(textCode)) }
+        return LiveActionResult.Refused(code)
+    }
 }
 
 /** What this device verified of the ruling, from the room's own checks ([LiveTradeUiState]), never the API's fields. */
 fun verifiedFactsOf(s: LiveTradeUiState, ownAddressEnd: String?): DisputeRoomRules.VerifiedFacts {
     val check = s.ruling
     val verified = (check as? RulingCheck.Verified)?.summary
+    // Run mode: the run's own verified statement and this device's own confirmed address (never the API's).
+    val runEnd = if (verified == null) s.escrowRun?.rulingPaysOwnEnd else null
     return DisputeRoomRules.VerifiedFacts(
         escrowWinner = verified?.winner ?: s.escrowRun?.rulingWinner,
         escrowRefusal = (check as? RulingCheck.Refused)?.reason,
-        paysThisDevice = verified?.paysThisDevice == true,
-        ownAddressEnd = ownAddressEnd,
+        paysThisDevice = verified?.paysThisDevice == true || runEnd != null,
+        ownAddressEnd = runEnd ?: ownAddressEnd,
         afterRefund = s.escrowRun?.afterRefundRuling,
     )
 }
