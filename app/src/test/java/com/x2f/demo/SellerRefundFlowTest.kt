@@ -126,7 +126,9 @@ class SellerRefundFlowTest {
         val run = SellerRefundFlow.cancelAndRefundSteps(d)
         val first = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { run() }
         withTimeout(5_000) { while (!run.started()) yield() }
-        val second = async(Dispatchers.Default) { run() }
+        // UNDISPATCHED: the second tap joins the run in flight before the gate opens (see the test below).
+        val second = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { run() }
+        assertFalse(second.isCompleted)
         d.gate!!.complete(Unit)
         first.await()
         second.await()
@@ -139,7 +141,11 @@ class SellerRefundFlowTest {
         val run = SellerRefundFlow.cancelAndRefundSteps(d)
         val first = async(Dispatchers.Default) { run.tryRun() }
         withTimeout(5_000) { while (!run.started()) yield() }
-        val second = async(Dispatchers.Default) { run.tryRun() }
+        // UNDISPATCHED: the second call runs here until it suspends, which is on the run in flight (the first is held
+        // at the gate), so it has joined that run before the gate opens. Dispatched, it could start after the first
+        // failed and begin a new run of its own (signal then succeeds: no failure to share).
+        val second = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { run.tryRun() }
+        assertFalse(second.isCompleted)
         d.gate!!.complete(Unit)
         assertTrue(first.await() is IllegalStateException)
         assertTrue(second.await() is IllegalStateException)
@@ -153,13 +159,12 @@ class SellerRefundFlowTest {
         val run = SellerRefundFlow.cancelAndRefundSteps(d)
         val first = launch(Dispatchers.Default) { run() }
         withTimeout(5_000) { while (!run.started()) yield() }
-        val second = async(Dispatchers.Default) { run.tryRun() }
-        yield()
+        // UNDISPATCHED: the second caller has joined the first's run (held at the gate) before the first is cancelled.
+        val second = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { run.tryRun() }
+        assertFalse(second.isCompleted)
         first.cancelAndJoin()
         d.gate!!.complete(Unit)
-        val seen = second.await()
-        // The second caller either joined the cancelled run (interrupted) or started a new one after it.
-        if (seen != null) assertTrue(seen is RefundRunInterrupted)
+        assertTrue(second.await() is RefundRunInterrupted)
         run()
         assertEquals(listOf("post request-refund", "signal trade.refund-request", "build"), snapshot())
     }
