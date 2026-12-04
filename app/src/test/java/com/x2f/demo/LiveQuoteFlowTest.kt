@@ -72,6 +72,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -1273,10 +1274,46 @@ class LiveQuoteFlowTest {
         vm.takeRefused("lien")
         assertTrue(vm.view().cantDoOpen)
         assertNotNull(vm.view().cantDoSheet)
-        // A new amount clears it.
+        // Quote.tsx `setText`: a new amount leaves it shown (its popup too) until the next take.
         vm.setText("400")
+        assertEquals(v.refusal, vm.view().refusal)
+        assertNotNull(vm.view().cantDoSheet)
+        vm.closeCantDo()
+        awaitTrue("the new amount's take") { vm.view().takeQuote?.fiatCents == b(40_000) }
+        assertEquals(v.refusal, vm.view().inlineRefusal)
+        // useTake.tsx `take`: the take clears it.
+        assertNotNull(vm.tapTrade())
         assertNull(vm.view().refusal)
-        assertNull(vm.view().cantDoSheet)
+        assertNull(vm.view().inlineRefusal)
+    }
+
+    @Test
+    fun refusal_aTapThatTakesNothing_leavesTheRefusal() {
+        // Signed out, Trade hands back no take (log in first): the refusal stays, as useTake.tsx's signed-out branch.
+        val vm = vm(FakeApi(), signedIn = false)
+        vm.setText("412.50")
+        awaitTrue("quote") { vm.view().ok != null }
+        vm.takeRefused("ad-busy")
+        assertNull(vm.tapTrade())
+        assertNotNull(vm.view().inlineRefusal)
+    }
+
+    @Test
+    fun rateFirst_aNewAmountLeavesTheSheetOpen_andItsRatingThenSaysThePriceMoved() {
+        val reviews = Reviews(t1, emptyList())
+        val vm = tapped(reviews = reviews)
+        vm.takeRefused("review-pending")
+        val sheet = vm.state.value.rateFirst!!
+        vm.setText("400")
+        assertSame("the same sheet, still open", sheet, vm.state.value.rateFirst)
+        assertTrue(vm.view().rateFirstOpen)
+        awaitTrue("the new amount's quote") { vm.view().ok?.fiatCents == b(40_000) }
+        sheet.setStars(5)
+        sheet.submit()
+        assertTrue(reviews.calls.contains("review T1"))
+        assertFalse(vm.state.value.retake)
+        assertEquals(com.x2f.demo.core.state.PRICE_MOVED, vm.view().inlineRefusal)
+        assertNull(vm.consumeRetake())
     }
 
     @Test
@@ -1374,6 +1411,64 @@ class LiveQuoteFlowTest {
         assertEquals(com.x2f.demo.core.state.PRICE_MOVED, vm.view().inlineRefusal)
         assertNull(vm.view().cantDoSheet)
         assertNull(vm.consumeRetake())
+    }
+
+    /** A rating at the quote tapped: the retake is set and waits for the screen ([LiveQuoteViewModel.consumeRetake]). */
+    private fun retakePending(api: FakeApi): Pair<LiveQuoteViewModel, com.x2f.demo.core.state.Tapped> {
+        val vm = tapped(api, reviews = Reviews(t1, emptyList()))
+        val tap = vm.state.value.tapped!!
+        vm.takeRefused("review-pending")
+        vm.state.value.rateFirst!!.neutral()
+        assertTrue(vm.state.value.retake)
+        return vm to tap
+    }
+
+    @Test
+    fun retake_thePriceMovedBetweenTheRatingAndTheScreensTake_takesNothing_andSaysThePriceMoved() {
+        val api = FakeApi()
+        val (vm, tap) = retakePending(api)
+        api.price = { PriceDto("USD", "34000", 2, "2026-12-01T00:01:00.000Z", "34000") }
+        vm.refreshMarket()
+        awaitTrue("new price") { vm.view().ok?.rate == b(34_000) }
+        assertNull(vm.consumeRetake())
+        assertFalse(vm.state.value.retake)
+        assertEquals(com.x2f.demo.core.state.PRICE_MOVED, vm.view().inlineRefusal)
+        assertEquals("the tap is never re-recorded at the moved quote", tap, vm.state.value.tapped)
+        assertNull("once", vm.consumeRetake())
+    }
+
+    @Test
+    fun retake_theAmountChangedBetweenTheRatingAndTheScreensTake_takesNothing() {
+        val api = FakeApi()
+        val (vm, tap) = retakePending(api)
+        vm.setText("400")
+        awaitTrue("the new amount's take") { vm.view().takeQuote?.fiatCents == b(40_000) }
+        assertNull(vm.consumeRetake())
+        assertEquals(com.x2f.demo.core.state.PRICE_MOVED, vm.view().inlineRefusal)
+        assertEquals(tap, vm.state.value.tapped)
+    }
+
+    @Test
+    fun retake_theSameTotalAtAnotherRate_isMovedToo() {
+        // The rate alone moved, the total typed (fiat) kept: the take would lock another rate, so nothing goes.
+        val api = FakeApi()
+        val (vm, tap) = retakePending(api)
+        assertEquals(b(41_250), tap.fiatCents)
+        api.price = { PriceDto("USD", "33100", 2, "2026-12-01T00:01:00.000Z", "33100") }
+        vm.refreshMarket()
+        awaitTrue("new price") { vm.view().ok?.rate != tap.centsPerXmr }
+        assertEquals(tap.fiatCents, vm.view().ok!!.fiatCents)
+        assertNull(vm.consumeRetake())
+        assertEquals(com.x2f.demo.core.state.PRICE_MOVED, vm.view().inlineRefusal)
+    }
+
+    @Test
+    fun retake_theQuoteUnmoved_takesAtTheTap() {
+        val (vm, tap) = retakePending(FakeApi())
+        val take = vm.consumeRetake()!!
+        assertEquals(tap.centsPerXmr, take.centsPerXmr)
+        assertEquals(tap.fiatCents, take.fiatCents)
+        assertNull(vm.view().inlineRefusal)
     }
 
     @Test
