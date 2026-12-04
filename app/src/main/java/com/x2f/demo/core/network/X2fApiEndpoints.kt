@@ -484,7 +484,12 @@ data class TradeViewDto(
     val releaseClaimedAt: String? = null,
     val pausedAt: String? = null,
     val closedAt: String? = null,
-    val deleteAt: String? = null,
+    /**
+     * Web TradeView `deleteAt`: [OptionalStringField.Absent] when an older API sends no field (the room then changes
+     * nothing, web SelfDestruct.tsx `known`); read it as [deleteAt].
+     */
+    @kotlinx.serialization.SerialName("deleteAt")
+    val deleteAtField: OptionalStringField = OptionalStringField.Absent,
     val cancelConfirmedAt: String? = null,
     val cancelConfirmableAt: String? = null,
     val sellerNudgedAt: String? = null,
@@ -493,6 +498,12 @@ data class TradeViewDto(
     val counterpartyProblem: Boolean = false,
     val cancelWaiting: Boolean = false,
 ) {
+    /** The self-destruct date (web `TradeView.deleteAt`), or null when the view has none (or no field at all). */
+    val deleteAt: String? get() = deleteAtField.value
+
+    /** The view carries a `deleteAt` field at all (web SelfDestruct.tsx `known`): an older API sends none. */
+    val deleteAtKnown: Boolean get() = deleteAtField !is OptionalStringField.Absent
+
     /** Web adapters.ts parseTradeView `paymentInstructions`: the text, or null when absent, null, or malformed. */
     @kotlinx.serialization.Transient
     val paymentInstructions: String? = instructionsText(paymentInstructionsJson)
