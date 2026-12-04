@@ -291,6 +291,13 @@ class EscrowRuntimeDeps(
     val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     /** Where the vault is read and written. */
     val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * Web RuntimeDeps `prepareChat` (gap 9, TradeChatPrepare.kt): registers this device's identity for the trade's chat.
+     * Called in the background once the trade identity is registered, tried again every [pollMs] while it throws, and
+     * kept done in the record (`chatPrepared`). The escrow never waits on it. Null: a chat is attested only after both
+     * traders opened it.
+     */
+    val prepareChat: (suspend (String) -> Unit)? = null,
 ) {
     override fun toString(): String = "EscrowRuntimeDeps"
 }
@@ -580,6 +587,15 @@ class TradeEscrowRun internal constructor(
             if (halted) return
             mutate { it.copy(registered = true) }
             persist()
+        }
+        // Gap 9 (web runtime.ts): the trade's chat identity, in the background (never awaited: the escrow goes on). Marked
+        // done in memory only: the run's next save keeps it; a run that ends before one simply asks again next time.
+        deps.prepareChat?.let { ask ->
+            if (!current().chatPrepared) {
+                scope.launch {
+                    if (prepareTradeChat(code, deps.api::trade, ask, deps.pollMs) { halted } && !halted) mutate { it.copy(chatPrepared = true) }
+                }
+            }
         }
 
         set(EscrowRunPhase.VERIFYING)

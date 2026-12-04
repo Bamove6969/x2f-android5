@@ -66,6 +66,9 @@ import com.x2f.demo.core.state.LiveTradeViewModel
 import com.x2f.demo.core.state.PaymentProofResult
 import com.x2f.demo.core.state.PaymentProofRules
 import com.x2f.demo.core.state.ReleaseGate
+import com.x2f.demo.core.state.ReleaseWarnings
+import com.x2f.demo.core.state.roomIntegrityFailed
+import com.x2f.demo.core.state.selfDestructText
 import com.x2f.demo.core.state.RulingCheck
 import com.x2f.demo.core.state.RulingSummary
 import com.x2f.demo.model.DemoChatMessage
@@ -550,10 +553,33 @@ fun TradeRoomScreen(
     /** Null hides "Open dispute" (the live room: disputes are not available on Android yet). */
     onOpenDispute: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    /** The signed-in account's public name (web confirmSkip.ts `setConfirmUser`), or null while unknown. */
+    confirmUser: String? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val ui = remember(state) { tradeRoomUiOf(state) }
+    LaunchedEffect(confirmUser) { viewModel.setConfirmUser(confirmUser) }
+    // Gap 10 (web TradeRoom `useSelfDestruct`): once this device's copies are gone, the room shows only that.
+    val noSelfDestruct = remember { kotlinx.coroutines.flow.MutableStateFlow(false) }
+    val gone by (viewModel.selfDestruct?.gone ?: noSelfDestruct).collectAsStateWithLifecycle()
+    val broken = roomIntegrityFailed(state)
+    if (gone && !broken) {
+        SelfDestructedRoom(modifier)
+        return
+    }
+    val trade = state.trade
+    val warnings = viewModel.releaseWarnings
     TradeRoomLiveContent(
+        selfDestructNotice = if (broken) null else trade?.let(::selfDestructText),
+        releaseWarning = if (warnings != null && trade != null) {
+            ReleaseWarningHook(
+                due = { outcome, needsConfirmation -> warnings.due(viewModel.state.value.trade, outcome, needsConfirmation) },
+                copy = ReleaseWarnings.copyOf(trade, ui.xmrAmount, ui.fiatAmount),
+                ack = warnings::ack,
+            )
+        } else {
+            null
+        },
         ui = ui,
         onMarkPaid = viewModel::onMarkPaid,
         onRelease = { confirmFinish -> viewModel.onRelease(confirmFinish) },
@@ -584,6 +610,10 @@ fun TradeRoomLiveContent(
     onDraftReturned: (token: Long) -> Unit = {},
     /** The payment-proof form's "Send proof" (tx ID, tx key, then the outcome). */
     onSendPaymentProof: (txHash: String, txKey: String, done: (PaymentProofResult) -> Unit) -> Unit = { _, _, _ -> },
+    /** Web SelfDestructNotice: "This trade self-destructs on …", or null. */
+    selfDestructNotice: String? = null,
+    /** Web ReleaseWarning (once per trade); null: no warning. */
+    releaseWarning: ReleaseWarningHook? = null,
 ) {
     val x2f = LocalX2fColors.current
     Column(
@@ -816,11 +846,27 @@ fun TradeRoomLiveContent(
                     },
                     tint = x2f.good,
                 )
-                HoldToSignButton(
-                    label = rel.actionLabel,
-                    enabled = ui.releaseEnabled,
-                    onConfirmed = { onRelease(rel.needsConfirmation) },
-                )
+                // Web SellerConfirm `onHold`: the completed hold opens the release warning until it was gone past once.
+                var warnOpen by remember { mutableStateOf(false) }
+                if (warnOpen && releaseWarning != null) {
+                    ReleaseWarningCard(
+                        copy = releaseWarning.copy,
+                        onOk = { dontShow ->
+                            releaseWarning.ack(dontShow)
+                            warnOpen = false
+                            onRelease(rel.needsConfirmation)
+                        },
+                        onBack = { warnOpen = false },
+                    )
+                } else {
+                    HoldToSignButton(
+                        label = rel.actionLabel,
+                        enabled = ui.releaseEnabled,
+                        onConfirmed = {
+                            if (releaseWarning?.due?.invoke(rel.outcome, rel.needsConfirmation) == true) warnOpen = true else onRelease(rel.needsConfirmation)
+                        },
+                    )
+                }
             }
         }
 
@@ -858,6 +904,9 @@ fun TradeRoomLiveContent(
                 }
             }
         }
+
+        // Web TradeRoom: the self-destruct line under the trade (hidden in a room whose integrity check failed).
+        selfDestructNotice?.let { SelfDestructNotice(it) }
 
         LiveChatPanel(ui = ui, onSendChat = onSendChat, onDraftReturned = onDraftReturned)
     }
