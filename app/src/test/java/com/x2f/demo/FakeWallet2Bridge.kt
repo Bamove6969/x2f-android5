@@ -86,6 +86,15 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
     @Volatile
     var openAnswer: NativeCallResult? = null
 
+    /**
+     * Rewrites the answer of a per-tx read ("status", "spentBy", "checkTxKey"; txHash is "" for "outgoing") after
+     * the fake computed it: scripts a wallet or daemon that disagrees about one tx only.
+     */
+    @Volatile
+    var rewrite: ((name: String, txHash: String, answer: NativeCallResult) -> NativeCallResult)? = null
+
+    private fun rewritten(name: String, txHash: String, answer: NativeCallResult): NativeCallResult = rewrite?.invoke(name, txHash, answer) ?: answer
+
     /** Runs on the wallet thread at the start of every native call, with the call's name. */
     @Volatile
     var onCall: ((String) -> Unit)? = null
@@ -369,7 +378,9 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
 
     override fun feeEstimate(walletId: String): NativeCallResult = call("fee") { online(walletId) { ok("20000", "80000", "10000") } }
 
-    override fun txStatus(walletId: String, txHash: String): NativeCallResult = call("status") {
+    override fun txStatus(walletId: String, txHash: String): NativeCallResult = rewritten("status", txHash, txStatusNow(walletId, txHash))
+
+    private fun txStatusNow(walletId: String, txHash: String): NativeCallResult = call("status") {
         online(walletId) {
             when (val t = chain.txs[txHash]) {
                 null -> ok("none", "")
@@ -378,7 +389,9 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         }
     }
 
-    override fun spentBy(walletId: String, txHash: String): NativeCallResult = call("spentBy") {
+    override fun spentBy(walletId: String, txHash: String): NativeCallResult = rewritten("spentBy", txHash, spentByNow(walletId, txHash))
+
+    private fun spentByNow(walletId: String, txHash: String): NativeCallResult = call("spentBy") {
         readyOr(walletId) { w -> ok(if (chain.txs[txHash]?.let { it.first == addressOf(w) && it.second } == true) "1" else "0") }
     }
 
@@ -386,7 +399,9 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
     // A tx's key is txKeyOf(its set): a reduced scalar (top nibble cleared). check_tx_key with another key "receives"
     // nothing, as wallet2's derivation finds no output; an unknown tx is TX_NOT_FOUND.
 
-    override fun outgoingTransfers(walletId: String): NativeCallResult = call("outgoing") {
+    override fun outgoingTransfers(walletId: String): NativeCallResult = rewritten("outgoing", "", outgoingNow(walletId))
+
+    private fun outgoingNow(walletId: String): NativeCallResult = call("outgoing") {
         readyOr(walletId) { w ->
             val rows = chain.txs.filter { (h, t) -> t.first == addressOf(w) && (t.second || h in w.submitted) }.toSortedMap()
             val fields = mutableListOf(rows.size.toString())
@@ -405,7 +420,10 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
     /** Every key / address list the session handed to checkTxKey. */
     val checkedKeys = mutableListOf<Pair<String, List<String>>>()
 
-    override fun checkTxKey(walletId: String, txHash: String, txKeyHex: String, addresses: List<String>): NativeCallResult = call("checkTxKey") {
+    override fun checkTxKey(walletId: String, txHash: String, txKeyHex: String, addresses: List<String>): NativeCallResult =
+        rewritten("checkTxKey", txHash, checkTxKeyNow(walletId, txHash, txKeyHex, addresses))
+
+    private fun checkTxKeyNow(walletId: String, txHash: String, txKeyHex: String, addresses: List<String>): NativeCallResult = call("checkTxKey") {
         checkedKeys += txKeyHex to addresses
         withWallet(walletId) { w ->
             if (!w.connected) return@withWallet err(NATIVE_ERR_DAEMON_UNAVAILABLE, "no daemon connected")

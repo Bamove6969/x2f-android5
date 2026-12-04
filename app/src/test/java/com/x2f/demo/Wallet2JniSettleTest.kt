@@ -214,11 +214,11 @@ class Wallet2JniSettleTest {
             val sp = seller as MultisigChainProofs
             val bp = buyer as MultisigChainProofs
             val stored = bp.txKey(signed.txHash)
-            assertTrue(stored == null || ReleaseMath.isTxKey(stored))
-            if (built.txKey != null && stored != null) assertEquals(built.txKey, stored)
-            val key = built.txKey ?: stored
-            assertNotNull("neither the builder nor the submitter has the tx key", key)
-            val paid = sp.txKeyPays(signed.txHash, key!!, listOf(payeeAddress, otherAddress), built.feeAtomic)
+            // Both must hold it: the builder's from create_transactions_2, the submitter's from commit_tx.
+            assertNotNull("the builder kept no tx key", built.txKey)
+            assertEquals(built.txKey, stored)
+            val key = built.txKey!!
+            val paid = sp.txKeyPays(signed.txHash, key, listOf(payeeAddress, otherAddress), built.feeAtomic)
             assertEquals(TxKeyPaysFound(TxKeyPayment(false, listOf(half - built.feeAtomic!!, balance - half), built.feeAtomic!!)), paid)
             // Without the saved fee, the tx's own rct fee from the daemon.
             assertEquals(built.feeAtomic, (sp.txKeyPays(signed.txHash, key, listOf(payeeAddress)) as TxKeyPaysFound).payment.feeAtomic)

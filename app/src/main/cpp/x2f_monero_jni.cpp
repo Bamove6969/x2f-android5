@@ -176,6 +176,24 @@ void wipe(std::string& s) {
     s.clear();
 }
 
+// Appends the hex of a POD (a secret key) to out, which the caller reserve()d for it: no reallocation leaves an
+// unwiped copy behind, and no temporary string holds it (as pod_to_hex's would).
+template <typename T>
+void appendPodHex(std::string& out, const T& pod) {
+    static const char* digits = "0123456789abcdef";
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(&pod);
+    for (size_t i = 0; i < sizeof(T); ++i) {
+        out.push_back(digits[p[i] >> 4]);
+        out.push_back(digits[p[i] & 0x0f]);
+    }
+}
+
+// Wipes a secret string however its scope ends (an exception included).
+struct WipeOnExit {
+    std::string& s;
+    ~WipeOnExit() { wipe(s); }
+};
+
 bool networkOf(jint code, cryptonote::network_type& out) {
     switch (code) {
         case 0: out = cryptonote::MAINNET; return true;
@@ -938,19 +956,23 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeBuildMultisigTx(
             if (ptxs.size() != 1) return err(env, "BUILD_FAILED", "expected 1 transaction, got " + std::to_string(ptxs.size()));
             const tools::wallet2::pending_tx& ptx = ptxs[0];
             std::string txKey;
+            WipeOnExit keyWiped{txKey};
             if (ptx.tx_key != crypto::null_skey) {
-                txKey = epee::string_tools::pod_to_hex(unwrap(unwrap(ptx.tx_key)));
-                for (const auto& k : ptx.additional_tx_keys) txKey += epee::string_tools::pod_to_hex(unwrap(unwrap(k)));
+                txKey.reserve(64 * (1 + ptx.additional_tx_keys.size()));
+                appendPodHex(txKey, unwrap(unwrap(ptx.tx_key)));
+                for (const auto& k : ptx.additional_tx_keys) appendPodHex(txKey, unwrap(unwrap(k)));
             }
             const std::uint64_t fee = ptx.fee;
             const std::string set = s.wallet->save_multisig_tx(ptxs);
-            if (set.empty() || set.size() * 2 > kMaxTxSetHex) {
-                wipe(txKey);
-                return err(env, "BUILD_FAILED", "no multisig tx set of a bounded size");
-            }
-            jobjectArray out = ok(env, {epee::string_tools::buff_to_hex_nodelimer(set), txKey, std::to_string(fee)});
-            wipe(txKey);
-            return out;
+            if (set.empty() || set.size() * 2 > kMaxTxSetHex) return err(env, "BUILD_FAILED", "no multisig tx set of a bounded size");
+            // ["OK", set, txKey, fee] without an initializer list (it would copy the key twice, unwiped).
+            std::vector<std::string> parts(4);
+            WipeOnExit sentKeyWiped{parts[2]};
+            parts[0] = "OK";
+            parts[1] = epee::string_tools::buff_to_hex_nodelimer(set);
+            parts[2].swap(txKey);
+            parts[3] = std::to_string(fee);
+            return makeResult(env, parts);
         });
     });
 #else
@@ -1195,34 +1217,32 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeOutgoingTransfers(JNIE
         std::vector<std::string> fields{std::string()};
         std::vector<std::string> seen;
         size_t count = 0;
-        auto add = [&](const std::string& hash, bool pool, std::uint64_t height, std::uint64_t in, std::uint64_t out, std::uint64_t change) -> bool {
-            if (std::find(seen.begin(), seen.end(), hash) != seen.end()) return true;
+        // A row whose figures do not add up (change above amount_in) is left out, not the whole list: the web's
+        // outgoing() never throws on one tx, and a refused list would stall every funds() poll. A confirmed row
+        // without a block height is listed with none (as a pool one), so it can never prove a landing.
+        auto add = [&](const std::string& hash, bool pool, std::uint64_t height, std::uint64_t in, std::uint64_t out, std::uint64_t change) {
+            if (std::find(seen.begin(), seen.end(), hash) != seen.end()) return;
             if (change == (std::uint64_t)-1) change = 0;  // change may not be known (wallet_rpc_server fill_transfer_entry)
-            if (change > in || (!pool && height == 0)) return false;
+            if (change > in) return;
             seen.push_back(hash);
             fields.push_back(hash);
-            fields.push_back(pool ? std::string() : std::to_string(height));
+            fields.push_back(pool || height == 0 ? std::string() : std::to_string(height));
             fields.push_back(std::to_string(in - change));
             fields.push_back(out <= in ? std::to_string(in - out) : std::string());
             ++count;
-            return true;
         };
         std::list<std::pair<crypto::hash, tools::wallet2::confirmed_transfer_details>> confirmed;
         s.wallet->get_payments_out(confirmed, 0, (std::uint64_t)-1, boost::optional<std::uint32_t>(0));
         for (const auto& p : confirmed) {
             const auto& d = p.second;
-            if (!add(epee::string_tools::pod_to_hex(p.first), false, d.m_block_height, d.m_amount_in, d.m_amount_out, d.m_change)) {
-                return err(env, "WALLET_ERROR", "an outgoing transfer does not add up");
-            }
+            add(epee::string_tools::pod_to_hex(p.first), false, d.m_block_height, d.m_amount_in, d.m_amount_out, d.m_change);
         }
         std::list<std::pair<crypto::hash, tools::wallet2::unconfirmed_transfer_details>> pool;
         s.wallet->get_unconfirmed_payments_out(pool, boost::optional<std::uint32_t>(0));
         for (const auto& p : pool) {
             const auto& d = p.second;
             if (d.m_state == tools::wallet2::unconfirmed_transfer_details::failed) continue;
-            if (!add(epee::string_tools::pod_to_hex(p.first), true, 0, d.m_amount_in, d.m_amount_out, d.m_change)) {
-                return err(env, "WALLET_ERROR", "an outgoing transfer does not add up");
-            }
+            add(epee::string_tools::pod_to_hex(p.first), true, 0, d.m_amount_in, d.m_amount_out, d.m_change);
         }
         if (count > kMaxOutgoing) return err(env, "WALLET_ERROR", "too many outgoing transactions");
         fields[0] = std::to_string(count);
@@ -1251,12 +1271,10 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeTxKey(JNIEnv* env, jcl
         std::string hex;
         if (!s.wallet->get_tx_key(txid, key, additional)) return okSecret(env, hex);
         if (additional.size() > kMaxTxOutputs) return err(env, "WALLET_ERROR", "more additional tx keys than a tx has outputs");
-        hex = epee::string_tools::pod_to_hex(unwrap(unwrap(key)));
-        for (const auto& k : additional) {
-            std::string chunk = epee::string_tools::pod_to_hex(unwrap(unwrap(k)));
-            hex += chunk;
-            wipe(chunk);
-        }
+        WipeOnExit hexWiped{hex};
+        hex.reserve(64 * (1 + additional.size()));
+        appendPodHex(hex, unwrap(unwrap(key)));
+        for (const auto& k : additional) appendPodHex(hex, unwrap(unwrap(k)));
         return okSecret(env, hex);
     });
 #else
