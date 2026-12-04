@@ -242,3 +242,20 @@ private fun ConfirmCard(vm: AddWalletViewModel, c: ConfirmUi, rule: com.x2f.demo
         TextButton(onClick = vm::cancelConfirm) { Text("Cancel", color = x2f.inkMuted) }
     }
 }
+
+/** [com.x2f.demo.model.DemoRoute.LIVE_ADD_WALLET] with no live quote to add an address for ([AddWalletPlaceholderCopy]). */
+@Composable
+fun LiveAddWalletPlaceholder(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    val x2f = com.x2f.demo.ui.theme.LocalX2fColors.current
+    androidx.compose.foundation.layout.Column(
+        modifier = modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+    ) {
+        com.x2f.demo.ui.components.X2fScreenHeader(title = com.x2f.demo.core.state.AddWalletPlaceholderCopy.TITLE, subtitle = "Live API", onBack = onBack)
+        com.x2f.demo.ui.components.X2fNoticeBanner(
+            title = com.x2f.demo.core.state.AddWalletPlaceholderCopy.NOTICE_TITLE,
+            body = com.x2f.demo.core.state.AddWalletPlaceholderCopy.NOTICE_BODY,
+            accent = x2f.caution,
+        )
+    }
+}

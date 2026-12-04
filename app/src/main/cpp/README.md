@@ -1,4 +1,4 @@
-# libx2f_monero (Stage-2 native Monero, JNI contract v5)
+# libx2f_monero (Stage-2 native Monero, JNI contract v6)
 
 JNI library behind `NativeMoneroWalletEngine` (`WalletEngineMode.NATIVE_MONERO_JNI`).
 Kotlin side: `app/src/main/java/com/x2f/demo/core/escrow/`
@@ -13,7 +13,7 @@ The background and the full call map are in the X2F repo: `docs/android-monero-j
 
 ## Current state
 
-`x2f_monero_jni.cpp` implements **JNI contract v5** (v2's multisig setup + v3's settlement + v4's tx-key proofs + v5's daemon network read). It compiles two ways:
+`x2f_monero_jni.cpp` implements **JNI contract v6** (v2's multisig setup + v3's settlement + v4's tx-key proofs + v5's daemon network read + v6's disconnect). It compiles two ways:
 
 - **Without a Monero build** (`-Px2f.nativeMonero=true` alone): links no Monero code. Every wallet call returns
   `["ERR", "NOT_BUILT", ...]`, so the engine throws `NativeMoneroException.NativeError` (prepare),
@@ -25,7 +25,8 @@ The background and the full call map are in the X2F repo: `docs/android-monero-j
   release, and the daemon reads the party needs (refresh/balance, incoming, fee estimate, tx status, spent-by).
   Since v4 it also has the tx-key proof reads (`MultisigChainProofs`): the outgoing view, `get_tx_key`, and a
   `check_tx_key` over the daemon's copy of a tx. Since v5 every connect reads the daemon's network (`/get_info`) and
-  Kotlin refuses a daemon that is not on the wallet's network.
+  Kotlin refuses a daemon that is not on the wallet's network; since v6 the wallet is then taken off that daemon
+  (`nativeWalletDisconnect`).
 
 v0.18.5.1 is the Monero version monero-ts 0.11.16 binds (X2F web, `packages/escrow`), so both sides speak the
 same kex messages and saved-wallet format.
@@ -52,12 +53,12 @@ ANDROID_HOME=/opt/android-sdk gradle assembleDebug --no-daemon -Px2f.nativeMoner
 
 ABIs: `arm64-v8a`, `armeabi-v7a`, `x86_64` (see `app/build.gradle.kts`).
 
-## JNI wire contract (version 5)
+## JNI wire contract (version 6)
 
-`nativeContractVersion()` must return `JniMoneroNativeBridge.CONTRACT_VERSION` (5); any other version makes the
-library count as unavailable (`contractLoadState`), so a v1 to v4 library is never called (v2 had the setup
+`nativeContractVersion()` must return `JniMoneroNativeBridge.CONTRACT_VERSION` (6); any other version makes the
+library count as unavailable (`contractLoadState`), so a v1 to v5 library is never called (v2 had the setup
 calls only; describe/sign answered `NOT_BUILT`; v3 had no tx-key proof calls; v4 had no daemon network read, so
-its wallets could connect to a daemon of another network). Bump both together whenever
+its wallets could connect to a daemon of another network; v5 left a refused daemon set on the wallet). Bump both together whenever
 a signature or field order changes.
 
 The multisig calls address a wallet by id. `nativeWalletCreate` / `nativeWalletOpen` put a wallet and its
@@ -116,7 +117,8 @@ off-contract answer, a cancelled caller), the engine closes that native wallet b
 | `nativeOutgoingTransfers` (v4) | `walletId` | `count`, then `txHash`, `height` (`""` in the pool), `spentAtomic`, `feeAtomic` (`""` if unknown) per tx | `get_payments_out` + `get_unconfirmed_payments_out` (failed ones left out) of account 0; spent = `m_amount_in - m_change`, fee = `m_amount_in - m_amount_out` (as `wallet_rpc_server` `fill_transfer_entry`); local |
 | `nativeTxKey` (v4) | `walletId`, `txHash` | `txKeyHex` (`""` when none) | `get_tx_key(txid, key, additional)`: main key, then each additional key, as hex. A secret: answered without an unwiped native copy |
 | `nativeCheckTxKey` (v4) | `walletId`, `txHash`, `txKeyHex`, `String[1..16]` addresses | `inPool`, `feeAtomic`, then `received` per address | monerod `/gettransactions` (pruned, as wallet2's `check_tx_key_helper`), the tx parsed and its hash computed from the data (wallet2's `get_pruned_tx`, v2 txs only), then `check_tx_key_helper(tx, derivation, additional, address, received)` per address; `BAD_ARGUMENT` / `TX_NOT_FOUND` / `DAEMON_UNAVAILABLE` |
-| `nativeDaemonInfo` (v5) | `walletId` | `nettype`, `mainnet`, `testnet`, `stagenet` (`0`/`1`) | monerod `/get_info` via `invoke_http_json` (allowed by X2F's node proxy); offline or no OK answer: `DAEMON_UNAVAILABLE`. Kotlin (`NativeMultisigSession.connect`) calls it right after `nativeWalletConnect` and refuses (`unsupported`, the wallet stays unconnected) unless `nettype` and all three flags name the wallet's network (`fakechain` for regtest) |
+| `nativeDaemonInfo` (v5) | `walletId` | `nettype`, `mainnet`, `testnet`, `stagenet` (`0`/`1`) | monerod `/get_info` via `invoke_http_json` (allowed by X2F's node proxy); offline or no OK answer: `DAEMON_UNAVAILABLE`. Kotlin (`NativeMultisigSession.connect`) calls it right after `nativeWalletConnect` and refuses (`unsupported`, the wallet stays unconnected) unless `nettype` and all three flags name the wallet's network (`fakechain` for regtest), then calls `nativeWalletDisconnect` |
+| `nativeWalletDisconnect` (v6) | `walletId` | none | `set_offline(true)`: called by Kotlin when the network check refuses (or cannot read) the daemon, so the wallet no longer points at it; every daemon call then answers `DAEMON_UNAVAILABLE` until the next `nativeWalletConnect` |
 
 **`describeSet` (what a tx set pays, never trusting it).** Exactly one tx; its inputs are distinct unspent outputs
 of this wallet (wallet2's transfer indices, as `sign_multisig_tx` itself assumes), each source bound one-to-one to
@@ -252,8 +254,15 @@ Verified in this repository's container:
   exports exactly the 23 `Java_…` symbols `JniMoneroNativeBridge` declared (v3). For v4 the stub was rebuilt on
   the host only (`g++ -Wall -Wextra -Werror`): it exports the 26 symbols `JniMoneroNativeBridge` then declared. For
   v5 the stub was compiled `-Wall -Wextra -Werror` with the host g++ and with NDK 26.1.10909125's clang for all
-  three ABIs (API 26): each exports the 27 symbols `JniMoneroNativeBridge` now declares. The `X2F_HAVE_WALLET2`
-  body of `nativeDaemonInfo` was **not** compiled against wallet2 or run against a daemon (no Monero build here).
+  three ABIs (API 26): each exports the 27 symbols `JniMoneroNativeBridge` then declared. The `X2F_HAVE_WALLET2`
+  body of `nativeDaemonInfo` was compiled against real wallet2 (v0.18.5.1, host build) and run against a
+  `monerod --regtest` in review. For v6 the stub was compiled the same way (host g++ and NDK 26.1.10909125 clang,
+  all three ABIs, `-Wall -Wextra -Werror`): each exports the 28 symbols `JniMoneroNativeBridge` now declares. The
+  `X2F_HAVE_WALLET2` body of `nativeWalletDisconnect` (one `set_offline(true)`) was compiled against real wallet2
+  (v0.18.5.1, host build, `-Wall -Wextra -Werror`; 28 bridge symbols plus the test hook) and run against a
+  `monerod --regtest` in review: after a disconnect `nativeDaemonInfo` answers `DAEMON_UNAVAILABLE`
+  ("no daemon connected"), a second disconnect is `OK`, `nativeWalletConnect` reconnects (`get_info` reads
+  `fakechain` again), and a disconnect of a wallet that is not open answers `WALLET_NOT_OPEN`.
 - A host (x86_64 Linux) build of the stub loads in a JVM: `loadState()` is `Loaded` for v2, every v2 call
   resolves and answers `NOT_BUILT`; built with version 1 it is refused (`contract-version-mismatch`).
 - **The `X2F_HAVE_WALLET2` path against real wallet2, on the host.** monero v0.18.5.1 built for Linux
