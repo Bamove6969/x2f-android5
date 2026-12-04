@@ -193,6 +193,8 @@ class SellerRefundRulesTest {
         assertEquals(RefundTimerRefusal.UNATTESTED, SellerRefundRules.refundTimerCheck(v, 0, now))
         // The view's window is not the attested one.
         assertEquals(RefundTimerRefusal.MISMATCH, SellerRefundRules.refundTimerCheck(v, 90, now))
+        // A view that claims a longer time to pay than the attested one is a mismatch too, not trusted either way.
+        assertEquals(RefundTimerRefusal.MISMATCH, SellerRefundRules.refundTimerCheck(v, 30, now))
         // A payBy before securedAt + the attested window (the API shortened the time to pay).
         val short = RefundFixtures.view(payBy = payBy - 1)
         assertEquals(RefundTimerRefusal.MISMATCH, SellerRefundRules.refundTimerCheck(short, RefundFixtures.WINDOW, now))

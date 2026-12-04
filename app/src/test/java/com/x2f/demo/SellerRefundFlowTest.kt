@@ -216,6 +216,14 @@ class SellerRefundFlowTest {
     }
 
     @Test
+    fun aRetriedTapRunsOnTheDepsOfTheLatestTap() = runBlocking {
+        val r = SellerRefundRuns.refundRun("T1", Deps("old:").apply { failSignal = 1 })
+        assertTrue(r.tryRun() != null)
+        SellerRefundRuns.refundRun("T1", Deps("new:"))()
+        assertEquals(listOf("old:post request-refund", "new:signal trade.refund-request", "new:build"), snapshot())
+    }
+
+    @Test
     fun theResumeRunNeverPostsAndRunsOncePerTrade() = runBlocking {
         val r = SellerRefundRuns.refundResume("T1", Deps())
         r()

@@ -336,6 +336,20 @@ class SellerRefundControllerTest {
     }
 
     @Test
+    fun aFailedRefundWaitsForRetryAndIsNotRetriedByEveryNewView() = runBlocking {
+        (run as FakeRun).failBuild = 1
+        val c = controller()
+        c.onTrade(RefundFixtures.view(state = "settling", settling = "auto-refund", serverNow = payBy + 2))
+        until("failed") { c.state.value.pending == RefundPending.FAILED }
+        c.onTrade(RefundFixtures.view(state = "settling", settling = "auto-refund", serverNow = payBy + 3))
+        delay(100)
+        assertEquals(RefundPending.FAILED, c.state.value.pending)
+        assertEquals(0, count("build"))
+        assertEquals(LiveActionResult.Done, c.retryRefund())
+        assertEquals(1, count("build"))
+    }
+
+    @Test
     fun aCancelFromAnotherDeviceNeverPostsHereItSignalsAndBuildsOnce() = runBlocking {
         val c = controller()
         // The window-ended view was shown here but never tapped.
