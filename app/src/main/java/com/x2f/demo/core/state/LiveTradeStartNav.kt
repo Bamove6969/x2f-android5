@@ -177,3 +177,13 @@ fun liveQuoteTargetKept(stack: List<DemoRoute>): Boolean = DemoRoute.LIVE_QUOTE 
  */
 fun liveQuoteActive(stack: List<DemoRoute>, liveMode: Boolean): Boolean =
     liveMode && liveQuoteTargetKept(stack) && stack.lastOrNull().let { it == DemoRoute.LIVE_QUOTE || it == DemoRoute.LIVE_TRADE_START }
+
+/**
+ * The back stack once a live sign-in or sign-up finishes (web setup's `returnTo`): back to the live quote the
+ * person left to log in, when one is in [stack] (everything above it, the onboarding screens, goes), so its
+ * pending take resumes there; else Browse, as before.
+ */
+fun backStackAfterSignIn(stack: List<DemoRoute>): List<DemoRoute> {
+    val i = stack.lastIndexOf(DemoRoute.LIVE_QUOTE)
+    return if (i >= 0) stack.subList(0, i + 1).toList() else listOf(DemoRoute.BROWSE)
+}
