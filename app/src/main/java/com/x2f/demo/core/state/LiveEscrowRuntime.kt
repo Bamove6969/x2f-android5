@@ -587,6 +587,42 @@ class TradeEscrowRun internal constructor(
     }
 
     /**
+     * Web act `save()` for a tap: [persist], and when that save fails, [undo] puts back the fields the tap set (only
+     * those nobody changed meanwhile) and the restored record is saved again behind it, a second failure ignored. Both
+     * happen before [saveLock] is let go, so no save queued behind the failed one (a signals seq, a tick) ever stores a
+     * tap whose message never left. Throws the first failure.
+     */
+    private suspend fun persistTap(undo: (EscrowRunRecord) -> EscrowRunRecord) {
+        val failure = saveLock.withLock {
+            if (forgotten) return@withLock null
+            val snap = current()
+            try {
+                withContext(deps.ioDispatcher) { runStore.save(snap) }
+                saved = snap
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val restored = mutate(undo)
+                try {
+                    withContext(deps.ioDispatcher) { runStore.save(restored) }
+                    saved = restored
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    // The restored record holds no tap; the next save stores it.
+                }
+                e
+            }
+        } ?: return
+        tapSaveFailedGate?.invoke()
+        throw failure
+    }
+
+    /** Tests only: runs once a tap's failed save has let go of [saveLock], before the tap throws (a queued save runs). */
+    @Volatile internal var tapSaveFailedGate: (suspend () -> Unit)? = null
+
+    /**
      * The record as last stored. Web `doneUnsaved` (apps/web/src/escrow/runtime.ts on main: declared at L549, set
      * around the saves that make an intent `done` in settle() L1405-L1407 and afterClose() L1788/L1871, read by
      * refresh() L1483 `if (i?.done && !this.doneUnsaved) return this.set('done')`).
@@ -1890,14 +1926,15 @@ class TradeEscrowRun internal constructor(
                 loadView()
                 val v = view ?: throw EscrowRunRefused("not-loaded")
                 if (!viewSupports("release", v)) throw EscrowRunRefused("wrong-state")
-                val before = current()
-                mutate { it.copy(intent = IntentRecord("release", null, done = false, auto = false)) }
+                val before = current().intent
+                val tap = IntentRecord("release", null, done = false, auto = false)
+                mutate { it.copy(intent = tap) }
                 try {
-                    persist()
+                    // On a failed save only the intent this tap set goes back, before any queued save can store it.
+                    persistTap { r -> if (r.intent === tap) r.copy(intent = before) else r }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    mutate { before }
                     throw EscrowRunRefused("not-saved")
                 }
                 tickLocked()
@@ -1947,7 +1984,9 @@ class TradeEscrowRun internal constructor(
                 if (r.releaseRebindRefused) throw EscrowRunRefused("amount-changed")
                 // Review M1: after any rebind, the party must also say it is committed to nothing.
                 if (r.releaseRebound && !partyUncommitted()) throw EscrowRunRefused("amount-changed")
-                mutate {
+                // Web act `save()`: the fields this tap sets, as they were right before it (restored on a failed save).
+                val prior = current()
+                val mine = mutate {
                     it.copy(
                         acceptedAtomic = it.acceptedAtomic ?: amount.toString(),
                         paidSeen = true,
@@ -1959,11 +1998,19 @@ class TradeEscrowRun internal constructor(
                     )
                 }
                 try {
-                    persist() // fixed before the signal leaves
+                    // Fixed before the signal leaves. On a failed save each field this tap set goes back to its value
+                    // before the tap, unless someone else changed it meanwhile, before any queued save can store it.
+                    persistTap { cur ->
+                        cur.copy(
+                            intent = if (cur.intent === mine.intent) prior.intent else cur.intent,
+                            paidSeen = if (cur.paidSeen == mine.paidSeen) prior.paidSeen else cur.paidSeen,
+                            acceptedAtomic = if (cur.acceptedAtomic == mine.acceptedAtomic) prior.acceptedAtomic else cur.acceptedAtomic,
+                            releaseBoundAtomic = if (cur.releaseBoundAtomic == mine.releaseBoundAtomic) prior.releaseBoundAtomic else cur.releaseBoundAtomic,
+                        )
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    mutate { r }
                     throw EscrowRunRefused("not-saved")
                 }
                 try {
@@ -1993,14 +2040,16 @@ class TradeEscrowRun internal constructor(
         val v = view ?: throw EscrowRunRefused("not-loaded")
         if (!viewSupports(kind, v)) throw EscrowRunRefused("wrong-state")
         val s = if (buyerCancel) signals ?: throw EscrowRunRefused("escrow-not-running") else null
-        val before = current()
-        mutate { it.copy(intent = IntentRecord(kind, null, done = false, auto = false)) }
+        val before = current().intent
+        val tap = IntentRecord(kind, null, done = false, auto = false)
+        mutate { it.copy(intent = tap) }
         try {
-            persist() // the intent is saved before trade.cancel leaves: a restart still builds the refund
+            // The intent is saved before trade.cancel leaves: a restart still builds the refund. On a failed save only
+            // the intent this tap set goes back (an intent someone else set meanwhile is left alone).
+            persistTap { r -> if (r.intent === tap) r.copy(intent = before) else r }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            mutate { before }
             throw EscrowRunRefused("not-saved")
         }
         if (s != null) {

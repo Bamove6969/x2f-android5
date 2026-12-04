@@ -613,6 +613,9 @@ class LiveTradeViewModel(
      */
     private val runMode = escrowRuns != null
 
+    /** [EscrowRunSource.open] answered that this device holds no run for the trade (run mode only). */
+    private val noRunHere = MutableStateFlow(false)
+
     /** The buyer's cancel, the mutual cancel and the seller's confirm (TradeCancel.kt); declared before init loads. */
     private val cancelFlow = LiveTradeCancelFlow(
         code,
@@ -635,35 +638,46 @@ class LiveTradeViewModel(
         this.scope,
         clockMs,
     )
-    /** Gap 10 (web SelfDestruct.tsx `useSelfDestruct`): fed every trade view this room shows; null without marks. */
+
+    /**
+     * Gap 10 (web SelfDestruct.tsx `useSelfDestruct`): fed every trade view this room shows; null without marks. In run
+     * mode nothing is purged before the run's integrity verdict (review N1, [integrityVerdictReady]).
+     */
     val selfDestruct: TradeSelfDestruct? = localMarks?.let { marks ->
         TradeSelfDestruct(normalizedCode, marks, this.scope).also { sd ->
             this.scope.launch {
-                state.map { it.trade to roomIntegrityFailed(it) }.distinctUntilChanged().collect { (t, broken) -> if (t != null) sd.onView(t, broken) }
+                kotlinx.coroutines.flow.combine(state, noRunHere) { s, none ->
+                    s.trade to (roomIntegrityFailed(s) || !integrityVerdictReady(runMode, none, s.escrowRun))
+                }.distinctUntilChanged().collect { (t, broken) -> if (t != null) sd.onView(t, broken) }
             }
         }
     }
 
     /** Gap 11 (web warned.ts, ReleaseWarning.tsx): the seller's release warning, once per trade; null without marks. */
-    val releaseWarnings: ReleaseWarnings? = localMarks?.let { ReleaseWarnings(it, normalizedCode) }
+    val releaseWarnings: ReleaseWarnings? = localMarks?.let { ReleaseWarnings(it, normalizedCode, this.scope) }
 
     /** Web confirmSkip.ts `setConfirmUser` (the trade room sets it from the session): whose "Do not show again" ticks apply. */
-    private val marks = localMarks
-
     fun setConfirmUser(name: String?) {
-        marks?.setConfirmUser(name)
+        releaseWarnings?.setConfirmUser(name)
     }
 
     init {
         escrowRuns?.let { source ->
             this.scope.launch {
-                val h = try {
+                var answered = true
+                val opened = try {
                     source.open(code)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
+                    answered = false // no verdict either way: the purge keeps waiting
                     null
-                } ?: return@launch refreshEscrowView()
+                }
+                if (opened == null) {
+                    noRunHere.value = answered
+                    return@launch refreshEscrowView()
+                }
+                val h: EscrowRunHandle = opened
                 if (escrowClosed) return@launch source.close(code)
                 run = h
                 h.status.collect { st -> onRunStatus(st) }

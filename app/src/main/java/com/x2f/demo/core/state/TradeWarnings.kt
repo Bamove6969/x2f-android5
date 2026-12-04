@@ -3,6 +3,14 @@ package com.x2f.demo.core.state
 import com.x2f.demo.core.catalog.PaymentCatalog
 import com.x2f.demo.core.network.TradeViewDto
 import com.x2f.demo.core.security.EscrowOutcome
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /*
  * The seller's warning before a release, "once per trade" (web apps/web/src/screens/trade/ReleaseWarning.tsx,
@@ -27,24 +35,77 @@ data class ReleaseWarningCopy(val fiat: String?, val amount: String?, val buyer:
     }
 }
 
-/** One room's release warning: whether a completed hold must open it, and the seller's answer. */
-class ReleaseWarnings(private val marks: TradeLocalMarks, private val code: String) {
+/**
+ * One room's release warning: whether a completed hold must open it, and the seller's answer. The marks are read and
+ * written on [io] (one at a time, in order), never on the caller's thread; [due] reads only what was loaded. Until the
+ * marks have loaded the warning counts as not yet gone past (it shows: the safe side).
+ */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class ReleaseWarnings(
+    private val marks: TradeLocalMarks,
+    private val code: String,
+    private val scope: CoroutineScope,
+    io: CoroutineDispatcher = Dispatchers.IO,
+) {
+    private val serial = io.limitedParallelism(1)
+    private val warnedHere = AtomicBoolean(false)
+    @Volatile private var skipped = false
+    @Volatile private var user: String? = null
+    private val _passed = MutableStateFlow(false)
+
+    /** The seller went past the warning for this trade, or turned it off for this account (as loaded so far). */
+    val passed: StateFlow<Boolean> = _passed.asStateFlow()
+
+    init {
+        reload()
+    }
+
+    private fun publish() {
+        _passed.value = warnedHere.get() || skipped
+    }
+
+    private fun reload() {
+        scope.launch(serial) {
+            val w = marks.warned(WarnKind.RELEASE, code)
+            val sk = marks.confirmSkipped(ConfirmKind.RELEASE)
+            if (w) warnedHere.set(true)
+            skipped = sk
+            publish()
+        }
+    }
+
+    /** Web confirmSkip.ts `setConfirmUser`: whose "Do not show me this warning again" applies; reloads the tick. */
+    fun setConfirmUser(name: String?) {
+        user = name?.takeIf { it.isNotEmpty() }
+        marks.setConfirmUser(name)
+        skipped = false
+        publish()
+        reload()
+    }
+
     /**
      * Web SellerConfirm `warnDue && !confirmSkipped('release')` at the hold: the seller's own release (not a ruling
-     * payout, not the buyer), not yet gone past for this trade, not turned off for this account, and not a release
-     * this device itself already started ([needsConfirmation] false while the API settles a release).
+     * payout, not the buyer, never in a disputed trade), not yet gone past for this trade, not turned off for this
+     * account, and not a release this device itself already started ([needsConfirmation] false while the API settles a
+     * release).
      */
     fun due(trade: TradeViewDto?, outcome: EscrowOutcome, needsConfirmation: Boolean): Boolean {
         if (trade == null || trade.role != "seller" || outcome != EscrowOutcome.RELEASE) return false
+        if (trade.dispute != null || trade.state == "disputed") return false
         val apiReleasing = trade.state == "settling" && trade.settling == "release"
         if (apiReleasing && !needsConfirmation) return false
-        return !marks.warned(WarnKind.RELEASE, code) && !marks.confirmSkipped(ConfirmKind.RELEASE)
+        return !_passed.value
     }
 
     /** Web `ackWarning`: "It's in my account" (with the tick when [dontShow]); the release then goes on. */
     fun ack(dontShow: Boolean) {
-        marks.setWarned(WarnKind.RELEASE, code)
-        if (dontShow) marks.skipConfirm(ConfirmKind.RELEASE)
+        warnedHere.set(true)
+        if (dontShow && user != null) skipped = true
+        publish()
+        scope.launch(serial) {
+            marks.setWarned(WarnKind.RELEASE, code)
+            if (dontShow) marks.skipConfirm(ConfirmKind.RELEASE)
+        }
     }
 
     override fun toString(): String = "ReleaseWarnings"
