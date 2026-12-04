@@ -20,6 +20,10 @@ import com.x2f.demo.core.state.LiveTradeEventSource
 import com.x2f.demo.core.state.LiveTradeGraph
 import com.x2f.demo.core.state.LiveSessionBinding
 import com.x2f.demo.core.state.LiveSessionKey
+import com.x2f.demo.core.state.LiveAccount
+import com.x2f.demo.core.state.LiveAuthPhase
+import com.x2f.demo.core.state.liveAccountOf
+import com.x2f.demo.core.network.AccountMeDto
 import com.x2f.demo.core.state.sameLiveSession
 import com.x2f.demo.core.state.LiveTradeStartState
 import com.x2f.demo.core.state.UnavailableLiveChatCodec
@@ -84,11 +88,16 @@ class LiveTradeStartTest {
 
     private class MemoryVault : LocalEscrowVault {
         val map = linkedMapOf<String, String>()
-        var failWrites = false
+        @Volatile var failWrites = false
+        val failKeys: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
         override fun read(key: String): String? = map[key]
         override fun contains(key: String): Boolean = map.containsKey(key)
+        val failedWrites = java.util.concurrent.atomic.AtomicInteger()
         override fun write(key: String, value: String) {
-            if (failWrites) error("disk")
+            if (failWrites || key in failKeys) {
+                failedWrites.incrementAndGet()
+                error("disk")
+            }
             map[key] = value
         }
     }
@@ -604,7 +613,12 @@ class LiveTradeStartTest {
 
     private class GraphRig(val graph: LiveTradeGraph, val store: LocalEscrowStore, val vault: MemoryVault, val scopes: MutableList<CoroutineScope>)
 
-    private fun graphRig(server: Server, starter: Starter = Starter()): GraphRig {
+    private fun graphRig(
+        server: Server,
+        starter: Starter = Starter(),
+        storeRetryMs: Long = 20,
+        onStoreLoopExit: suspend () -> Unit = {},
+    ): GraphRig {
         val vault = MemoryVault()
         val store = LocalEscrowStore(vault, Dispatchers.Unconfined)
         val scopes = Collections.synchronizedList(mutableListOf<CoroutineScope>())
@@ -622,7 +636,8 @@ class LiveTradeStartTest {
             newRoomScope = { CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it } },
             confirmedStore = store,
             starterOf = { starter },
-            storeRetryMs = 20,
+            storeRetryMs = storeRetryMs,
+            onStoreLoopExit = onStoreLoopExit,
         )
         return GraphRig(graph, store, vault, scopes)
     }
@@ -719,12 +734,158 @@ class LiveTradeStartTest {
         // A resting flow is replaced by the next Trade, and its scope is cancelled with it.
         val next = rig.graph.openTradeStart()!!
         assertFalse(next === vm)
-        assertFalse(rig.scopes.first().coroutineContext[Job]!!.isActive)
+        // (At once, or the moment the refused take's coroutine has returned: a resting flow sends nothing more.)
+        awaitTrue("the resting flow's scope cancelled") { !rig.scopes.first().coroutineContext[Job]!!.isActive }
         assertFalse(vm.take(quote()))
     }
 
-    private fun key(account: String? = "alice", liveMode: Boolean = true, server: String = "https://x2f.example", signedIn: Boolean = true) =
-        LiveSessionKey(liveMode, server, signedIn, account)
+    /** A session key: [account] null is Unresolved (LiveAuthPhase.Unknown), [notSignedIn] is LoggedOut or a login stage. */
+    private fun key(
+        account: String? = "alice",
+        liveMode: Boolean = true,
+        server: String = "https://x2f.example",
+        signedIn: Boolean = true,
+        notSignedIn: Boolean = false,
+    ) = LiveSessionKey(
+        liveMode, server, signedIn,
+        when {
+            notSignedIn -> LiveAccount.NotSignedIn
+            account == null -> LiveAccount.Unresolved
+            else -> LiveAccount.Known(account)
+        },
+    )
+
+    /** A flow whose take locked but whose record could not be stored (the only copy is in memory). */
+    private suspend fun storeFailedFlow(rig: GraphRig): LiveTradeStartViewModel {
+        rig.vault.failWrites = true
+        val vm = rig.graph.openTradeStart()!!
+        assertTrue(vm.take(quote()))
+        awaitState(vm, "store failed") { it is LiveTradeStartState.StoreFailed }
+        return vm
+    }
+
+    @Test
+    fun session_unknownThenLoggedOutThenBob_releasesAtThe401_bobInheritsNothing() = runBlocking {
+        val rig = graphRig(Server())
+        // Cold start with a saved cookie: the account is unresolved. A's flow is open.
+        assertFalse(rig.graph.bindSession(key(null)))
+        val vm = storeFailedFlow(rig)
+        // B opens Sign in: the refresh gets a 401 (LoggedOut), the cookie stays. That is a change at once.
+        assertEquals(LiveSessionBinding(dropTradeCode = true, tradeStart = null), rig.graph.rebind(key(null, notSignedIn = true)))
+        assertFalse(rig.graph.tradeStart === vm)
+        // B signs in: another change, and nothing of A's is shown.
+        rig.graph.openTradeStart()
+        assertEquals(LiveSessionBinding(dropTradeCode = true, tradeStart = null), rig.graph.rebind(key("bob")))
+        // A's unstored record is still kept (never dropped).
+        awaitTrue("A's record kept or stored") { rig.graph.unstoredCodes + rig.graph.deadCodes + storedCodes(rig) == setOf(CODE) }
+    }
+
+    /**
+     * Waits for a released StoreFailed flow's record to be kept by the graph (that runs when the flow's job
+     * has completed) and for the graph's own first store of it to have failed (the take's write was one).
+     */
+    private suspend fun awaitKeptAndTried(rig: GraphRig) {
+        awaitTrue("the record kept") { rig.graph.unstoredCodes == setOf(CODE) }
+        awaitTrue("the graph's first store attempt failed") { rig.vault.failedWrites.get() >= 2 }
+    }
+
+    private fun storedCodes(rig: GraphRig): Set<String> =
+        if (rig.vault.map.containsKey(LocalEscrowStore.confirmedKeyOf(CODE))) setOf(CODE) else emptySet()
+
+    @Test
+    fun session_aliceThenAnOnboardingStageThenBob_releases() = runBlocking {
+        val rig = graphRig(Server())
+        assertFalse(rig.graph.bindSession(key("alice")))
+        storeFailedFlow(rig)
+        // A login or onboarding stage (Terms, a second method, a recovery code, approval) is not signed in.
+        for (phase in listOf(
+            LiveAuthPhase.LoggedOut, LiveAuthPhase.TermsRequired("v1"), LiveAuthPhase.SecondMethodRequired,
+            LiveAuthPhase.RecoveryCodeMissing, LiveAuthPhase.AwaitingApproval("a1", 7, null),
+        )) assertEquals(phase.toString(), LiveAccount.NotSignedIn, liveAccountOf(phase))
+        assertEquals(LiveAccount.Unresolved, liveAccountOf(LiveAuthPhase.Unknown))
+        assertEquals(LiveAccount.Known("alice"), liveAccountOf(LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "alice"))))
+        assertTrue(rig.graph.bindSession(key(notSignedIn = true)))
+        assertNull(rig.graph.tradeStart)
+        // A recreation on the same stage keeps whatever opened there.
+        assertFalse(rig.graph.bindSession(key(notSignedIn = true)))
+        rig.graph.openTradeStart()
+        assertTrue(rig.graph.bindSession(key("bob")))
+        assertNull(rig.graph.tradeStart)
+    }
+
+    @Test
+    fun session_aKnownAccountIsRemembered_aliceThenUnknownThenBob_releases() = runBlocking {
+        val rig = graphRig(Server())
+        assertFalse(rig.graph.bindSession(key("alice")))
+        val vm = storeFailedFlow(rig)
+        // The phase goes back to Unknown (a refresh starting): still alice's session, the flow stays.
+        assertFalse(rig.graph.bindSession(key(null)))
+        assertTrue(rig.graph.tradeStart === vm)
+        // Bob after that is a change: alice was remembered through the unresolved phase.
+        assertTrue(rig.graph.bindSession(key("bob")))
+        assertNull(rig.graph.tradeStart)
+    }
+
+    @Test
+    fun keptRecord_aPermanentStoreRefusal_isHeldNotRetriedForever() = runBlocking {
+        val rig = graphRig(Server())
+        // Another record is already stored for this code: the take's record is refused CONFIRMED_DIFFERS.
+        rig.store.putConfirmed(record(max = "300000"))
+        val stored = rig.vault.map.getValue(LocalEscrowStore.confirmedKeyOf(CODE))
+        val vm = rig.graph.openTradeStart()!!
+        assertTrue(vm.take(quote()))
+        val failed = awaitState(vm, "store failed") { it is LiveTradeStartState.StoreFailed } as LiveTradeStartState.StoreFailed
+        assertEquals(LocalEscrowException.CONFIRMED_DIFFERS, failed.errorCode)
+        rig.graph.releaseTradeStart()
+        // Held in memory as refused for good; the loop ends instead of retrying it forever.
+        awaitTrue("the record marked refused") { rig.graph.deadCodes == setOf(CODE) && rig.graph.unstoredCodes.isEmpty() }
+        assertEquals(stored, rig.vault.map.getValue(LocalEscrowStore.confirmedKeyOf(CODE)))
+    }
+
+    @Test
+    fun keptRecord_keptWhileTheStoreLoopIsEnding_startsANewLoop() = runBlocking {
+        val code2 = "ZZ12-CD34-EF56-GH78"
+        val ending = CompletableDeferred<Unit>()
+        val proceed = CompletableDeferred<Unit>()
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val server = Server()
+        // The first loop is held right after it decided to end (everything stored).
+        val rig = graphRig(server, onStoreLoopExit = { if (first.getAndSet(false)) { ending.complete(Unit); proceed.await() } })
+        rig.vault.failKeys += LocalEscrowStore.confirmedKeyOf(CODE)
+        val vm = rig.graph.openTradeStart()!!
+        assertTrue(vm.take(quote()))
+        awaitState(vm, "store failed") { it is LiveTradeStartState.StoreFailed }
+        rig.graph.releaseTradeStart()
+        rig.vault.failKeys.clear()
+        withTimeout(5_000) { ending.await() }
+        assertTrue(rig.vault.map.containsKey(LocalEscrowStore.confirmedKeyOf(CODE)))
+        // While that loop ends, a second flow's record is kept: it must start a new loop, not wake the old one.
+        server.take = HttpStatusCode.OK to takeAnswer(code = code2)
+        rig.vault.failKeys += LocalEscrowStore.confirmedKeyOf(code2)
+        val vm2 = rig.graph.openTradeStart()!!
+        assertTrue(vm2.take(quote()))
+        awaitState(vm2, "store failed") { it is LiveTradeStartState.StoreFailed }
+        rig.vault.failKeys.clear()
+        rig.graph.releaseTradeStart()
+        awaitTrue("the second record stored while the first loop is still ending") {
+            rig.vault.map.containsKey(LocalEscrowStore.confirmedKeyOf(code2))
+        }
+        proceed.complete(Unit)
+        Unit
+    }
+
+    @Test
+    fun keptRecord_openingTheRoom_storesItAgainAtOnce() = runBlocking {
+        // A backoff far longer than the test: only the room's trigger can store it in time.
+        val rig = graphRig(Server(), storeRetryMs = 600_000)
+        storeFailedFlow(rig)
+        rig.graph.releaseTradeStart()
+        awaitKeptAndTried(rig)
+        rig.vault.failWrites = false
+        rig.graph.roomFor(CODE)
+        awaitTrue("the kept record stored when the room opens") { rig.vault.map.containsKey(LocalEscrowStore.confirmedKeyOf(CODE)) }
+        rig.graph.close()
+    }
 
     @Test
     fun graph_sessionServerOrModeChange_leavesNoFlowVisible_aRecreationKeepsIt() = runBlocking {
@@ -809,7 +970,7 @@ class LiveTradeStartTest {
         // Another account signs in here: the flow is hidden, but the confirmed record is not dropped.
         assertTrue(rig.graph.bindSession(key("bob")))
         assertNull(rig.graph.tradeStart)
-        assertEquals(setOf(CODE), rig.graph.unstoredCodes)
+        awaitKeptAndTried(rig)
         assertFalse(rig.vault.map.containsKey(LocalEscrowStore.confirmedKeyOf(CODE)))
         // The store recovers: the kept record is stored (the room's escrow then resumes from it).
         rig.vault.failWrites = false
@@ -828,7 +989,7 @@ class LiveTradeStartTest {
         assertTrue(vm.take(quote()))
         awaitState(vm, "store failed") { it is LiveTradeStartState.StoreFailed }
         rig.graph.releaseTradeStart()
-        assertEquals(setOf(CODE), rig.graph.unstoredCodes)
+        awaitKeptAndTried(rig)
         rig.vault.failWrites = false // nobody calls retryUnstored: the backoff loop stores it
         awaitTrue("the kept record stored") { rig.vault.map.containsKey(LocalEscrowStore.confirmedKeyOf(CODE)) }
         awaitTrue("nothing kept any more") { rig.graph.unstoredCodes.isEmpty() }

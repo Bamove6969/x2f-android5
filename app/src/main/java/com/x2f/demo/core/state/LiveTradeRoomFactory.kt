@@ -38,6 +38,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import com.x2f.demo.core.escrow.ConfirmedTradeRecord
+import com.x2f.demo.core.escrow.LocalEscrowException
 
 /*
  * Wiring for the live trade room (LiveTradeViewModel): one graph per process, owned by X2fAppViewModel.
@@ -124,21 +125,47 @@ fun liveSecureRoute(route: DemoRoute, liveMode: Boolean): DemoRoute =
 
 private val LIVE_SECURE_ROUTES = setOf(DemoRoute.MY_TRADES, DemoRoute.OFFER_QUOTE, DemoRoute.FLEX_OFFER_QUOTE)
 
-/**
- * The live session a room and a trade start belong to: [liveMode], [serverUrl], whether a trader
- * session cookie is held ([signedIn]), and the account signed in here ([account], its trade tag; null
- * until this process saw a sign-in finish).
- */
-data class LiveSessionKey(val liveMode: Boolean, val serverUrl: String, val signedIn: Boolean, val account: String?)
+/** Who is signed in here, as far as this process knows (from the live auth phase: [liveAccountOf]). */
+sealed interface LiveAccount {
+    /** Nothing asked of the server yet (LiveAuthPhase.Unknown): may still resolve to any account. */
+    data object Unresolved : LiveAccount
+
+    /** No full session: logged out, or partway through a login or sign-up (every other phase). */
+    data object NotSignedIn : LiveAccount
+
+    /** A full session for the account with [tradeTag] (LiveAuthPhase.SignedIn). */
+    data class Known(val tradeTag: String) : LiveAccount
+}
+
+/** The account of [phase]: only Unknown is unresolved, only SignedIn is an account, the rest are not signed in. */
+fun liveAccountOf(phase: LiveAuthPhase): LiveAccount = when (phase) {
+    LiveAuthPhase.Unknown -> LiveAccount.Unresolved
+    is LiveAuthPhase.SignedIn -> LiveAccount.Known(phase.me.tradeTag)
+    else -> LiveAccount.NotSignedIn
+}
 
 /**
- * The same session: mode, server and cookie unchanged, and the account not changed from one known
- * tag to another. An unknown account (null) matches any: a signed-in person who opens Sign in and is
- * refreshed into the same account goes null → alice, which is no change.
+ * The live session a room and a trade start belong to: [liveMode], [serverUrl], whether a trader
+ * session cookie is held ([signedIn]), and the account signed in here ([account]).
+ */
+data class LiveSessionKey(val liveMode: Boolean, val serverUrl: String, val signedIn: Boolean, val account: LiveAccount)
+
+/**
+ * The same session: mode, server and cookie unchanged, and the accounts compatible. Unresolved
+ * matches Unresolved or a known account (a signed-in person who opens Sign in and is refreshed into
+ * the same account goes Unknown → SignedIn(alice): no change). NotSignedIn matches only NotSignedIn:
+ * reaching it (a 401 on the refresh, a logout, a login or onboarding stage) is a change, and so is
+ * leaving it for an account, so account B never inherits account A's room or trade start. Two known
+ * accounts match only when they are the same.
  */
 fun sameLiveSession(a: LiveSessionKey, b: LiveSessionKey): Boolean =
-    a.liveMode == b.liveMode && a.serverUrl == b.serverUrl && a.signedIn == b.signedIn &&
-        (a.account == null || b.account == null || a.account == b.account)
+    a.liveMode == b.liveMode && a.serverUrl == b.serverUrl && a.signedIn == b.signedIn && sameAccount(a.account, b.account)
+
+private fun sameAccount(a: LiveAccount, b: LiveAccount): Boolean = when {
+    a == LiveAccount.NotSignedIn || b == LiveAccount.NotSignedIn -> a == b
+    a == LiveAccount.Unresolved || b == LiveAccount.Unresolved -> true
+    else -> a == b
+}
 
 /** What a session bind means for the screen: drop the picked trade code, and the trade start to show. */
 data class LiveSessionBinding(val dropTradeCode: Boolean, val tradeStart: LiveTradeStartViewModel?)
@@ -175,7 +202,11 @@ class LiveTradeGraph(
     private val starterOf: (LiveEscrowRuntime?) -> TradeEscrowStarter? = { it?.starter() },
     /** The first wait before storing a kept confirmed record again; it doubles up to [STORE_RETRY_MAX_MS]. */
     private val storeRetryMs: Long = STORE_RETRY_FIRST_MS,
+    /** Runs in the store loop after it decided to end (tests hold it open there). */
+    private val onStoreLoopExit: suspend () -> Unit = {},
 ) {
+    private enum class StoreOutcome { Stored, Again, Refused }
+
     /** The live trade start's hand-off to the escrow runtime, or null when no party can run here. */
     val tradeStarter: TradeEscrowStarter? get() = starterOf(escrowRuns)
 
@@ -232,13 +263,22 @@ class LiveTradeGraph(
      * and the trade exists on the server). Opening a room stores it again at once ([retryUnstored]).
      */
     private val unstored = LinkedHashMap<String, ConfirmedTradeRecord>()
+
+    /** Kept records the store refuses for good (CONFIRMED_DIFFERS, BAD_RECORD): held, never retried. */
+    private val dead = LinkedHashMap<String, ConfirmedTradeRecord>()
     private val storeWake = Channel<Unit>(Channel.CONFLATED)
+
+    /** The running store loop, or null. Set and cleared only under this graph's lock, so a record kept while the loop exits starts a new one. */
     private var storeRetry: Job? = null
     private var storeRetryScope: CoroutineScope? = null
 
     /** The trade codes whose confirmed record is kept in memory, not stored yet. */
     @get:Synchronized
     val unstoredCodes: Set<String> get() = unstored.keys.toSet()
+
+    /** The trade codes whose kept record the store refused for good (held in memory, not retried). */
+    @get:Synchronized
+    val deadCodes: Set<String> get() = dead.keys.toSet()
 
     @Synchronized
     private fun keepUnstored(r: ConfirmedTradeRecord) {
@@ -251,28 +291,42 @@ class LiveTradeGraph(
     fun retryUnstored() {
         if (closed || unstored.isEmpty()) return
         val store = confirmedStore ?: return
-        if (storeRetry?.isActive == true) {
+        if (storeRetry != null) {
             storeWake.trySend(Unit)
             return
         }
         val scope = storeRetryScope ?: newRoomScope?.invoke()?.also { storeRetryScope = it } ?: return
+        val graph = this
         storeRetry = scope.launch {
             var wait = storeRetryMs
             while (true) {
-                val pending = synchronized(this@LiveTradeGraph) { unstored.values.toList() }
-                if (pending.isEmpty()) return@launch
+                val pending = synchronized(graph) { unstored.values.toList() }
                 for (r in pending) {
-                    val stored = try {
+                    val outcome = try {
                         store.putConfirmed(r)
-                        true
+                        StoreOutcome.Stored
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: LocalEscrowException) {
+                        if (e.code in PERMANENT_STORE_ERRORS) StoreOutcome.Refused else StoreOutcome.Again
                     } catch (_: Exception) {
-                        false
+                        StoreOutcome.Again
                     }
-                    if (stored) synchronized(this@LiveTradeGraph) { if (unstored[r.code] === r) unstored.remove(r.code) }
+                    if (outcome == StoreOutcome.Again) continue
+                    synchronized(graph) {
+                        if (unstored[r.code] === r) {
+                            unstored.remove(r.code)
+                            if (outcome == StoreOutcome.Refused) dead[r.code] = r
+                        }
+                    }
                 }
-                if (synchronized(this@LiveTradeGraph) { unstored.isEmpty() }) return@launch
+                // The exit is decided and storeRetry cleared under the lock: a record kept after this
+                // starts a new loop instead of waking this one as it ends.
+                val done = synchronized(graph) { unstored.isEmpty().also { if (it) storeRetry = null } }
+                if (done) {
+                    onStoreLoopExit()
+                    return@launch
+                }
                 withTimeoutOrNull(wait) { storeWake.receive() }
                 wait = minOf(wait * 2, STORE_RETRY_MAX_MS)
             }
@@ -292,7 +346,8 @@ class LiveTradeGraph(
         // After process death the graph is new (previous == null) and holds no room or flow; the saved
         // trade code is kept, and its room reopens from the stored record.
         if (previous == null || sameLiveSession(previous, key)) {
-            session = if (key.account == null && previous != null) key.copy(account = previous.account) else key
+            // An unresolved account keeps the one known before (alice → Unknown → bob is a change).
+            session = if (key.account == LiveAccount.Unresolved && previous != null) key.copy(account = previous.account) else key
             return false
         }
         session = key
@@ -397,6 +452,9 @@ class LiveTradeGraph(
     companion object {
         const val STORE_RETRY_FIRST_MS = 2_000L
         const val STORE_RETRY_MAX_MS = 60_000L
+
+        /** Store refusals no retry can change: another record is stored for the code, or this one is malformed. */
+        private val PERMANENT_STORE_ERRORS = setOf(LocalEscrowException.CONFIRMED_DIFFERS, LocalEscrowException.BAD_RECORD)
 
         /** Production wiring on the app's [vault]: one PayoutPinStore and one escrow store over it. */
         fun create(
