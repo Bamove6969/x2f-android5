@@ -242,22 +242,3 @@ object SellerRefundRules {
     fun mayRequestRefund(v: TradeViewDto, serverNowMs: Long, attestedPayWindowMin: Int?, deviceNowMs: Long): Boolean =
         canRequestRefund(v, serverNowMs) && refundTimerCheck(v, attestedPayWindowMin, deviceNowMs) == null
 }
-
-/**
- * Web api/client.ts `serverClock`: the server's time from a view's `serverNow`, plus the device time elapsed since it
- * was read. Null when `serverNow` cannot be read (then nothing that needs the clock is allowed).
- */
-class ServerClock private constructor(private val offsetMs: Long, private val deviceNow: () -> Long) {
-    fun nowMs(): Long = deviceNow() + offsetMs
-
-    companion object {
-        fun of(serverNow: String, deviceNow: () -> Long): ServerClock? {
-            val server = try {
-                Instant.parse(serverNow).toEpochMilli()
-            } catch (_: Exception) {
-                return null
-            }
-            return ServerClock(server - deviceNow(), deviceNow)
-        }
-    }
-}

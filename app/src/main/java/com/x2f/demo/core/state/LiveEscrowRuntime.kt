@@ -219,6 +219,11 @@ data class EscrowRunStatus(
     val restitution: Restitution? = null,
     /** The moderator's attested time to pay (minutes), once this run verified the attestation; null before. */
     val attestedPayWindowMin: Int? = null,
+    /**
+     * The seller's funding (web TradeFund `planOf(escrow.deal, …)`): escrowPlan over the VERIFIED attested deal and the
+     * seller's attested lien recovery and owed fee, set with [escrowAddress]; null for the buyer and before then.
+     */
+    val sellerFunding: SellerFundingFacts? = null,
 ) {
     /** Web EscrowStatus `paymentInstructions`: the text only when it is the attested one. */
     val paymentInstructions: String? get() = instructions?.takeIf { it.ok }?.text
@@ -299,6 +304,13 @@ class EscrowRuntimeDeps(
     val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     /** Where the vault is read and written. */
     val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * Web RuntimeDeps `prepareChat` (gap 9, TradeChatPrepare.kt): registers this device's identity for the trade's chat.
+     * Called in the background once the trade identity is registered, tried again every [pollMs] while it throws, and
+     * kept done in the record (`chatPrepared`). The escrow never waits on it. Null: a chat is attested only after both
+     * traders opened it.
+     */
+    val prepareChat: (suspend (String) -> Unit)? = null,
 ) {
     override fun toString(): String = "EscrowRuntimeDeps"
 }
@@ -543,7 +555,24 @@ class TradeEscrowRun internal constructor(
 
     private fun current(): EscrowRunRecord = synchronized(recLock) { rec }
 
-    private suspend fun persist() = saveLock.withLock { if (!forgotten) withContext(deps.ioDispatcher) { runStore.save(current()) } }
+    private suspend fun persist() = saveLock.withLock {
+        if (forgotten) return@withLock
+        val snap = current()
+        withContext(deps.ioDispatcher) { runStore.save(snap) }
+        saved = snap
+    }
+
+    /**
+     * The record as last stored. Web `doneUnsaved` (apps/web/src/escrow/runtime.ts on main: declared at L549, set
+     * around the saves that make an intent `done` in settle() L1405-L1407 and afterClose() L1788/L1871, read by
+     * refresh() L1483 `if (i?.done && !this.doneUnsaved) return this.set('done')`).
+     * Android keeps the stored snapshot instead of a flag: [refresh] shows DONE only once the record holding that same
+     * done intent is stored, never from memory before its save.
+     *
+     * Deliberately stricter than the web (not a web rule): [refresh] also shows SETTLED_WITHOUT_DEVICE only once the
+     * record that says so is stored. The web's refresh() reads `settledWithoutDevice` from memory unguarded.
+     */
+    @Volatile private var saved: EscrowRunRecord? = null
 
     // ── the run (web run()) ──────────────────────────────────────────
 
@@ -557,6 +586,10 @@ class TradeEscrowRun internal constructor(
             sizeAtomic = deal.takeAmountAtomic,
             fundedSeen = false,
         ).also { r -> runStore.save(r) } // the identity is stored before it is ever registered
+        saved = rec // as loaded or just stored
+        // A forget that began and was cut short: finish it and nothing else (no party, no signals, no API call). The
+        // party state may be gone already, so starting a party here would build a fresh one on a closed trade.
+        if (current().forgetting) return forget()
         // Web run(): a record stopped for good stays stopped; an escrow-failed alarm for an unproven settlement stays
         // shown, but the run goes on (read-only: [tickLocked] does nothing but the proof) for its recheck window.
         current().failed?.let { failed ->
@@ -588,6 +621,15 @@ class TradeEscrowRun internal constructor(
             if (halted) return
             mutate { it.copy(registered = true) }
             persist()
+        }
+        // Gap 9 (web runtime.ts): the trade's chat identity, in the background (never awaited: the escrow goes on). Marked
+        // done in memory only: the run's next save keeps it; a run that ends before one simply asks again next time.
+        deps.prepareChat?.let { ask ->
+            if (!current().chatPrepared) {
+                scope.launch {
+                    if (prepareTradeChat(code, deps.api::trade, ask, deps.pollMs) { halted } && !halted) mutate { it.copy(chatPrepared = true) }
+                }
+            }
         }
 
         set(EscrowRunPhase.VERIFYING)
@@ -759,7 +801,7 @@ class TradeEscrowRun internal constructor(
             return fail("escrow-failed")
         }
         derived = address
-        _status.update { it.copy(escrowAddress = address.address) }
+        _status.update { it.copy(escrowAddress = address.address, sellerFunding = if (role == ChatRole.SELLER) sellerFundingOf(a.terms) else null) }
         set(EscrowRunPhase.READY)
         tickNow()
     }
@@ -800,7 +842,8 @@ class TradeEscrowRun internal constructor(
             if (!SettledProof.rechecking(current().settledRecheckFrom, deps.now())) return fail("escrow-failed") // final
             if (v.state !in CLOSED) return
         }
-        if (!alarm && role == ChatRole.SELLER && (v.state in CLOSED || v.state == "disputed")) loadAfterRefund()
+        // Web tick: before any early return but the open view's recheck above, so also while a closed trade is rechecked.
+        if (role == ChatRole.SELLER && (v.state in CLOSED || v.state == "disputed")) loadAfterRefund()
         val f = try {
             c.funds()
         } catch (e: CancellationException) {
@@ -830,7 +873,8 @@ class TradeEscrowRun internal constructor(
             if (afterClose(c, f, v)) return
             // Web tick: a closed trade's tick goes on past afterClose (on a view that matches), so a rebind the party
             // took still drops its prior and a refused one still hands the prior back; nothing else is settled here.
-            if (derived != null && viewMatches(v) && instructionsAttested(v)) {
+            // Not during a recheck (web tick `if (this.inRecheck()) return this.refresh()`): it re-proves the close only.
+            if (!alarm && derived != null && viewMatches(v) && instructionsAttested(v)) {
                 if (priorTaken()) persist()
                 resumePrior()
             }
@@ -1177,15 +1221,32 @@ class TradeEscrowRun internal constructor(
     /** In the halt, after the party and signals stopped: nothing is saved from here on, and every store of the trade goes. */
     private suspend fun forgetStores() {
         saveLock.withLock {
+            // The marker first: once it is stored, any run that resumes this record only forgets (see [run]). Not
+            // stored (the vault refused or threw) means nothing was erased, and the next run's keep rules forget again.
+            try {
+                val marked = mutate { it.copy(forgetting = true) }
+                if (saved?.forgetting != true) withContext(deps.ioDispatcher) { runStore.save(marked) }
+                saved = marked
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                forgotten = true
+                return@withLock
+            }
             forgotten = true
             try {
-                // The confirmed trade first (#44 review): a forget cut short never leaves a trade that opens with no run.
-                deps.localStore.forget(code)
-                withContext(deps.ioDispatcher) {
-                    deps.vault.erase(EscrowRunStore.KEY_PREFIX + code)
-                    deps.vault.erase(PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow"))
-                    deps.vault.erase(SignalsStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "signals"))
+                // The confirmed trade goes last but for the run record (#55 review): a forget cut short (a vault that
+                // refuses or throws) keeps both, so the trade still opens, its run loads the marked record and only
+                // forgets again (whatever the engine does); erasing what is already gone is harmless.
+                // The run record outlives the confirmed trade so a confirmed trade never opens without it (that run
+                // would make and register a fresh identity); only a failure of that very last erase leaves it behind,
+                // unreachable (no confirmed trade opens it).
+                val gone = withContext(deps.ioDispatcher) {
+                    deps.vault.erase(PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow")) &&
+                        deps.vault.erase(SignalsStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "signals"))
                 }
+                if (!gone || !deps.localStore.forget(code)) return@withLock // the escrow record, then the confirmed trade
+                withContext(deps.ioDispatcher) { deps.vault.erase(EscrowRunStore.KEY_PREFIX + code) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1754,8 +1815,9 @@ class TradeEscrowRun internal constructor(
                 attestedPayWindowMin = attested?.terms?.payWindowMin,
             )
         }
-        if (i?.done == true && derived != null) set(EscrowRunPhase.DONE)
-        else if (r.settledWithoutDevice && derived != null) set(EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+        val s = saved
+        if (i?.done == true && s?.intent == i && derived != null) set(EscrowRunPhase.DONE)
+        else if (r.settledWithoutDevice && s?.settledWithoutDevice == true && derived != null) set(EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
         else if (derived != null && _status.value.phase == EscrowRunPhase.SIGNING && synchronized(inflight) { inflight.isEmpty() }) set(EscrowRunPhase.READY)
     }
 

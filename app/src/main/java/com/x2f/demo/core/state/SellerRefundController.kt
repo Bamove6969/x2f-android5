@@ -135,7 +135,7 @@ class SellerRefundController(
     }
 
     /** The server's time now (web `useServerNow`), or null before a view with a readable `serverNow`. */
-    fun serverNowMs(): Long? = clock?.nowMs()
+    fun serverNowMs(): Long? = clock?.now()
 
     fun deviceNowMs(): Long = deviceNowMs.invoke()
 
@@ -146,7 +146,7 @@ class SellerRefundController(
         if (t == null) return
         view = t
         clock = ServerClock.of(t.serverNow, deviceNowMs)
-        val now = clock?.nowMs()
+        val now = clock?.now()
         val slot = now?.let { SellerRefundRules.slotOf(t, it) }
         if (slot == SellerRefundSlot.REFUNDING) {
             if (!refundingEntered) {

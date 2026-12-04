@@ -8,6 +8,7 @@ import com.x2f.demo.core.crypto.JcaEd25519RulingVerifier
 import com.x2f.demo.core.escrow.EscrowWalletEngine
 import com.x2f.demo.core.escrow.SignTxResult
 import com.x2f.demo.core.network.ChatEnvelopeDto
+import com.x2f.demo.core.network.DisputeViewDto
 import com.x2f.demo.core.network.RulingStatementEnvelopeDto
 import com.x2f.demo.core.network.TradeEventRequest
 import com.x2f.demo.core.network.TradeViewDto
@@ -40,10 +41,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -162,7 +163,17 @@ interface LiveChatCodec {
      * device holds for it (identity, record, state, receipts). Default: a codec that holds nothing.
      */
     suspend fun purged(chat: String) {}
+
+    /**
+     * web engine.ts `grant` (design build task 6): this trader's signed grant of [chat]'s key to the attested
+     * moderator, for the dispute request the API answered 400 `grant-required`. Throws while this device holds no
+     * session for the chat (web `not-ready`). Default: a codec with no chat key makes none.
+     */
+    suspend fun grant(chat: String, disputeAt: String): JsonObject = throw LiveChatUnavailableException(GRANT_NOT_READY)
 }
+
+/** [LiveChatCodec.grant]'s refusal while the chat has no session (web ChatSendFailed `not-ready`). */
+const val GRANT_NOT_READY = "not-ready"
 
 /**
  * What a chat read may show (web engine.ts snapshot): [modMayPost] is the API's `disputeOpen` (a
@@ -298,7 +309,7 @@ data class LiveChatMessage(
     val mode: Boolean? = null,
 )
 
-enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE, CONFIRM_PAYOUT }
+enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE, CONFIRM_PAYOUT, CANCEL, OPEN_DISPUTE }
 
 /** The escrow run as the room shows it ([EscrowRunStatus] without the buyer's payout address). */
 data class EscrowRunView(
@@ -323,6 +334,8 @@ data class EscrowRunView(
     val restitution: Restitution? = null,
     /** The moderator's attested time to pay, once the run verified the attestation (the seller's refund timer check). */
     val attestedPayWindowMin: Int? = null,
+    /** Web TradeFund `planOf(escrow.deal, …)` (seller only): what to fund, from the verified attested terms; null otherwise. */
+    val sellerFunding: SellerFundingFacts? = null,
 ) {
     override fun toString(): String =
         "EscrowRunView(phase=$phase, error=$error, refusal=$refusal, ready=${escrowAddress != null}, instructionsMismatch=$instructionsMismatch)"
@@ -331,6 +344,7 @@ data class EscrowRunView(
         fun of(s: EscrowRunStatus) = EscrowRunView(
             s.phase, s.error, s.retryable, s.refusal, s.escrowAddress, s.receivedAtomic, s.confirmedAtomic, s.amountAtomic, s.fiatCents,
             s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner, s.paymentInstructions, s.instructionsMismatch, s.restitution,
+            sellerFunding = s.sellerFunding,
             attestedPayWindowMin = s.attestedPayWindowMin,
         )
     }
@@ -405,6 +419,12 @@ data class LiveTradeUiState(
     val disputeOutcome: String? = null,
     /** A payment proof is being sent from this view model: the form stays busy (also when it is shown again mid-send). */
     val paymentProofSending: Boolean = false,
+    /** The dispute this room opened ([LiveTradeViewModel.openDispute]'s answer), until the trade view shows it. */
+    val openedDispute: DisputeViewDto? = null,
+    /** fund.ts mark `opened`: the seller's hold opened the wallet for this trade on this device (once per trade). */
+    val fundOpened: Boolean = false,
+    /** fund.ts mark `funded`: confirmed coins covered the funding once, so the address is never shown again. */
+    val fundFundedMark: Boolean = false,
 ) {
     /** DisputeRuling.tsx proofDue: the seller's payment-proof form shows. */
     val paymentProofDue: Boolean
@@ -496,8 +516,14 @@ class LiveTradeViewModel(
     private val proofSender: PaymentProofSender = api.asPaymentProofSender(),
     /** How often the seller's dispute outcome is read again while the trade's dispute mark and state stay the same. */
     private val disputeReadMs: Long = DISPUTE_READ_MS,
-    /** The clock of that interval. */
+    /** The clock of that interval, and the device clock under the server's ([serverNow]). */
     private val clockMs: () -> Long = System::currentTimeMillis,
+    /** `POST /v1/trades/:code/dispute` (web dispute/api.ts `openDispute`). */
+    private val disputeOpener: DisputeOpenCall = api.asDisputeOpenCall(),
+    /** The seller's funding marks (web fund.ts, localStorage there; KeystoreVault through the graph here). */
+    private val fundMarks: FundMarkStore = FundMarkStore(),
+    /** The trade marks (TradeLocalMarks.kt): the self-destruct purge and the "once per trade" warnings; null: neither. */
+    localMarks: TradeLocalMarks? = null,
 ) : ViewModel() {
 
     private val code = tradeCode.trim()
@@ -551,6 +577,15 @@ class LiveTradeViewModel(
 
     @Volatile private var escrowClosed = false
 
+    /** Web TradeFund `fundSent`: `fund-started` is being, or was, posted from this room (reset when it failed). */
+    private val fundSent = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** The server's clock, anchored at the last trade view read (web useServerClock); null before one. */
+    @Volatile private var serverClock: ServerClock? = null
+
+    /** The server's time now (ms), as the last trade view anchored it; null before a view was read. */
+    fun serverNow(): Long? = serverClock?.now()
+
     /**
      * With [escrowRuns] (live mode), the run is the only way this room acts on the escrow: until [EscrowRunSource.open]
      * answered, and when it found no run here, "I've paid", Release and the payout confirmation are refused and the
@@ -567,6 +602,24 @@ class LiveTradeViewModel(
         escrow = { run },
         refresh = { reloadTradeOnly() },
     )
+    /** Gap 10 (web SelfDestruct.tsx `useSelfDestruct`): fed every trade view this room shows; null without marks. */
+    val selfDestruct: TradeSelfDestruct? = localMarks?.let { marks ->
+        TradeSelfDestruct(normalizedCode, marks, this.scope).also { sd ->
+            this.scope.launch {
+                state.map { it.trade to roomIntegrityFailed(it) }.distinctUntilChanged().collect { (t, broken) -> if (t != null) sd.onView(t, broken) }
+            }
+        }
+    }
+
+    /** Gap 11 (web warned.ts, ReleaseWarning.tsx): the seller's release warning, once per trade; null without marks. */
+    val releaseWarnings: ReleaseWarnings? = localMarks?.let { ReleaseWarnings(it, normalizedCode) }
+
+    /** Web confirmSkip.ts `setConfirmUser` (the trade room sets it from the session): whose "Do not show again" ticks apply. */
+    private val marks = localMarks
+
+    fun setConfirmUser(name: String?) {
+        marks?.setConfirmUser(name)
+    }
 
     init {
         escrowRuns?.let { source ->
@@ -693,6 +746,8 @@ class LiveTradeViewModel(
     }
 
     private suspend fun applyTradeLocked(trade: TradeViewDto) {
+        // web useServerClock: a new `serverNow` re-anchors the clock deadlines are read against.
+        ServerClock.of(trade.serverNow, clockMs)?.let { serverClock = it }
         _state.update { it.copy(trade = trade) }
         updateEscrowView(trade)
     }
@@ -950,8 +1005,19 @@ class LiveTradeViewModel(
             promptToken = next?.let { UUID.randomUUID().toString() }
         }
         promptedPayout = next
+        val funding = held?.status?.value?.takeIf { trade.role == ROLE_SELLER }
+        // Web TradeFund: the `funded` mark only from confirmed coins (fundedForGood), never from a 0-conf reading.
+        if (trade.role == ROLE_SELLER && fundedForGood(trade, funding?.confirmedAtomic, funding?.sellerFunding?.fundsAtomic)) {
+            fundMarks.set(code, FundMark.FUNDED)
+        }
+        val opened = trade.role == ROLE_SELLER && fundMarks.has(code, FundMark.OPENED)
+        val fundedMark = trade.role == ROLE_SELLER && fundMarks.has(code, FundMark.FUNDED)
+        // Web TradeFund's effect: re-sent on a later read while this device remembers the hold and the API does not.
+        if (opened) scope.launch { fundStarted() }
         _state.update {
             it.copy(
+                fundOpened = opened,
+                fundFundedMark = fundedMark,
                 ruling = ruling,
                 promptPayoutConfirmation = prompt,
                 payoutToConfirmGlance = promptedPayout?.let(PayoutPinStore::glance),
@@ -1082,6 +1148,47 @@ class LiveTradeViewModel(
 
     // ----- Actions --------------------------------------------------------------------------
 
+    /** The open form's "Open dispute": runs [openDispute] in the view model's scope, so it completes whatever the screen does. */
+    fun onOpenDispute(reason: String, note: String, done: (LiveActionResult) -> Unit) {
+        scope.launch { done(openDispute(reason, note)) }
+    }
+
+    /**
+     * Opens a dispute (web DisputeScreen `onOpen` over dispute/api.ts `openDispute`): only while the trade allows one
+     * now by the server's clock ([DisputeOpenRules.entry]), with one of this side's reasons and a note of at most
+     * [DisputeOpenRules.NOTE_MAX] characters. A 400 `grant-required` is answered once with this trader's signed grant
+     * of the chat key to the attested moderator, made on this device ([LiveChatCodec.grant]). Then the trade is read
+     * again. Nothing is sent while another action runs.
+     */
+    suspend fun openDispute(reason: String, note: String): LiveActionResult = action(LiveTradeAction.OPEN_DISPUTE) {
+        val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
+        val now = serverNow() ?: return@action LiveActionResult.Refused("not-loaded")
+        if (DisputeOpenRules.entry(trade, now) != DisputeOpenRules.Entry.Open) return@action LiveActionResult.Refused("dispute-not-open")
+        if (DisputeOpenRules.reasonsFor(trade.role).none { it.first == reason }) return@action LiveActionResult.Refused("bad-reason")
+        if (note.length > DisputeOpenRules.NOTE_MAX) return@action LiveActionResult.Refused("note-too-long")
+        val opened = try {
+            openDispute(
+                call = disputeOpener,
+                code = code,
+                reason = reason,
+                note = note,
+                chatOf = { chatLock.withLock { chatIdLocked() } },
+                grant = chatCodec::grant,
+                disputeAt = { isoMsOf(clockMs()) },
+            )
+        } catch (e: X2fApiException) {
+            fail(e)
+            if (e.status == 409) reloadTradeOnly()
+            return@action LiveActionResult.Failed(e.error.code)
+        } catch (e: DisputeOpenRefused) {
+            _state.update { it.copy(lastError = e.code) }
+            return@action LiveActionResult.Failed(e.code)
+        }
+        _state.update { it.copy(openedDispute = opened, lastError = null) }
+        reloadTradeOnly()
+        LiveActionResult.Done
+    }
+
     /**
      * The buyer's "I've paid" (web PaidFlowSheet.tsx): sends `{ type: "mark-paid", fiatCents }` with
      * this device's own total, only while [markPaidBlock] is clear (payout pinned, secured, the
@@ -1104,6 +1211,80 @@ class LiveTradeViewModel(
         }
         // As the web: a failure here leaves the trade paid on the server and not recorded on this device.
         runCatching { escrow.recordPaid(code, cents) }
+        applyTrade(next)
+        LiveActionResult.Done
+    }
+
+    /**
+     * Web TradeFund `WalletFooter.open`: the seller's hold completed. True only the first time for this trade on this
+     * device (the caller then opens the wallet with the `monero:` link it was shown); records the `opened` mark and
+     * posts `fund-started` after it. Refused (false) for anything but the seller of a trade in setup or funding.
+     */
+    fun claimWalletOpen(): Boolean {
+        val trade = _state.value.trade ?: return false
+        if (trade.role != ROLE_SELLER || (trade.state != "setup" && trade.state != "funding")) return false
+        if (fundMarks.has(code, FundMark.OPENED)) return false
+        fundMarks.set(code, FundMark.OPENED)
+        _state.update { it.copy(fundOpened = true) }
+        scope.launch { fundStarted() }
+        return true
+    }
+
+    /** Web FundFallback: copying the address or amount counts as tapping "Fund escrow". */
+    fun onFundStarted() {
+        scope.launch { fundStarted() }
+    }
+
+    /**
+     * Web TradeFund `fundStarted` (Revision 2026-10-29b): posts `{ type: "fund-started" }` once, only for the seller
+     * of a trade in `funding` the API has not recorded it for. From then on the seller can never walk away. A refusal
+     * or a lost answer is retried only on a later read (while the `opened` mark is kept). True when it was posted now.
+     */
+    suspend fun fundStarted(): Boolean {
+        val trade = _state.value.trade ?: return false
+        if (trade.role != ROLE_SELLER || trade.state != "funding" || trade.fundStartedAt != null) return false
+        if (!fundSent.compareAndSet(false, true)) return false
+        val next = try {
+            api.trades.postEvent(code, TradeEventRequest(type = "fund-started"))
+        } catch (e: CancellationException) {
+            fundSent.set(false)
+            throw e
+        } catch (_: Exception) {
+            fundSent.set(false)
+            return false
+        }
+        applyTrade(next)
+        return true
+    }
+
+    fun onCancelTrade() {
+        scope.launch { cancelTrade() }
+    }
+
+    /**
+     * Web SetupStatus.tsx `CancelTrade` for the seller: `walk-away` while [sellerMayWalkAway] (setup, or funding before
+     * "Fund escrow" and before any coins), else `propose-cancel` in funding while none is proposed (the buyer must
+     * accept it). A 409 means the trade moved on (`cancel-too-late`).
+     */
+    suspend fun cancelTrade(): LiveActionResult = action(LiveTradeAction.CANCEL) {
+        val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
+        if (trade.role != ROLE_SELLER) return@action LiveActionResult.Refused("not-seller")
+        val type = when {
+            sellerMayWalkAway(trade) -> "walk-away"
+            trade.state == "funding" && trade.cancelProposedBy == null -> "propose-cancel"
+            else -> return@action LiveActionResult.Refused("cannot-cancel")
+        }
+        val next = try {
+            api.trades.postEvent(code, TradeEventRequest(type = type))
+        } catch (e: X2fApiException) {
+            fail(e)
+            if (e.status == 409) {
+                _state.update { it.copy(lastError = "cancel-too-late") }
+                reloadTradeOnly()
+                return@action LiveActionResult.Failed("cancel-too-late")
+            }
+            return@action LiveActionResult.Failed(e.error.code)
+        }
         applyTrade(next)
         LiveActionResult.Done
     }

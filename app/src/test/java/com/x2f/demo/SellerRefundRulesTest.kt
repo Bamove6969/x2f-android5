@@ -215,9 +215,9 @@ class SellerRefundRulesTest {
         var device = 1_000L
         fun advance(ms: Long) { device += ms }
         val c = assertNotNull(ServerClock.of(RefundFixtures.iso(payBy), { device }))
-        assertEquals(payBy, c!!.nowMs())
+        assertEquals(payBy, c!!.now())
         advance(5_000)
-        assertEquals(payBy + 5_000, c.nowMs())
+        assertEquals(payBy + 5_000, c.now())
         assertNull(ServerClock.of("not a time", { device }))
     }
 
