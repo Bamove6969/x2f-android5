@@ -668,11 +668,21 @@ internal fun isDaemonAddress(uri: String): Boolean {
     val rooted = host.trimEnd('.')
     if (rooted.isEmpty() || rooted == "onion" || rooted.endsWith(".onion")) return false
     if (m.groupValues[1] == "https") return true
-    return host == "localhost" || LOOPBACK_V4.matches(host)
+    return host == "localhost" || isLoopbackV4(host)
+}
+
+/**
+ * 127.0.0.0/8 as a canonical dotted quad: four decimal octets 0..255 without leading zeros. Other spellings
+ * (127.999.0.1, 127.08.0.1) are not IPv4 literals to the native resolver, which would look them up in DNS.
+ */
+internal fun isLoopbackV4(host: String): Boolean {
+    val octets = host.split('.')
+    if (octets.size != 4 || octets[0] != "127") return false
+    return octets.all { CANONICAL_OCTET.matches(it) && it.toInt() <= 255 }
 }
 
 private val DAEMON_ADDRESS = Regex("^(https?)://([A-Za-z0-9.\\-]+)(:[0-9]{1,5})?/?$")
-private val LOOPBACK_V4 = Regex("^127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$")
+private val CANONICAL_OCTET = Regex("^(0|[1-9][0-9]{0,2})$")
 
 /** A primary (not sub-, not integrated) address of [network]: 95 base58 chars decoding to tag + 2 keys + checksum. */
 internal fun isPrimaryAddress(address: String, network: MoneroNetwork): Boolean {

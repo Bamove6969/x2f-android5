@@ -275,12 +275,13 @@ class NativeSettleSessionTest {
 
     @Test
     fun theDaemonAddressRuleIsHttpsOrALoopbackHttpAndNeverOnion() {
-        for (ok in listOf("https://node.example:18089", "https://node.example", "http://127.0.0.1:18081", "http://127.8.9.10/", "http://localhost:18081", "http://LOCALHOST:18081", "https://Node.Example.", "https://node.example:65535", "http://127.0.0.1:1")) {
+        for (ok in listOf("https://node.example:18089", "https://node.example", "http://127.0.0.1:18081", "http://127.8.9.10/", "http://localhost:18081", "http://LOCALHOST:18081", "https://Node.Example.", "https://node.example:65535", "http://127.0.0.1:1", "http://127.255.255.254:18081", "http://127.0.0.0:18081")) {
             assertTrue(ok, isDaemonAddress(ok))
         }
         for (no in listOf("http://node.example:18081", "http://192.168.1.2:18081", "http://.onion", "http://abcdefghijklmnop.onion:18081", "https://abcdefghijklmnop.onion:18089",
             "https://X.ONION", "https://x.onion.", "https://x.Onion..:18089", "http://x.onion.:18081", "https://onion", "http://LOCALHOST.example:18081", "https://...",
-            "http://localhost.:18081", "http://127.0.0.1.:18081", "http://LOCALHOST..:18081", "https://node.example:65536", "https://node.example:99999", "http://127.0.0.1:0", "http://127.0.0:18081", "https://", "https://a b", "https://user@node.example")) {
+            "http://localhost.:18081", "http://127.0.0.1.:18081", "http://LOCALHOST..:18081", "https://node.example:65536", "https://node.example:99999", "http://127.0.0.1:0",
+            "http://127.999.0.1:18081", "http://127.256.0.1:18081", "http://127.08.0.1:18081", "http://127.010.0.1:18081", "http://127.0.0.00:18081", "http://0127.0.0.1:18081", "http://128.0.0.1:18081", "http://127.0.0:18081", "https://", "https://a b", "https://user@node.example")) {
             assertFalse(no, isDaemonAddress(no))
         }
     }
