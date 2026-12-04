@@ -1,4 +1,4 @@
-# libx2f_monero (Stage-2 native Monero, JNI contract v6)
+# libx2f_monero (Stage-2 native Monero, JNI contract v7)
 
 JNI library behind `NativeMoneroWalletEngine` (`WalletEngineMode.NATIVE_MONERO_JNI`).
 Kotlin side: `app/src/main/java/com/x2f/demo/core/escrow/`
@@ -13,7 +13,7 @@ The background and the full call map are in the X2F repo: `docs/android-monero-j
 
 ## Current state
 
-`x2f_monero_jni.cpp` implements **JNI contract v6** (v2's multisig setup + v3's settlement + v4's tx-key proofs + v5's daemon network read + v6's disconnect). It compiles two ways:
+`x2f_monero_jni.cpp` implements **JNI contract v7** (v2's multisig setup + v3's settlement + v4's tx-key proofs + v5's daemon network read + v6's disconnect + v7's keys-only open). It compiles two ways:
 
 - **Without a Monero build** (`-Px2f.nativeMonero=true` alone): links no Monero code. Every wallet call returns
   `["ERR", "NOT_BUILT", ...]`, so the engine throws `NativeMoneroException.NativeError` (prepare),
@@ -26,7 +26,8 @@ The background and the full call map are in the X2F repo: `docs/android-monero-j
   Since v4 it also has the tx-key proof reads (`MultisigChainProofs`): the outgoing view, `get_tx_key`, and a
   `check_tx_key` over the daemon's copy of a tx. Since v5 every connect reads the daemon's network (`/get_info`) and
   Kotlin refuses a daemon that is not on the wallet's network; since v6 the wallet is then taken off that daemon
-  (`nativeWalletDisconnect`).
+  (`nativeWalletDisconnect`). Since v7 `nativeWalletOpen` takes an empty cache: the wallet opens from its keys only
+  (a trade restored from a backup, which never carries the cache: multisig nonces, R26) and rescans.
 
 v0.18.5.1 is the Monero version monero-ts 0.11.16 binds (X2F web, `packages/escrow`), so both sides speak the
 same kex messages and saved-wallet format.
@@ -53,12 +54,12 @@ ANDROID_HOME=/opt/android-sdk gradle assembleDebug --no-daemon -Px2f.nativeMoner
 
 ABIs: `arm64-v8a`, `armeabi-v7a`, `x86_64` (see `app/build.gradle.kts`).
 
-## JNI wire contract (version 6)
+## JNI wire contract (version 7)
 
-`nativeContractVersion()` must return `JniMoneroNativeBridge.CONTRACT_VERSION` (6); any other version makes the
-library count as unavailable (`contractLoadState`), so a v1 to v5 library is never called (v2 had the setup
+`nativeContractVersion()` must return `JniMoneroNativeBridge.CONTRACT_VERSION` (7); any other version makes the
+library count as unavailable (`contractLoadState`), so a v1 to v6 library is never called (v2 had the setup
 calls only; describe/sign answered `NOT_BUILT`; v3 had no tx-key proof calls; v4 had no daemon network read, so
-its wallets could connect to a daemon of another network; v5 left a refused daemon set on the wallet). Bump both together whenever
+its wallets could connect to a daemon of another network; v5 left a refused daemon set on the wallet; v6 refused an empty cache, so a restored backup could not open). Bump both together whenever
 a signature or field order changes.
 
 The multisig calls address a wallet by id. `nativeWalletCreate` / `nativeWalletOpen` put a wallet and its
@@ -93,7 +94,7 @@ off-contract answer, a cancelled caller), the engine closes that native wallet b
 | JNI function | Args | OK fields | wallet2 |
 |---|---|---|---|
 | `nativeWalletCreate` | `walletId`, `networkType` (0 mainnet, 2 stagenet; 3 regtest only in a `-DX2F_ALLOW_REGTEST` host test build), `byte[] password` | none | `wallet2(nettype, 1, true)`, `set_offline()`, `generate("", password)` |
-| `nativeWalletOpen` | `walletId`, `networkType`, `byte[] password`, `byte[] keys`, `byte[] cache` | none | `load("", password, keys, cache)`; failure: `BAD_SAVED_SESSION` |
+| `nativeWalletOpen` | `walletId`, `networkType`, `byte[] password`, `byte[] keys`, `byte[] cache` | none | `load("", password, keys, cache)`; an empty `cache` (v7) opens from the keys only and rescans; empty keys or failure: `BAD_SAVED_SESSION` |
 | `nativeWalletSave` | `walletId` | `keysHex`, `cacheHex` | `dump_binary(get_keys_file_data(password, false))`, `dump_binary(get_cache_file_data())` |
 | `nativeWalletClose` | `walletId` | none | drops the wallet, wipes the password |
 | `nativePrepareMultisig` | `walletId` | `kexMessage` (`MultisigxV2R1…`), `signerKeyHex` | `get_multisig_first_kex_msg()`; refused once multisig |
