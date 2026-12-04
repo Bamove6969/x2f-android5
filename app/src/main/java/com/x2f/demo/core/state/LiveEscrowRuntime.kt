@@ -620,6 +620,13 @@ class TradeEscrowRun internal constructor(
     @Volatile internal var tapSaveFailedGate: (suspend () -> Unit)? = null
 
     /**
+     * Tests only (null in the app): awaited in a tick's release binding with the amount it would bind, after
+     * priorTaken() and before mayRebindUp(), so a test can have the party take the rebound release in between (gap 2:
+     * one rebind at a time, web mayRebindUp's `releasePrior` check). The tick holds [tickLock] meanwhile.
+     */
+    @Volatile internal var rebindGate: (suspend (BigInteger) -> Unit)? = null
+
+    /**
      * The record as last stored. Web `doneUnsaved` (apps/web/src/escrow/runtime.ts on main: declared at L549, set
      * around the saves that make an intent `done` in settle() L1405-L1407 and afterClose() L1788/L1871, read by
      * refresh() L1483 `if (i?.done && !this.doneUnsaved) return this.set('done')`).
@@ -1015,6 +1022,7 @@ class TradeEscrowRun internal constructor(
                 // refused, whatever the intents did in between.
                 val bound = EscrowRunStore.big(current().releaseBoundAtomic)
                 val amount = BigInteger.valueOf(ctx.deal.amountAtomic)
+                rebindGate?.invoke(amount)
                 if (bound != null && amount != bound && mayRebindUp(v, bound, amount)) {
                     // Gap 2: growth before paid moves the bound up; saved below, with the prior bound and outcome,
                     // before the party gets the new outcome (I8, review M2).
