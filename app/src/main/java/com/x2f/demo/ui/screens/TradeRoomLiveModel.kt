@@ -138,7 +138,18 @@ data class TradeRoomUi(
     val paymentInstructions: String? = null,
     /** The run found other instructions (or another method) than the attested ones: a warning, never the text. */
     val instructionsWarning: String? = null,
+    /** The seller's payment-proof form (web TxProofForm), only while [LiveTradeUiState.paymentProofDue]; null otherwise. */
+    val paymentProof: TradeRoomPaymentProofUi? = null,
 )
+
+/**
+ * What the payment-proof form shows: where to send and exactly how much, from the escrow run's restitution alone
+ * (the attested buyer payout and this device's own amount, under a statement verified on this device). Shown only in
+ * the live room (TRADE_ROOM, in SENSITIVE_ROUTES). [toString] shows neither.
+ */
+data class TradeRoomPaymentProofUi(val address: String, val amountXmr: String, val sending: Boolean = false) {
+    override fun toString(): String = "TradeRoomPaymentProofUi(<redacted>)"
+}
 
 /**
  * The escrow party card: where setup is, the deposit address (ONLY the one this device's own party derived and
@@ -162,6 +173,7 @@ internal fun escrowUiOf(v: com.x2f.demo.core.state.EscrowRunView?): TradeRoomEsc
         com.x2f.demo.core.state.EscrowRunPhase.READY -> "Escrow ready"
         com.x2f.demo.core.state.EscrowRunPhase.SIGNING -> if (v.handedOff) "Signed: waiting for the network" else "Signing the settlement"
         com.x2f.demo.core.state.EscrowRunPhase.DONE -> "Settled from this device"
+        com.x2f.demo.core.state.EscrowRunPhase.SETTLED_WITHOUT_DEVICE -> "Settled without this device"
         com.x2f.demo.core.state.EscrowRunPhase.ERROR -> "Escrow stopped"
     }
     val detail = when {
@@ -255,6 +267,9 @@ fun tradeRoomUiOf(s: LiveTradeUiState): TradeRoomUi {
             if (trade?.role == ROLE_SELLER) INSTRUCTIONS_MISMATCH_SELLER_TEXT else INSTRUCTIONS_MISMATCH_TEXT
         } else {
             null
+        },
+        paymentProof = s.escrowRun?.restitution?.takeIf { s.paymentProofDue }?.let {
+            TradeRoomPaymentProofUi(it.address, com.x2f.demo.core.state.formatXmrExact(it.amountAtomic), s.paymentProofSending)
         },
     )
 }

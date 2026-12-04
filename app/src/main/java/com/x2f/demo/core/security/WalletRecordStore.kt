@@ -92,6 +92,15 @@ interface WalletRecords {
     suspend fun resetUnreadable(): Boolean
 }
 
+/** What adding a wallet asks of the records (walletRecord.ts `recordTypedAddress`, and the staged add). */
+interface TypedAddressRecords {
+    /** Records [address] typed here for wallet [id] and pins it; throws when the record could not be kept. */
+    suspend fun recordTypedAddress(id: String, address: String)
+
+    /** Records [address] typed here for an add with no wallet id yet (staged) and pins it; throws as above. */
+    suspend fun recordStagedAddress(address: String)
+}
+
 /** Every record as read once: the address typed here for each id, and every address typed here. */
 private class RecordSnapshot(private val ids: Map<String, String>, private val addresses: Set<String>) : RecordCheck {
     override fun matchesRecord(id: String, address: String): Boolean {
@@ -108,7 +117,7 @@ class WalletRecordStore(
     private val vault: WalletRecordVault,
     private val pins: PayoutPinStore? = null,
     private val io: CoroutineDispatcher = Dispatchers.IO,
-) : WalletRecords {
+) : WalletRecords, TypedAddressRecords {
 
     @Serializable
     private data class Records(val ids: Map<String, String> = emptyMap(), val staged: List<String> = emptyList())
@@ -138,7 +147,7 @@ class WalletRecordStore(
      * Throws when the records could not be read (nothing is written then) or the write failed; the pin
      * and this process's memory of it are kept either way. The read and the write run on [io].
      */
-    suspend fun recordTypedAddress(id: String, address: String) {
+    override suspend fun recordTypedAddress(id: String, address: String) {
         try {
             withContext(io) {
                 synchronized(lock) {
@@ -153,7 +162,7 @@ class WalletRecordStore(
     }
 
     /** Records [address] typed here for an add staged for review (no id yet), and pins it. Throws as [recordTypedAddress]. */
-    suspend fun recordStagedAddress(address: String) {
+    override suspend fun recordStagedAddress(address: String) {
         try {
             withContext(io) {
                 synchronized(lock) {

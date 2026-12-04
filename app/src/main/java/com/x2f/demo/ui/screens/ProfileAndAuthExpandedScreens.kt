@@ -2271,7 +2271,7 @@ fun SetupTermsScreen(
             HorizontalDivider(color = x2f.line.copy(alpha = 0.2f), modifier = Modifier.padding(vertical = 8.dp))
             RuleSummaryRow(
                 title = "Dispute & appeal records",
-                body = "Closed disputes and appeals may be sanitized with our internal privacy tool to remove private and confidential information and may then be used for moderator training, and are permanently deleted at or before 90 days after the dispute or appeal closes.",
+                body = "Closed disputes and appeals may be sanitized with our internal privacy tool to remove private and confidential information and may then be used for moderator training. A case can be taken out of training at any time. Dispute and appeal records are permanently deleted 90 days after the last dispute on the trade closes, including any appeal. If a ruling left one trader owing XMR back to the other, they are kept until that debt is repaid, voided or written off, and then for 90 days more.",
             )
         }
 

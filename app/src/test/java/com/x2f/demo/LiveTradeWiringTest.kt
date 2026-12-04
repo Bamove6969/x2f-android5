@@ -17,6 +17,11 @@ import com.x2f.demo.core.network.X2fStreamState
 import com.x2f.demo.core.security.EscrowOutcome
 import com.x2f.demo.core.security.PayoutPinStore
 import com.x2f.demo.core.state.DeviceLiveTradeEscrowSource
+import com.x2f.demo.core.state.EscrowRunAction
+import com.x2f.demo.core.state.EscrowRunPhase
+import com.x2f.demo.core.state.EscrowRunRefused
+import com.x2f.demo.core.state.EscrowRunStatus
+import com.x2f.demo.core.state.FailedEscrowRuns
 import com.x2f.demo.core.state.FeeWallets
 import com.x2f.demo.core.state.LiveActionResult
 import com.x2f.demo.core.state.LiveChatUnavailableException
@@ -576,12 +581,14 @@ class LiveTradeWiringTest {
                 partyVault = party,
             )
             assertEquals(config.toString(), runs, g.escrowRuns != null)
+            // Web RUNTIME_FAILED: without a runtime the rooms still get a run source, whose runs are all stopped.
+            if (runs) assertSame(g.escrowRuns, g.runSource) else assertTrue(g.runSource is FailedEscrowRuns)
             g.close()
         }
     }
 
     @Test
-    fun create_aCompleteBuildWhoseEscrowConfigWasRefusedGivesRoomsTheNotConfiguredState() {
+    fun create_aBuildWhoseEscrowConfigWasRefusedOrIncompleteGivesRoomsRuntimeFailed() = runBlocking {
         // web worker.ts / checkedWorker.ts: a runtime that could not be made answers every trade with RUNTIME_FAILED.
         val party = object : com.x2f.demo.core.escrow.SignalsVault {
             val values = mutableMapOf<String, String>()
@@ -604,29 +611,63 @@ class LiveTradeWiringTest {
             connector = { _, _ -> awaitCancellation() },
             partyVault = partyVault,
         )
-        // Refused: no daemon, no relay, or neither. Never the wallet-direct path (null), never a party.
-        for (config in listOf(relay, CONFIG.copy(daemon = daemon), CONFIG)) {
+        // A trade this device confirmed (FailedEscrowRuns shows a stopped escrow for it).
+        LocalEscrowStore(vault).putConfirmed(
+            com.x2f.demo.core.escrow.ConfirmedTradeRecord(
+                code = CODE, role = "buyer", ownAddress = "4" + "B".repeat(94),
+                deal = com.x2f.demo.core.escrow.ConfirmedDealRecord("seller", "1000000000000", "USD", "15000", "100000"),
+            ),
+        )
+        // Refused (no daemon, no relay, or neither) or incomplete (no mod key): no party, and the rooms open their runs
+        // from FailedEscrowRuns, never the wallet-direct path.
+        for (config in listOf(relay, CONFIG.copy(daemon = daemon), CONFIG, relay.copy(daemon = daemon, modSigningPublicHex = ""))) {
             val g = graph(config, party)
             assertNull(config.toString(), g.escrowRuns)
-            assertSame(config.toString(), com.x2f.demo.core.state.EscrowNotConfiguredRuns, g.roomEscrowRuns)
+            assertTrue(config.toString(), g.runSource is FailedEscrowRuns)
             assertNull(g.tradeStarter)
             // The room the graph makes shows that state (web RUNTIME_FAILED), never the wallet-direct path.
-            val vm = g.roomFor(CODE)
-            await(vm, "the stopped escrow") { vm.state.value.escrowRun?.error == "escrow-failed" }
+            if (config.complete) {
+                val vm = g.roomFor(CODE)
+                await(vm, "the stopped escrow") { vm.state.value.escrowRun?.error == "escrow-failed" }
+                assertEquals(false, vm.state.value.escrowRun?.retryable)
+            }
             g.close()
         }
         // Runnable: the rooms act through the party, on the build's network.
         val ok = graph(relay.copy(daemon = daemon), party)
         assertNotNull(ok.escrowRuns)
-        assertSame(ok.escrowRuns, ok.roomEscrowRuns)
+        assertSame(ok.escrowRuns, ok.runSource)
         assertEquals(com.x2f.demo.core.escrow.MoneroNetwork.STAGENET, ok.escrowRuns!!.network)
         ok.close()
-        // An incomplete build opens no live room at all (UnconfiguredBuild pane); no party vault: no escrow state here.
-        for ((config, pv) in listOf(relay.copy(daemon = daemon, modSigningPublicHex = "") to party, relay.copy(daemon = daemon) to null)) {
-            val g = graph(config, pv)
-            assertNull(g.roomEscrowRuns)
+        // No durable vault (tests only; the app always has one): no run source.
+        for (config in listOf(relay.copy(daemon = daemon), relay)) {
+            val g = graph(config, null)
+            assertNull(g.runSource)
             g.close()
         }
+    }
+
+    @Test
+    fun aBuildThatCannotRunTheEscrowShowsEachConfirmedTradeStopped() = runBlocking {
+        // web failed.ts RUNTIME_FAILED: escrow-failed, not retryable, every action refused; no run for an unknown trade.
+        val store = LocalEscrowStore(vault)
+        val runs = FailedEscrowRuns(store)
+        assertNull(runs.open(CODE))
+        store.putConfirmed(
+            com.x2f.demo.core.escrow.ConfirmedTradeRecord(
+                code = CODE, role = "buyer", ownAddress = "4" + "B".repeat(94),
+                deal = com.x2f.demo.core.escrow.ConfirmedDealRecord("seller", "1000000000000", "USD", "15000", "100000"),
+            ),
+        )
+        val run = runs.open(CODE)!!
+        assertEquals(EscrowRunStatus(phase = EscrowRunPhase.ERROR, error = "escrow-failed", retryable = false, role = "buyer"), run.status.value)
+        try {
+            run.act(EscrowRunAction.Release)
+            fail("refused")
+        } catch (e: EscrowRunRefused) {
+            assertEquals("escrow-failed", e.reason)
+        }
+        assertNull(runs.open("not a code"))
     }
 
     @Test

@@ -53,6 +53,9 @@ interface LocalEscrowVault {
     fun contains(key: String): Boolean
 
     fun write(key: String, value: String)
+
+    /** Removes [key]; true only once that is durable. The default removes nothing (false). */
+    fun erase(key: String): Boolean = false
 }
 
 /** [KeystoreVault] as a [LocalEscrowVault] (reads via `getSecretOrThrow`: a transient failure is never "missing"). */
@@ -62,6 +65,10 @@ fun KeystoreVault.asLocalEscrowVault(): LocalEscrowVault {
         override fun read(key: String): String? = vault.getSecretOrThrow(key)
         override fun contains(key: String): Boolean = vault.contains(key)
         override fun write(key: String, value: String) = vault.putSecret(key, value)
+        override fun erase(key: String): Boolean {
+            vault.remove(key, sync = true)
+            return true
+        }
         override fun toString(): String = "KeystoreLocalEscrowVault"
     }
 }
@@ -202,6 +209,17 @@ class LocalEscrowStore(
                 if (existing != null) throw LocalEscrowException(LocalEscrowException.CONFIRMED_DIFFERS)
                 vaultCall { vault.write(confirmedKeyOf(code), JSON.encodeToString(ConfirmedTradeRecord.serializer(), record)) }
             }
+        }
+    }
+
+    /**
+     * Forgets [tradeCode] on this device (web store.delete, once the after-close keep rules are met): the confirmed
+     * trade and the escrow record. True only when both are gone (a vault that cannot remove keeps them).
+     */
+    suspend fun forget(tradeCode: String): Boolean {
+        val code = normalizeTradeCode(tradeCode) ?: return false
+        return lock.withLock {
+            withContext(ioDispatcher) { vaultCall { vault.erase(keyOf(code)) && vault.erase(confirmedKeyOf(code)) } }
         }
     }
 

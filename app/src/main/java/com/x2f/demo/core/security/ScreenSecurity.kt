@@ -28,6 +28,8 @@ val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
     DemoRoute.LIVE_TRADE_START,
     // Live quote: the picked wallet's ending, the amounts, any lien or owed fee.
     DemoRoute.LIVE_QUOTE,
+    // Live Add a new address: the full payout address typed, and the PGP confirm's challenge.
+    DemoRoute.LIVE_ADD_WALLET,
     DemoRoute.TRADE_ROOM,
     DemoRoute.REFUNDED,
     DemoRoute.SELF_DESTRUCT,
