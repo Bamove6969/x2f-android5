@@ -1721,6 +1721,22 @@ class LiveEscrowRuntimeTest {
         assertNull(b.status.value.restitution)
     }
 
+    @Test
+    fun aPayFormTargetNoLongerThisSellersOwnAmountGoesAtOnceNotAtTheNextRead() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (_, s, _) = setUp(buyer, seller)
+        state = "refunded"
+        afterRefundStatement = afterRefundFor()
+        until("target") { s.status.value.restitution != null }
+        // The clock stands still: the statement is not asked again. The API's amount leaves this seller's own range, so
+        // its accepted amount is gone, and the target verified for the old one goes with it.
+        val reads = afterRefundReads[ChatRole.SELLER]?.get() ?: 0
+        viewAmount = take + 1
+        until("gone") { s.status.value.restitution == null }
+        assertEquals(reads, afterRefundReads[ChatRole.SELLER]?.get() ?: 0)
+    }
+
     private fun signedRuling(escrow: String, winner: String, to: List<Payout>, key: ChatIdentity): JsonObject {
         val statement = JsonObject(
             mapOf(
