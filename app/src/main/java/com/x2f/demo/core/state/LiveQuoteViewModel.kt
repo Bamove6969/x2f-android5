@@ -9,6 +9,7 @@ import com.x2f.demo.core.network.PriceDto
 import com.x2f.demo.core.network.WalletDto
 import com.x2f.demo.core.network.X2fApiEndpoints
 import com.x2f.demo.core.security.WalletRecords
+import com.x2f.demo.core.security.WalletRecordsUnreadable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -82,6 +83,13 @@ data class LiveQuoteState(
     val wallets: QuoteLoad<List<PickWallet>> = QuoteLoad.Loading,
     /** A listed wallet was dropped as a swap (Quote.tsx `addressSwapped`: [ADDRESS_SWAPPED] is shown). */
     val addressSwapped: Boolean = false,
+    /**
+     * The wallets failed because this device's records can never be read again (WalletRecordsUnreadable):
+     * [WALLET_RECORDS_UNREADABLE] and the reset are shown instead of "Try again in a moment".
+     */
+    val walletRecordsUnreadable: Boolean = false,
+    /** A confirmed reset could not be done ([WALLET_RECORDS_RESET_FAILED]). */
+    val walletRecordsResetFailed: Boolean = false,
     val text: String = "",
     val unit: String,
     val picked: String? = null,
@@ -243,14 +251,49 @@ class LiveQuoteViewModel(
     }
 
     private suspend fun loadWallets() {
-        val checked = read { checkedWalletsOf(pickWalletsOf(api.wallets()), records) }
+        var unreadable = false
+        val checked = read {
+            val listed = pickWalletsOf(api.wallets())
+            // One read of the device's records for the whole list, off Main (WalletRecordStore).
+            val check = try {
+                records.check()
+            } catch (e: WalletRecordsUnreadable) {
+                unreadable = true
+                throw e
+            }
+            checkedWalletsOf(listed, check)
+        }
         _state.update {
             when (checked) {
-                is QuoteLoad.Ready -> it.copy(wallets = QuoteLoad.Ready(checked.value.listed), addressSwapped = checked.value.addressSwapped)
-                else -> it.copy(wallets = QuoteLoad.Failed, addressSwapped = false)
+                is QuoteLoad.Ready -> it.copy(
+                    wallets = QuoteLoad.Ready(checked.value.listed),
+                    addressSwapped = checked.value.addressSwapped,
+                    walletRecordsUnreadable = false,
+                )
+                else -> it.copy(wallets = QuoteLoad.Failed, addressSwapped = false, walletRecordsUnreadable = unreadable)
             }
         }
         previewIfNeeded()
+    }
+
+    /**
+     * The person confirmed "Reset this device's wallet records" ([WALLET_RECORDS_RESET_CONFIRM]): only while
+     * the records are unreadable. The store resets only an unreadable entry; the wallets are read again.
+     */
+    fun resetWalletRecords() {
+        if (!signedIn || !_state.value.walletRecordsUnreadable) return
+        scope.launch {
+            val done = try {
+                records.resetUnreadable()
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            _state.update { it.copy(walletRecordsResetFailed = !done, wallets = if (done) QuoteLoad.Loading else it.wallets) }
+            if (done) loadWallets()
+        }
     }
 
     private suspend fun refreshMarketOnce() {

@@ -21,6 +21,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -33,6 +36,11 @@ import com.x2f.demo.core.state.GiftCardTerms
 import com.x2f.demo.core.state.LiveQuoteViewModel
 import com.x2f.demo.core.state.QuoteLoad
 import com.x2f.demo.core.state.UNIT_FIAT
+import com.x2f.demo.core.state.WALLET_RECORDS_RESET
+import com.x2f.demo.core.state.WALLET_RECORDS_RESET_CONFIRM
+import com.x2f.demo.core.state.WALLET_RECORDS_RESET_FAILED
+import com.x2f.demo.core.state.WALLET_RECORDS_RESET_YES
+import com.x2f.demo.core.state.WALLET_RECORDS_UNREADABLE
 import com.x2f.demo.core.state.addressEnd
 import com.x2f.demo.core.state.appLabel
 import com.x2f.demo.core.state.currencySign
@@ -144,7 +152,23 @@ fun LiveQuoteScreen(
         if (signedIn) {
             when (val w = s.wallets) {
                 QuoteLoad.Loading -> Unit
-                QuoteLoad.Failed -> Text("Your wallets could not be loaded right now. Try again in a moment.", color = x2f.inkMuted)
+                QuoteLoad.Failed -> if (s.walletRecordsUnreadable) X2fCard {
+                    // The records can never be read again: Trade stays off until the person resets them, knowingly.
+                    var confirming by rememberSaveable { mutableStateOf(false) }
+                    Text(WALLET_RECORDS_UNREADABLE, color = x2f.danger, fontSize = 13.sp)
+                    if (!confirming) {
+                        TextButton(onClick = { confirming = true }) { Text(WALLET_RECORDS_RESET, color = x2f.moneroInk) }
+                    } else {
+                        Text(WALLET_RECORDS_RESET_CONFIRM, color = x2f.ink, fontSize = 13.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { confirming = false; vm.resetWalletRecords() }) { Text(WALLET_RECORDS_RESET_YES, color = x2f.danger) }
+                            TextButton(onClick = { confirming = false }) { Text("Cancel", color = x2f.inkMuted) }
+                        }
+                    }
+                    if (s.walletRecordsResetFailed) Text(WALLET_RECORDS_RESET_FAILED, color = x2f.inkMuted, fontSize = 13.sp)
+                } else {
+                    Text("Your wallets could not be loaded right now. Try again in a moment.", color = x2f.inkMuted)
+                }
                 is QuoteLoad.Ready -> if (w.value.isNotEmpty()) X2fCard {
                     Text(copy.walletLegend, color = x2f.ink, fontWeight = FontWeight.SemiBold)
                     Text(copy.walletQuestion, color = x2f.inkMuted, fontSize = 13.sp)

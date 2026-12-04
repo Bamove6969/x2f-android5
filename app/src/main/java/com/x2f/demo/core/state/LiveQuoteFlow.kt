@@ -5,7 +5,7 @@ import com.x2f.demo.core.network.MethodListsDto
 import com.x2f.demo.core.network.PriceDto
 import com.x2f.demo.core.network.WalletDto
 import com.x2f.demo.core.network.X2fApiException
-import com.x2f.demo.core.security.WalletRecords
+import com.x2f.demo.core.security.RecordCheck
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -153,9 +153,9 @@ data class CheckedWallets(val listed: List<PickWallet>, val addressSwapped: Bool
 /**
  * Quote.tsx: a listed wallet that is a swap of an address typed on this device (walletRecord.ts
  * `matchesRecord`: another address for a recorded id, or a look-alike ending) is not offered or picked,
- * even as the default. Throws when the device's records cannot be read (the wallet load fails, Trade off).
+ * even as the default. [records] is one read of the device's records (WalletRecords.check).
  */
-fun checkedWalletsOf(wallets: List<PickWallet>, records: WalletRecords): CheckedWallets {
+fun checkedWalletsOf(wallets: List<PickWallet>, records: RecordCheck): CheckedWallets {
     val listed = wallets.filter { records.matchesRecord(it.id, it.address) }
     return CheckedWallets(listed, addressSwapped = listed.size != wallets.size)
 }
@@ -163,6 +163,28 @@ fun checkedWalletsOf(wallets: List<PickWallet>, records: WalletRecords): Checked
 /** addressCopy.ts `NEW_ADDRESS.mismatch`, shown when a listed wallet was dropped as a swap. */
 const val ADDRESS_SWAPPED =
     "X2F answered with a different address from the one you typed, so it was not picked for this trade. Check Your wallets in Settings before you trade."
+
+/*
+ * The device's wallet records can never be read again (WalletRecordsUnreadable). The web has no such
+ * state (its records fall back to memory), so these words are this app's own, in the screens' plain style.
+ */
+
+/** Shown in place of the wallets while the records are unreadable: Trade stays off. */
+const val WALLET_RECORDS_UNREADABLE =
+    "This phone can no longer read its record of the wallet addresses you typed here, so it cannot check your wallets for a swapped address. Trade stays off until you reset that record."
+
+/** The action that offers the reset (asks first: [WALLET_RECORDS_RESET_CONFIRM]). */
+const val WALLET_RECORDS_RESET = "Reset this device's wallet records"
+
+/** What the reset means, shown before it is done. */
+const val WALLET_RECORDS_RESET_CONFIRM =
+    "This forgets which wallet addresses were typed on this phone. Your listed wallets are then trusted the way wallets added on another device are: this phone can no longer warn you if one of them was swapped for an address that only looks like yours. Check the full address of the wallet you pick before you trade."
+
+/** Confirms the reset. */
+const val WALLET_RECORDS_RESET_YES = "Reset the records"
+
+/** The reset was confirmed but could not be done. */
+const val WALLET_RECORDS_RESET_FAILED = "The records could not be reset right now. Try again in a moment."
 
 
 private val APP_LABELS = mapOf(
