@@ -105,6 +105,14 @@ class SellerRefundController(
     private val deviceNowMs: () -> Long = System::currentTimeMillis,
     private val confirmationsPollMs: Long = CONFIRMATIONS_POLL_MS,
     private val confirmationsMaxPollMs: Long = CONFIRMATIONS_MAX_POLL_MS,
+    /**
+     * The room's one-action-at-a-time lock (LiveTradeViewModel `actionLock`): each refund tap (Cancel and get refund,
+     * Give 30 more min, Retry) runs inside it, or is refused `busy` while another room action (a cancel, I've paid,
+     * Release) runs. Default: no room lock.
+     */
+    private val exclusive: suspend (suspend () -> LiveActionResult) -> LiveActionResult = { it() },
+    /** The room found that this device holds no escrow run for the trade (none was set up here). */
+    val escrowNotHere: StateFlow<Boolean> = MutableStateFlow(false),
 ) {
     private val _state = MutableStateFlow(SellerRefundState())
     val state: StateFlow<SellerRefundState> = _state.asStateFlow()
@@ -187,20 +195,20 @@ class SellerRefundController(
     fun dismissNudgeLimit() = _state.update { it.copy(nudgeLimit = null) }
 
     /** Cancel and get refund: only while the rules (server clock) and the attested timer check allow it. */
-    suspend fun cancelAndRefund(): LiveActionResult {
-        val v = view ?: return LiveActionResult.Refused("not-loaded")
-        val now = serverNowMs() ?: return LiveActionResult.Refused("no-clock")
-        if (!SellerRefundRules.canRequestRefund(v, now)) return LiveActionResult.Refused("not-allowed")
-        SellerRefundRules.refundTimerCheck(v, attestedPayWindowMin(), deviceNowMs())?.let { return LiveActionResult.Refused(it) }
-        return go(RefundBusy.REFUND) { SellerRefundRuns.refundRun(code, deps) }
+    suspend fun cancelAndRefund(): LiveActionResult = exclusive {
+        val v = view ?: return@exclusive LiveActionResult.Refused("not-loaded")
+        val now = serverNowMs() ?: return@exclusive LiveActionResult.Refused("no-clock")
+        if (!SellerRefundRules.canRequestRefund(v, now)) return@exclusive LiveActionResult.Refused("not-allowed")
+        SellerRefundRules.refundTimerCheck(v, attestedPayWindowMin(), deviceNowMs())?.let { return@exclusive LiveActionResult.Refused(it) }
+        go(RefundBusy.REFUND) { SellerRefundRuns.refundRun(code, deps) }
     }
 
     /** Give 30 more min: only while the rules (server clock) allow it. */
-    suspend fun extend(): LiveActionResult {
-        val v = view ?: return LiveActionResult.Refused("not-loaded")
-        val now = serverNowMs() ?: return LiveActionResult.Refused("no-clock")
-        if (!SellerRefundRules.canExtend(v, now)) return LiveActionResult.Refused("not-allowed")
-        return go(RefundBusy.EXTEND) {
+    suspend fun extend(): LiveActionResult = exclusive {
+        val v = view ?: return@exclusive LiveActionResult.Refused("not-loaded")
+        val now = serverNowMs() ?: return@exclusive LiveActionResult.Refused("no-clock")
+        if (!SellerRefundRules.canExtend(v, now)) return@exclusive LiveActionResult.Refused("not-allowed")
+        go(RefundBusy.EXTEND) {
             val r = extendRun
             if (r == null || r.done()) SellerRefundFlow.extendSteps(deps).also { extendRun = it } else r
         }
@@ -265,11 +273,11 @@ class SellerRefundController(
     }
 
     /** Retry on the refund-in-progress view (web Refunding's Retry). */
-    suspend fun retryRefund(): LiveActionResult {
-        val v = view ?: return LiveActionResult.Refused("not-loaded")
-        val now = serverNowMs() ?: return LiveActionResult.Refused("no-clock")
-        if (SellerRefundRules.slotOf(v, now) != SellerRefundSlot.REFUNDING) return LiveActionResult.Refused("not-refunding")
-        return resume()
+    suspend fun retryRefund(): LiveActionResult = exclusive {
+        val v = view ?: return@exclusive LiveActionResult.Refused("not-loaded")
+        val now = serverNowMs() ?: return@exclusive LiveActionResult.Refused("no-clock")
+        if (SellerRefundRules.slotOf(v, now) != SellerRefundSlot.REFUNDING) return@exclusive LiveActionResult.Refused("not-refunding")
+        resume()
     }
 
     /** Web Refunding `resume(runFor())`. */

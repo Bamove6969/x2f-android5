@@ -25,6 +25,9 @@ import com.x2f.demo.ui.screens.SellerRefundUi
 import com.x2f.demo.ui.screens.refundStillNeeded
 import com.x2f.demo.ui.screens.sellerRefundUiOf
 import kotlinx.coroutines.CompletableDeferred
+import com.x2f.demo.ui.screens.SellerRefundText
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -113,6 +116,10 @@ class SellerRefundControllerTest {
     private val api = FakeApi()
     private var run: EscrowRunHandle? = FakeRun()
 
+    /** The room's action lock as the controller sees it: held means every refund tap is refused `busy`. */
+    @Volatile private var roomLockHeld = false
+    private var exclusiveCalls = 0
+
     private fun controller(pollMs: Long = 50): SellerRefundController = SellerRefundController(
         code = RefundFixtures.CODE,
         api = api,
@@ -123,6 +130,10 @@ class SellerRefundControllerTest {
         deviceNowMs = { device },
         confirmationsPollMs = pollMs,
         confirmationsMaxPollMs = pollMs * 4,
+        exclusive = { block ->
+            synchronized(this) { exclusiveCalls++ }
+            if (roomLockHeld) LiveActionResult.Refused("busy") else block()
+        },
     )
 
     @After
@@ -333,6 +344,67 @@ class SellerRefundControllerTest {
         // Retry is only for the refund in progress.
         c.onTrade(RefundFixtures.view(serverNow = payBy + 1))
         assertEquals(LiveActionResult.Refused("not-refunding"), c.retryRefund())
+    }
+
+    @Test
+    fun everyRefundTapRespectsTheRoomsActionLock() = runBlocking {
+        val c = controller()
+        c.onTrade(RefundFixtures.view(serverNow = payBy + 1))
+        roomLockHeld = true // a cancel (or I've paid, Release) is running in the room
+        assertEquals(LiveActionResult.Refused("busy"), c.cancelAndRefund())
+        assertEquals(LiveActionResult.Refused("busy"), c.extend())
+        assertEquals(emptyList<String>(), snapshot())
+        assertNull(c.state.value.busy)
+        roomLockHeld = false
+        assertEquals(LiveActionResult.Done, c.extend())
+        assertEquals(LiveActionResult.Done, c.cancelAndRefund())
+        c.onTrade(RefundFixtures.view(state = "settling", settling = "auto-refund", serverNow = payBy + 2))
+        delay(100)
+        roomLockHeld = true
+        val before = snapshot()
+        assertEquals(LiveActionResult.Refused("busy"), c.retryRefund())
+        assertEquals(before, snapshot())
+        assertEquals(5, synchronized(this) { exclusiveCalls })
+        // The room's busy keeps the refund buttons off.
+        val now = payBy + 1
+        val ui = sellerRefundUiOf(RefundFixtures.view(serverNow = now), runView(), SellerRefundState(), now, now, roomBusy = true) as SellerRefundUi.WindowEnded
+        assertFalse(ui.cancelEnabled)
+        assertFalse(ui.extendEnabled)
+    }
+
+    @Test
+    fun noRunOnThisDeviceSaysToOpenTheTradeWhereTheEscrowIs() {
+        val now = payBy + 1
+        val here = sellerRefundUiOf(RefundFixtures.view(serverNow = now), null, SellerRefundState(), now, now) as SellerRefundUi.WindowEnded
+        assertEquals("This device hasn’t verified this trade’s time to pay yet, so cancelling is locked for now.", here.cancelLockedText)
+        val elsewhere = sellerRefundUiOf(RefundFixtures.view(serverNow = now), null, SellerRefundState(), now, now, escrowNotHere = true) as SellerRefundUi.WindowEnded
+        assertEquals(
+            "This device doesn’t hold this trade’s escrow, so it can’t cancel it. If you set the trade up on another device, open it there.",
+            elsewhere.cancelLockedText,
+        )
+        assertFalse(elsewhere.cancelEnabled)
+        // Only the unattested lock changes: a mismatch says the same wherever the escrow is.
+        val mismatch = sellerRefundUiOf(RefundFixtures.view(serverNow = now), runView(window = 90), SellerRefundState(), now, now, escrowNotHere = true) as SellerRefundUi.WindowEnded
+        assertEquals(SellerRefundText.LOCKED_MISMATCH, mismatch.cancelLockedText)
+    }
+
+    @Test
+    fun aSellerWhoLeftWhileTheCancelPostedIsResumedOnReopenWithoutPostingAgain() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        api.gate = gate
+        val c = controller()
+        c.onTrade(RefundFixtures.view(serverNow = payBy + 1))
+        val tap = scope.launch { c.cancelAndRefund() }
+        until("posting") { SellerRefundRuns.startedRefundRun(RefundFixtures.CODE) != null }
+        tap.cancelAndJoin() // the room closed mid-post; the API took the cancel
+        api.gate = null
+        api.postFailures += apiError(409, "wrong-state") // a second post would be refused
+        val reopened = controller()
+        reopened.onTrade(RefundFixtures.view(state = "settling", settling = "auto-refund", serverNow = payBy + 2))
+        until("resumed") { reopened.state.value.pending == RefundPending.NONE && count("build") == 1 }
+        assertEquals(listOf("signal trade.refund-request", "build"), snapshot())
+        assertEquals(LiveActionResult.Done, reopened.retryRefund())
+        assertEquals(1, count("build"))
     }
 
     @Test

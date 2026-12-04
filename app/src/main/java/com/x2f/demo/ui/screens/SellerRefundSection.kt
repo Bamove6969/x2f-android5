@@ -51,6 +51,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun SellerRefundSlotContent(room: LiveTradeUiState, controller: SellerRefundController) {
     val s by controller.state.collectAsStateWithLifecycle()
+    val notHere by controller.escrowNotHere.collectAsStateWithLifecycle()
     var tick by remember { mutableStateOf(0L) }
     LaunchedEffect(controller) {
         while (true) {
@@ -59,7 +60,7 @@ fun SellerRefundSlotContent(room: LiveTradeUiState, controller: SellerRefundCont
         }
     }
     val serverNow = tick.let { controller.serverNowMs() }
-    val ui = sellerRefundUiOf(room.trade, room.escrowRun, s, serverNow, controller.deviceNowMs(), room.sessionProblem != null) ?: return
+    val ui = sellerRefundUiOf(room.trade, room.escrowRun, s, serverNow, controller.deviceNowMs(), room.sessionProblem != null, roomBusy = room.busy != null, escrowNotHere = notHere) ?: return
     SellerRefundSection(
         ui = ui,
         onCancel = controller::onCancelAndRefund,

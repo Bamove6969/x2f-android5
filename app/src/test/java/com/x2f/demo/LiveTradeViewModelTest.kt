@@ -999,6 +999,27 @@ class LiveTradeViewModelTest {
         assertEquals("i1", vm.state.value.openedDispute?.incidentId)
     }
 
+    @Test
+    fun theSellersRefundTapsWaitTheirTurnBehindAnotherRoomAction() {
+        tradeJson = tradeView(role = "seller", state = "secured")
+        disputeJson = disputeWith("no-action")
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        disputePostGate = gate
+        val vm = vm()
+        loaded(vm)
+        val first = kotlinx.coroutines.CompletableDeferred<LiveActionResult>()
+        vm.onOpenDispute("paid", "") { first.complete(it) }
+        runBlocking { withTimeout(5_000) { while (disputePosts().isEmpty()) delay(10) } }
+        // The room's action lock is held: every refund tap is refused before it reads or posts anything.
+        assertEquals(LiveActionResult.Refused("busy"), runBlocking { vm.sellerRefund.cancelAndRefund() })
+        assertEquals(LiveActionResult.Refused("busy"), runBlocking { vm.sellerRefund.extend() })
+        assertEquals(LiveActionResult.Refused("busy"), runBlocking { vm.sellerRefund.retryRefund() })
+        gate.complete(Unit)
+        assertEquals(LiveActionResult.Done, runBlocking { withTimeout(5_000) { first.await() } })
+        // Free again: the taps get as far as their own rules (no refund here).
+        assertNotEquals(LiveActionResult.Refused("busy"), runBlocking { vm.sellerRefund.extend() })
+    }
+
     private fun disputeWith(outcome: String) = """{"incidentId":"i1","openedBy":"buyer","reason":"paid","openedAt":"t","afterRefund":true,"goalAt":"t","replyDueAt":"t","round":1,"status":"ruled","ruling":{"round":1,"outcome":"$outcome","reason":"r","moderatorName":"m","ruledAt":"t"},"serverNow":"t"}"""
 
     @Test

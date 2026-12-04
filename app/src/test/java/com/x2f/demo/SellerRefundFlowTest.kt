@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -243,5 +244,39 @@ class SellerRefundFlowTest {
         r()
         assertEquals(listOf("post request-refund", "signal trade.refund-request", "now:build"), snapshot())
         synchronized(posts) { for (p in posts) if (p.startsWith("now:signal")) fail("signal twice") }
+    }
+
+    @Test
+    fun anOwnRunLeftWhileItsPostRanIsResumedWithoutPostingAgain() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val d = Deps("left:").apply { this.gate = gate }
+        val own = SellerRefundRuns.refundRun("T1", d)
+        val job = launch { own.tryRun() }
+        while (!own.started()) delay(5)
+        // The seller leaves the room mid-post: the run is cancelled at step 0 (the API took the cancel meanwhile).
+        job.cancelAndJoin()
+        assertTrue(own.stalledAtStart())
+        val r = SellerRefundRuns.runFor("T1", Deps("now:"))
+        assertNotSame(own, r)
+        assertSame(SellerRefundRuns.refundResume("T1", Deps("now:")), r)
+        r()
+        assertEquals(listOf("now:signal trade.refund-request", "now:build"), snapshot())
+        // A retry runs nothing again.
+        SellerRefundRuns.runFor("T1", Deps("again:"))()
+        assertEquals(2, snapshot().size)
+    }
+
+    @Test
+    fun anOwnRunStillPostingOrPastItsPostStaysTheRun() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val own = SellerRefundRuns.refundRun("T1", Deps().apply { this.gate = gate })
+        val job = launch { own.tryRun() }
+        while (!own.started()) delay(5)
+        assertFalse(own.stalledAtStart()) // in flight
+        assertSame(own, SellerRefundRuns.runFor("T1", Deps("now:")))
+        gate.complete(Unit)
+        job.join()
+        assertSame(own, SellerRefundRuns.runFor("T1", Deps("now:")))
+        assertEquals(listOf("post request-refund", "now:signal trade.refund-request", "now:build"), snapshot())
     }
 }

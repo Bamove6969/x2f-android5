@@ -41,6 +41,9 @@ class RefundSteps(private val list: List<RefundStep>) {
 
     fun done(): Boolean = synchronized(lock) { next >= list.size }
 
+    /** Not running now and no step done yet: a started run whose caller left (or that failed) before its first step finished. */
+    fun stalledAtStart(): Boolean = synchronized(lock) { running == null && next == 0 }
+
     /** Runs the remaining steps; a call while a run is in flight waits for that run and shares its outcome. */
     suspend operator fun invoke() {
         val (mine, d) = synchronized(lock) {
@@ -159,8 +162,16 @@ object SellerRefundRuns {
         e.steps
     }
 
-    /** The refund view's run: this process's own Cancel run (running, failed or done), else the resume run. */
-    fun runFor(code: String, deps: RefundFlowDeps): RefundSteps = startedRefundRun(code, deps) ?: refundResume(code, deps)
+    /**
+     * The refund view's run (only the refund view calls it: the trade already settles the auto-refund). This process's
+     * own Cancel run (running, failed or done), else the resume run. An own run stalled before its first step (the
+     * seller left the room while `request-refund` was posting) is also the resume run: the API took the cancel, so
+     * posting it again only answers 409 `wrong-state`, on every retry.
+     */
+    fun runFor(code: String, deps: RefundFlowDeps): RefundSteps {
+        val own = startedRefundRun(code, deps)
+        return if (own == null || own.stalledAtStart()) refundResume(code, deps) else own
+    }
 
     /** Drops every run (tests). */
     fun forget() = synchronized(this) {

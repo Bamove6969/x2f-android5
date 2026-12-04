@@ -89,8 +89,12 @@ internal object SellerRefundText {
     const val LOCKED_CLOCK = "This device’s clock says the time to pay isn’t over yet. Check the date and time settings."
     const val WAITING_CONFIRMATIONS = "Waiting for the network to count the refund's confirmations."
 
-    fun locked(code: String): String = when (code) {
-        RefundTimerRefusal.UNATTESTED -> LOCKED_UNATTESTED
+    /** Unattested because no escrow run is here at all: in [NOT_HERE]'s words, open it where the escrow is. */
+    const val LOCKED_NOT_HERE =
+        "This device doesn’t hold this trade’s escrow, so it can’t cancel it. If you set the trade up on another device, open it there."
+
+    fun locked(code: String, notHere: Boolean = false): String = when (code) {
+        RefundTimerRefusal.UNATTESTED -> if (notHere) LOCKED_NOT_HERE else LOCKED_UNATTESTED
         RefundTimerRefusal.CLOCK -> LOCKED_CLOCK
         else -> LOCKED_MISMATCH
     }
@@ -137,6 +141,10 @@ fun sellerRefundUiOf(
     serverNowMs: Long?,
     deviceNowMs: Long,
     sessionBlocked: Boolean = false,
+    /** Another room action (a cancel, I've paid, Release) holds the room's action lock: no refund tap meanwhile. */
+    roomBusy: Boolean = false,
+    /** This device holds no escrow run for the trade: the lock says to open it on the device that does. */
+    escrowNotHere: Boolean = false,
 ): SellerRefundUi? {
     if (v == null || serverNowMs == null) return null
     val name = v.counterparty.tradeTag
@@ -150,10 +158,10 @@ fun sellerRefundUiOf(
                 heldXmr = xmr6(v.receivedAtomic),
                 owedXmr = owedXmr(v, escrow),
                 methodName = refundMethodName(v),
-                cancelEnabled = SellerRefundRules.canRequestRefund(v, serverNowMs) && locked == null && s.busy == null && !sessionBlocked,
-                cancelLockedText = locked?.let(SellerRefundText::locked),
+                cancelEnabled = SellerRefundRules.canRequestRefund(v, serverNowMs) && locked == null && s.busy == null && !roomBusy && !sessionBlocked,
+                cancelLockedText = locked?.let { SellerRefundText.locked(it, escrowNotHere) },
                 offerExtend = offerExtend,
-                extendEnabled = offerExtend && s.busy == null && !sessionBlocked,
+                extendEnabled = offerExtend && s.busy == null && !roomBusy && !sessionBlocked,
                 error = s.error,
                 nudgeLine = s.nudgeLine,
                 extendRefused = s.extendRefused,
