@@ -23,6 +23,13 @@ abstract class MultisigSessionContract {
 
     protected abstract suspend fun resume(saved: SavedMultisigSession): MultisigSession
 
+    /**
+     * The session keeps its multisig keys in `keys` (wallet2 does: its keys buffer), so a save with the cache left out
+     * (a restored backup, JNI v7) resumes the same wallet. The debug staging fake keeps its round state in the cache
+     * (byte for byte with tools/party-vectors), so it opts out and refuses such a save (fail closed).
+     */
+    protected open val resumesFromKeysOnly: Boolean = true
+
     /** The signer key a round-1 message names (what must stay the same however often prepare runs). */
     protected abstract fun signerOf(prepared: String): String
 
@@ -181,6 +188,18 @@ abstract class MultisigSessionContract {
         )
         for ((what, saved) in cases) assertEquals(what, EscrowEngineException.BAD_SAVED_SESSION, code { resume(saved) })
         assertEquals("ok", code { resume(good) })
+    }
+
+    @Test
+    fun aSaveWithItsCacheLeftOutResumesTheSameWalletFromItsKeys() = runBlocking {
+        org.junit.Assume.assumeTrue(resumesFromKeysOnly)
+        // A trade restored from a backup (keys only, R26): the same 2-of-3 wallet, opened from its keys.
+        val run = advance(trio(), 4)
+        val good = run.s[0].save()
+        val expected = run.s[0].address()
+        val resumed = resume(SavedMultisigSession(1, good.keys, ""))
+        assertEquals(expected, resumed.address())
+        assertEquals("keys only, still refused when the keys are not", EscrowEngineException.BAD_SAVED_SESSION, code { resume(SavedMultisigSession(1, "", "")) })
     }
 
     @Test

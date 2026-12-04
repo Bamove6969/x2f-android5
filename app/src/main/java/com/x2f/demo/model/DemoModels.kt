@@ -77,7 +77,7 @@ enum class DemoRoute(val title: String, val section: DemoSection) {
     REFUNDED("Refunded & Tx Key", DemoSection.ESCROW),
     REVIEW("Leave Review", DemoSection.ESCROW),
 
-    // 4. Security, Auth & Status (16)
+    // 4. Security, Auth & Status (17)
     LOGIN_APPROVE("Approve Device Sign-In", DemoSection.SECURITY),
     LOGIN_BACKUP("Backup Code Sign-In", DemoSection.SECURITY),
     DEVICES("Trusted Devices & Keys", DemoSection.SECURITY),
@@ -94,6 +94,8 @@ enum class DemoRoute(val title: String, val section: DemoSection) {
     SELF_DESTRUCT("Self-Destruct Wipe", DemoSection.SECURITY),
     MAINTENANCE("Scheduled Maintenance", DemoSection.SECURITY),
     CANT_DO_THAT("Action Restricted", DemoSection.SECURITY),
+    /** Live API only: the escrow-key backup (web settings/EscrowBackup.tsx): the pinned PGP key and the restore. */
+    ESCROW_BACKUP("Trade backup", DemoSection.SECURITY),
 
     // 5. Wallets, Liens & Account (8)
     WALLETS("Wallets", DemoSection.ACCOUNT),
