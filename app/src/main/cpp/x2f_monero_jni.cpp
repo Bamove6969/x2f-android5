@@ -1,4 +1,4 @@
-// JNI bridge for com.x2f.demo.core.escrow.JniMoneroNativeBridge, contract v3 (v2 + settlement).
+// JNI bridge for com.x2f.demo.core.escrow.JniMoneroNativeBridge, contract v4 (v2 + settlement + tx-key proofs).
 //
 // Two builds of this file:
 //  - Default (-Px2f.nativeMonero=true without -Px2f.moneroDir): X2F_HAVE_WALLET2 is not defined and nothing
@@ -28,6 +28,8 @@
 //    only on a finished 2-of-3 wallet. Every hex argument is bounded and strictly lower-case hex before wallet2
 //    sees it. A tx set is signed only after this file decoded it again and matched it to the payouts Kotlin
 //    checked (see nativeSignMultisigTxHex).
+//  - v4: the tx-key proof reads (nativeOutgoingTransfers, nativeTxKey, nativeCheckTxKey). A tx secret key is a
+//    secret: it is never part of an error message, and every native copy of it is wiped or scrubbed (secret_key).
 
 #include <jni.h>
 
@@ -51,6 +53,9 @@
 #include "wallet/wallet2.h"
 
 #include "memwipe.h"
+extern "C" {
+#include "crypto/crypto-ops.h"  // sc_check, sc_isnonzero (already declared through wallet2.h; #pragma once)
+}
 #include "multisig/multisig_kex_msg.h"
 #include "serialization/binary_utils.h"
 #include "string_tools.h"
@@ -60,7 +65,7 @@
 namespace {
 
 // Must equal JniMoneroNativeBridge.CONTRACT_VERSION in Kotlin.
-constexpr jint X2F_MONERO_CONTRACT_VERSION = 3;
+constexpr jint X2F_MONERO_CONTRACT_VERSION = 4;
 
 constexpr const char* kNotBuiltMessage =
     "x2f_monero was built without wallet2; native Monero escrow is unavailable in this build";
@@ -477,6 +482,9 @@ constexpr size_t kMaxTxSetHex = 4u * 1024u * 1024u;       // MAX_TX_SET_HEX in N
 constexpr size_t kMaxMultisigInfoHex = 2u * 1024u * 1024u;  // MAX_MULTISIG_INFO_HEX
 constexpr size_t kMaxDaemonAddress = 256;
 constexpr size_t kMaxIncoming = 1000;
+constexpr size_t kMaxOutgoing = 1000;
+constexpr size_t kMaxTxOutputs = 16;      // MAX_OUTPUTS in NativeMultisigSession.kt (a tx has at most 16 outputs)
+constexpr size_t kMaxAddressChars = 120;  // MAX_ADDRESS_CHARS
 constexpr std::uint64_t kMaxRefreshBlocks = 5000;  // per nativeWalletRefresh call
 
 bool isOnion(const std::string& host) {
@@ -653,6 +661,42 @@ jobjectArray daemonGuard(JNIEnv* env, const char* failCode, F&& body) {
     } catch (const std::exception& e) {
         return err(env, failCode, e.what());
     }
+}
+
+// ["OK", secret] built without leaving an unwiped copy of secret behind (an initializer list would copy it twice);
+// secret is wiped too.
+jobjectArray okSecret(JNIEnv* env, std::string& secret) {
+    std::vector<std::string> parts(2);
+    parts[0] = "OK";
+    parts[1].swap(secret);
+    jobjectArray out = makeResult(env, parts);
+    wipe(parts[1]);
+    return out;
+}
+
+// A scalar as the tx-key check takes it: reduced (generate_key_derivation asserts it) and non-zero.
+bool isTxScalar(const crypto::secret_key& k) {
+    const unsigned char* bytes = reinterpret_cast<const unsigned char*>(k.data);
+    return sc_check(bytes) == 0 && sc_isnonzero(bytes) != 0;
+}
+
+// wallet2's get_pruned_tx (file-local in wallet2.cpp), stricter: the tx of one /gettransactions entry, parsed, with
+// its hash computed from the data (a whole tx, or the pruned base + the prunable hash of a v2 tx); never the hash the
+// daemon claims. False for anything else (v1 txs included: their pruned hash cannot be computed).
+bool txOfEntry(const cryptonote::COMMAND_RPC_GET_TRANSACTIONS::entry& e, cryptonote::transaction& tx, crypto::hash& hash) {
+    cryptonote::blobdata bd;
+    if (!e.as_hex.empty() || (!e.pruned_as_hex.empty() && !e.prunable_as_hex.empty())) {
+        if (!epee::string_tools::parse_hexstr_to_binbuff(e.as_hex.empty() ? e.pruned_as_hex + e.prunable_as_hex : e.as_hex, bd)) return false;
+        if (!cryptonote::parse_and_validate_tx_from_blob(bd, tx)) return false;
+        hash = cryptonote::get_transaction_hash(tx);
+        return true;
+    }
+    if (e.pruned_as_hex.empty() || e.prunable_hash.empty()) return false;
+    crypto::hash ph;
+    if (!epee::string_tools::hex_to_pod(e.prunable_hash, ph)) return false;
+    if (!epee::string_tools::parse_hexstr_to_binbuff(e.pruned_as_hex, bd) || bd.empty() || bd[0] <= 1) return false;
+    if (!cryptonote::parse_and_validate_tx_base_from_blob(bd, tx)) return false;
+    return cryptonote::get_pruned_transaction_hash(tx, ph, hash);
 }
 
 }  // namespace
@@ -1135,6 +1179,192 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeSpentBy(JNIEnv* env, j
     });
 #else
     (void)walletId; (void)txHash;
+    return notBuilt(env);
+#endif
+}
+
+// v4. Every tx of account 0 this wallet records as outgoing: confirmed (get_payments_out) and pending in the pool
+// (get_unconfirmed_payments_out, failed ones left out). Local. OK fields: count, then per tx: txHash, height ("" in
+// the pool), spentAtomic (amount_in - change: the payouts plus the fee, as monero-ts outgoingAmount + fee), feeAtomic
+// (amount_in - amount_out, "" when the wallet's figures do not give one).
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeOutgoingTransfers(JNIEnv* env, jclass, jstring walletId) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        if (!readyTwoOfThree(s)) return err(env, "NOT_READY", "not a finished 2-of-3 multisig wallet");
+        std::vector<std::string> fields{std::string()};
+        std::vector<std::string> seen;
+        size_t count = 0;
+        auto add = [&](const std::string& hash, bool pool, std::uint64_t height, std::uint64_t in, std::uint64_t out, std::uint64_t change) -> bool {
+            if (std::find(seen.begin(), seen.end(), hash) != seen.end()) return true;
+            if (change == (std::uint64_t)-1) change = 0;  // change may not be known (wallet_rpc_server fill_transfer_entry)
+            if (change > in || (!pool && height == 0)) return false;
+            seen.push_back(hash);
+            fields.push_back(hash);
+            fields.push_back(pool ? std::string() : std::to_string(height));
+            fields.push_back(std::to_string(in - change));
+            fields.push_back(out <= in ? std::to_string(in - out) : std::string());
+            ++count;
+            return true;
+        };
+        std::list<std::pair<crypto::hash, tools::wallet2::confirmed_transfer_details>> confirmed;
+        s.wallet->get_payments_out(confirmed, 0, (std::uint64_t)-1, boost::optional<std::uint32_t>(0));
+        for (const auto& p : confirmed) {
+            const auto& d = p.second;
+            if (!add(epee::string_tools::pod_to_hex(p.first), false, d.m_block_height, d.m_amount_in, d.m_amount_out, d.m_change)) {
+                return err(env, "WALLET_ERROR", "an outgoing transfer does not add up");
+            }
+        }
+        std::list<std::pair<crypto::hash, tools::wallet2::unconfirmed_transfer_details>> pool;
+        s.wallet->get_unconfirmed_payments_out(pool, boost::optional<std::uint32_t>(0));
+        for (const auto& p : pool) {
+            const auto& d = p.second;
+            if (d.m_state == tools::wallet2::unconfirmed_transfer_details::failed) continue;
+            if (!add(epee::string_tools::pod_to_hex(p.first), true, 0, d.m_amount_in, d.m_amount_out, d.m_change)) {
+                return err(env, "WALLET_ERROR", "an outgoing transfer does not add up");
+            }
+        }
+        if (count > kMaxOutgoing) return err(env, "WALLET_ERROR", "too many outgoing transactions");
+        fields[0] = std::to_string(count);
+        return ok(env, fields);
+    });
+#else
+    (void)walletId;
+    return notBuilt(env);
+#endif
+}
+
+// v4. wallet2 get_tx_key(txid): the tx secret key this wallet stores for txHash (commit_tx stores the submitter's),
+// as hex: the main key, then each additional key. OK fields: txKeyHex ("" when it stores none). Local. A SECRET: the
+// answer is built by okSecret and every native copy wiped (secret_key scrubs itself).
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeTxKey(JNIEnv* env, jclass, jstring walletId, jstring txHash) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        std::string hash;
+        if (!readString(env, txHash, hash) || !isHashHex(hash)) return err(env, "BAD_ARGUMENT", "tx hash");
+        if (!readyTwoOfThree(s)) return err(env, "NOT_READY", "not a finished 2-of-3 multisig wallet");
+        crypto::hash txid;
+        if (!epee::string_tools::hex_to_pod(hash, txid)) return err(env, "BAD_ARGUMENT", "tx hash");
+        crypto::secret_key key;
+        std::vector<crypto::secret_key> additional;
+        std::string hex;
+        if (!s.wallet->get_tx_key(txid, key, additional)) return okSecret(env, hex);
+        if (additional.size() > kMaxTxOutputs) return err(env, "WALLET_ERROR", "more additional tx keys than a tx has outputs");
+        hex = epee::string_tools::pod_to_hex(unwrap(unwrap(key)));
+        for (const auto& k : additional) {
+            std::string chunk = epee::string_tools::pod_to_hex(unwrap(unwrap(k)));
+            hex += chunk;
+            wipe(chunk);
+        }
+        return okSecret(env, hex);
+    });
+#else
+    (void)walletId; (void)txHash;
+    return notBuilt(env);
+#endif
+}
+
+// v4. What txHash pays each address with the tx secret key txKeyHex (main key, then one additional key per output
+// when the tx has them), as monero-ts checkTxKey / wallet2 check_tx_key, over ONE read of the tx: monerod
+// /gettransactions of that hash (as wallet2's check_tx_key_helper: pruned), the tx parsed and its hash computed from
+// the data, then wallet2 check_tx_key_helper(tx, ...) per address (an amount whose commitment does not open is 0).
+// OK fields: inPool ("0"/"1"), feeAtomic (the tx's rct fee), then received per address in order.
+// Refusals before wallet2 sees anything: BAD_ARGUMENT for a hash, key (1..17 chunks of 64 lower-case hex chars, each
+// a reduced non-zero scalar), address (1..16, each of this network) or additional-key count (0 or one per output:
+// check_tx_key_helper indexes additional_derivations by output) that does not fit. TX_NOT_FOUND when the daemon names
+// the tx missed; DAEMON_UNAVAILABLE when it cannot be read or gives an entry that is not that tx.
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeCheckTxKey(
+    JNIEnv* env, jclass, jstring walletId, jstring txHash, jstring txKeyHex, jobjectArray addresses) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        std::string hash, keyText;
+        std::vector<std::string> addrs;
+        if (!readString(env, txHash, hash) || !isHashHex(hash)) return err(env, "BAD_ARGUMENT", "tx hash");
+        if (!readStrings(env, addresses, addrs) || addrs.empty() || addrs.size() > kMaxTxOutputs) return err(env, "BAD_ARGUMENT", "addresses");
+        for (const auto& a : addrs) {
+            if (a.empty() || a.size() > kMaxAddressChars) return err(env, "BAD_ARGUMENT", "addresses");
+        }
+        if (!readString(env, txKeyHex, keyText)) return err(env, "BAD_ARGUMENT", "tx key");
+        // The key text goes into a wipeable string at once, as wallet_rpc_server on_check_tx_key reads it.
+        const epee::wipeable_string keyStr(keyText.data(), keyText.size());
+        wipe(keyText);
+        if (keyStr.size() < 64 || keyStr.size() % 64 != 0 || keyStr.size() > 64 * (kMaxTxOutputs + 1)) return err(env, "BAD_ARGUMENT", "tx key");
+        for (size_t i = 0; i < keyStr.size(); ++i) {
+            const char c = keyStr.data()[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return err(env, "BAD_ARGUMENT", "tx key");
+        }
+        crypto::secret_key key;
+        std::vector<crypto::secret_key> additional;
+        if (!epee::wipeable_string(keyStr.data(), 64).hex_to_pod(unwrap(unwrap(key))) || !isTxScalar(key)) return err(env, "BAD_ARGUMENT", "tx key");
+        for (size_t offset = 64; offset < keyStr.size(); offset += 64) {
+            additional.resize(additional.size() + 1);
+            if (!epee::wipeable_string(keyStr.data() + offset, 64).hex_to_pod(unwrap(unwrap(additional.back()))) || !isTxScalar(additional.back())) {
+                return err(env, "BAD_ARGUMENT", "tx key");
+            }
+        }
+        std::vector<cryptonote::account_public_address> payees;
+        for (const auto& a : addrs) {
+            cryptonote::address_parse_info info;
+            if (!cryptonote::get_account_address_from_str(info, s.wallet->nettype(), a)) return err(env, "BAD_ARGUMENT", "an address is not of this network");
+            payees.push_back(info.address);
+        }
+        if (s.wallet->is_offline()) return err(env, "DAEMON_UNAVAILABLE", "no daemon connected");
+
+        cryptonote::COMMAND_RPC_GET_TRANSACTIONS::request req = AUTO_VAL_INIT(req);
+        cryptonote::COMMAND_RPC_GET_TRANSACTIONS::response res = AUTO_VAL_INIT(res);
+        req.txs_hashes.push_back(hash);
+        req.decode_as_json = false;
+        req.prune = true;
+        if (!s.wallet->invoke_http_json("/gettransactions", req, res) || res.status != CORE_RPC_STATUS_OK) {
+            return err(env, "DAEMON_UNAVAILABLE", "tx lookup: no OK answer");
+        }
+        const cryptonote::COMMAND_RPC_GET_TRANSACTIONS::entry* entry = nullptr;
+        for (const auto& e : res.txs) {
+            if (e.tx_hash == hash) entry = &e;
+        }
+        if (entry == nullptr) {
+            for (const auto& m : res.missed_tx) {
+                if (m == hash) return err(env, "TX_NOT_FOUND", "the daemon does not have the tx");
+            }
+            return err(env, "DAEMON_UNAVAILABLE", "tx lookup: the answer does not name the tx");
+        }
+        cryptonote::transaction tx;
+        crypto::hash computed;
+        if (!txOfEntry(*entry, tx, computed) || epee::string_tools::pod_to_hex(computed) != hash) {
+            return err(env, "DAEMON_UNAVAILABLE", "tx lookup: the daemon's data is not that tx");
+        }
+        if (tx.version < 2 || tx.vout.empty()) return err(env, "BAD_ARGUMENT", "not a RingCT tx");
+        if (!additional.empty() && additional.size() != tx.vout.size()) return err(env, "BAD_ARGUMENT", "the additional tx keys do not match the tx's outputs");
+
+        std::vector<std::string> fields{entry->in_pool ? "1" : "0", std::to_string(tx.rct_signatures.txnFee)};
+        for (const auto& payee : payees) {
+            crypto::key_derivation derivation;
+            std::vector<crypto::key_derivation> derivations(additional.size());
+            bool derived = crypto::generate_key_derivation(payee.m_view_public_key, key, derivation);
+            for (size_t i = 0; derived && i < additional.size(); ++i) {
+                derived = crypto::generate_key_derivation(payee.m_view_public_key, additional[i], derivations[i]);
+            }
+            std::uint64_t received = 0;
+            auto wipeDerivations = [&]() {
+                memwipe(&derivation, sizeof(derivation));
+                if (!derivations.empty()) memwipe(derivations.data(), derivations.size() * sizeof(crypto::key_derivation));
+            };
+            try {
+                if (derived) s.wallet->check_tx_key_helper(tx, derivation, derivations, payee, received);
+            } catch (...) {
+                wipeDerivations();
+                throw;  // guarded: WALLET_ERROR (Kotlin: not proven)
+            }
+            wipeDerivations();
+            if (!derived) return err(env, "BAD_ARGUMENT", "an address does not derive with this key");
+            fields.push_back(std::to_string(received));
+        }
+        return ok(env, fields);
+    });
+#else
+    (void)walletId; (void)txHash; (void)txKeyHex; (void)addresses;
     return notBuilt(env);
 #endif
 }

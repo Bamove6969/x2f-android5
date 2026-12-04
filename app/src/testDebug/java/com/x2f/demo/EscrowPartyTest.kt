@@ -264,8 +264,11 @@ class EscrowPartyTest {
         val describedAt = bridge.calls.indexOf("describe")
         assertTrue(describedAt >= 0 && describedAt < bridge.calls.indexOf("sign"))
         assertEquals(1, bridge.calls.count { it == "sign" })
-        // Not ported: the native session has no MultisigChainProofs (tx-key proofs), so the builder never takes its DONE.
-        assertTrue(!seller.isCompleted)
+        // JNI v4: the builder's own saved tx key proves (check_tx_key) the tx in a block pays the outcome: its DONE.
+        assertTrue(seller.isCompleted)
+        assertNull(seller.await()) // the builder's settle resolves with null once its own wallet saw the tx land
+        assertEquals(txHash, nodes[1].party.landed(o))
+        assertTrue(bridge.calls.contains("checkTxKey"))
         nodes.forEach { it.party.stop() }
         assertTrue("left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
     }
@@ -291,6 +294,35 @@ class EscrowPartyTest {
         assertEquals(total, bridge.chain.balances[nodes[0].ready!!.address])
         nodes.forEach { it.party.stop() }
         assertTrue("left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
+    }
+
+    @Test
+    fun aNativeBuilderWhoseTxKeyDoesNotProveTheOutcomeNeverTakesItsDone() = runBlocking {
+        // The tx lands (the buyer's co-sign), but check_tx_key with the builder's key shows the payouts received
+        // nothing (or the daemon cannot be read): the builder fails closed and its settle stays open.
+        for (answer in listOf("zeros", "unavailable", "refused")) {
+            val bridge = FakeWallet2Bridge()
+            val total = BigInteger("1000000000000")
+            val nodes = nativeTrio(bridge, total)
+            bridge.overrides["checkTxKey"] = when (answer) {
+                "zeros" -> com.x2f.demo.core.escrow.NativeCallResult.Ok(listOf("0", bridge.chain.fee.toString(), "0", "0"))
+                "unavailable" -> com.x2f.demo.core.escrow.NativeCallResult.Err(com.x2f.demo.core.escrow.NATIVE_ERR_DAEMON_UNAVAILABLE, "down")
+                else -> com.x2f.demo.core.escrow.NativeCallResult.Err(com.x2f.demo.core.escrow.NATIVE_ERR_BAD_ARGUMENT, "an address does not derive")
+            }
+            val o = Outcome(listOf(Payout("4" + "B".repeat(94), BigInteger("990000000000"), bearsNetworkFee = true), Payout("4" + "C".repeat(94), BigInteger("10000000000"))), ChatRole.SELLER, ChatRole.BUYER)
+            val seller = nodes[1].party.settle(o)
+            val buyer = nodes[0].party.settle(o)
+            repeat(20) {
+                nodes.forEach { it.party.tick() }
+                pump(nodes)
+                bridge.chain.mine()
+            }
+            assertTrue(answer, buyer.isCompleted)
+            assertTrue(answer, bridge.calls.contains("checkTxKey"))
+            assertTrue(answer, !seller.isCompleted)
+            assertNull(answer, nodes[1].party.landed(o))
+            nodes.forEach { it.party.stop() }
+        }
     }
 
     @Test

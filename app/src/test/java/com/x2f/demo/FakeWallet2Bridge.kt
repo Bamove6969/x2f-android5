@@ -15,6 +15,7 @@ import com.x2f.demo.core.escrow.NATIVE_ERR_BAD_MULTISIG_INFO
 import com.x2f.demo.core.escrow.NATIVE_ERR_BAD_TX_SET
 import com.x2f.demo.core.escrow.NATIVE_ERR_DAEMON_UNAVAILABLE
 import com.x2f.demo.core.escrow.NATIVE_ERR_SIGN_REFUSED
+import com.x2f.demo.core.escrow.NATIVE_ERR_TX_NOT_FOUND
 import com.x2f.demo.core.escrow.NATIVE_ERR_TX_REJECTED
 import com.x2f.demo.core.escrow.ReleaseMath
 import java.math.BigInteger
@@ -48,6 +49,8 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         var exports: Int = 0,
         val importedFrom: MutableSet<String> = mutableSetOf(),
         val signedSets: MutableSet<String> = mutableSetOf(),
+        /** Txs this wallet broadcast (wallet2 commit_tx stores their tx key). */
+        val submitted: MutableSet<String> = mutableSetOf(),
     ) {
         val required: Int get() = signers.size - threshold + 2
         val ready: Boolean get() = multisig && rounds == required
@@ -227,6 +230,8 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         var locked = false
         /** hash -> (escrow address it spent, in a block). */
         val txs = HashMap<String, Pair<String, Boolean>>()
+        /** hash -> the raw set it was broadcast from (what it pays, its fee, its tx key). */
+        val sets = HashMap<String, String>()
         var height = 100L
         var fee: BigInteger = BigInteger.valueOf(30_000_000L)
         fun mine() { for (k in txs.keys.toList()) txs[k] = txs[k]!!.first to true; height++ }
@@ -321,7 +326,7 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
             val dests = addresses.indices.map { i -> addresses[i] to (BigInteger.valueOf(amounts[i]) - share[i]) }
             if (dests.any { it.second.signum() <= 0 }) return@online err("BUILD_REFUSED", "destination amount is zero")
             val set = "set|${addressOf(w)}|${signer(w)}|${chain.fee}|${balanceOf(w)}|${dests.joinToString(",") { "${it.first}=${it.second}" }}|${w.exports}"
-            ok(SET_MAGIC + set.toByteArray().hex(), "ab".repeat(32), chain.fee.toString())
+            ok(SET_MAGIC + set.toByteArray().hex(), txKeyOf(set), chain.fee.toString())
         }
     }
 
@@ -356,6 +361,8 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
             if ((chain.balances[set.escrow] ?: BigInteger.ZERO) != set.inputSum) return@online err(NATIVE_ERR_TX_REJECTED, "double spend")
             chain.balances[set.escrow] = BigInteger.ZERO
             chain.txs[hash] = set.escrow to false
+            chain.sets[hash] = set.raw
+            wallets[walletId]?.submitted?.add(hash)
             ok(hash)
         }
     }
@@ -375,7 +382,45 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         readyOr(walletId) { w -> ok(if (chain.txs[txHash]?.let { it.first == addressOf(w) && it.second } == true) "1" else "0") }
     }
 
+    // ── contract v4: tx-key proofs ─────────────────────────────────────────────────────────────────────────────
+    // A tx's key is txKeyOf(its set): a reduced scalar (top nibble cleared). check_tx_key with another key "receives"
+    // nothing, as wallet2's derivation finds no output; an unknown tx is TX_NOT_FOUND.
+
+    override fun outgoingTransfers(walletId: String): NativeCallResult = call("outgoing") {
+        readyOr(walletId) { w ->
+            val rows = chain.txs.filter { (h, t) -> t.first == addressOf(w) && (t.second || h in w.submitted) }.toSortedMap()
+            val fields = mutableListOf(rows.size.toString())
+            for ((h, t) in rows) {
+                val set = parseSet(chain.sets[h])!!
+                fields += listOf(h, if (t.second) chain.height.toString() else "", set.inputSum.toString(), set.fee.toString())
+            }
+            NativeCallResult.Ok(fields)
+        }
+    }
+
+    override fun txKey(walletId: String, txHash: String): NativeCallResult = call("txKey") {
+        readyOr(walletId) { w -> ok(if (txHash in w.submitted) txKeyOf(chain.sets[txHash]!!) else "") }
+    }
+
+    /** Every key / address list the session handed to checkTxKey. */
+    val checkedKeys = mutableListOf<Pair<String, List<String>>>()
+
+    override fun checkTxKey(walletId: String, txHash: String, txKeyHex: String, addresses: List<String>): NativeCallResult = call("checkTxKey") {
+        checkedKeys += txKeyHex to addresses
+        withWallet(walletId) { w ->
+            if (!w.connected) return@withWallet err(NATIVE_ERR_DAEMON_UNAVAILABLE, "no daemon connected")
+            val raw = chain.sets[txHash] ?: return@withWallet err(NATIVE_ERR_TX_NOT_FOUND, "the daemon does not have the tx")
+            val set = parseSet(raw)!!
+            val fits = txKeyHex == txKeyOf(raw)
+            val received = addresses.map { a -> if (!fits) BigInteger.ZERO else set.dests.filter { it.first == a }.fold(BigInteger.ZERO) { x, d -> x + d.second } }
+            NativeCallResult.Ok(listOf(if (chain.txs[txHash]!!.second) "0" else "1", set.fee.toString()) + received.map { it.toString() })
+        }
+    }
+
     companion object {
+        /** The fake tx key of a set: 32 bytes, little-endian below 2^252, so a reduced scalar. */
+        fun txKeyOf(set: String): String = h("txkey", set).also { it[31] = (it[31].toInt() and 0x0f).toByte() }.hex()
+
         val SET_MAGIC = "Monero multisig unsigned tx set\u0001".toByteArray().hex()
         val INFO_MAGIC = "Monero multisig export\u0001".toByteArray().hex()
 

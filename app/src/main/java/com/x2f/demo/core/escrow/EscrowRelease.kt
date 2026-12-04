@@ -122,6 +122,23 @@ object ReleaseMath {
     /** party.ts TX_KEY: a tx secret key with up to 16 additional keys. */
     val TX_KEY = Regex("^(?:[0-9a-f]{64}){1,17}$")
 
+    /** ed25519 group order l = 2^252 + 27742317777372353535851937790883648493 (monero.ts GROUP_ORDER). */
+    private val GROUP_ORDER: BigInteger = BigInteger.ONE.shiftLeft(252) + BigInteger("27742317777372353535851937790883648493")
+
+    /** monero.ts isScalar(): 64 lower-case hex chars of a little-endian scalar that is reduced (< l) and non-zero. */
+    fun isScalar(hex: String): Boolean {
+        if (!TX_HASH.matches(hex)) return false
+        val le = ByteArray(32) { i -> hex.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
+        val v = BigInteger(1, le.reversedArray())
+        return v.signum() != 0 && v < GROUP_ORDER
+    }
+
+    /**
+     * monero.ts isTxKey(): a [TX_KEY] whose every 32-byte chunk is a reduced, non-zero scalar. wallet2's
+     * generate_key_derivation asserts a reduced key, so nothing else ever reaches a tx-key check.
+     */
+    fun isTxKey(hex: String): Boolean = TX_KEY.matches(hex) && hex.chunked(64).all(::isScalar)
+
     /** fees.ts wallet2PayOrder. */
     fun wallet2PayOrder(n: Int): List<Int> {
         val left = MutableList(n) { it }
