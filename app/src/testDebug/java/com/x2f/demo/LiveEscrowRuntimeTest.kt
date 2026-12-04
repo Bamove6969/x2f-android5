@@ -154,6 +154,8 @@ class LiveEscrowRuntimeTest {
 
     /** Settled-without-device proof: the view's `settledStatementExpected`, the served statement, and its reads per role. */
     @Volatile var settledExpected = false
+    /** The API refuses the attestation with 409 trade-closed (closed before both registered). */
+    @Volatile var attestationClosed = false
     @Volatile var settledStatement: JsonObject? = null
     @Volatile var afterRefundStatement: JsonObject? = null
     private val afterRefundReads = java.util.concurrent.ConcurrentHashMap<ChatRole, java.util.concurrent.atomic.AtomicInteger>()
@@ -232,7 +234,9 @@ class LiveEscrowRuntimeTest {
                     else respond("", HttpStatusCode.Created, json)
                 }
                 path == "/v1/trades/$code/attestation" ->
-                    if (registered.size < 2) {
+                    if (attestationClosed) {
+                        respond("""{"error":"trade-closed"}""", HttpStatusCode.Conflict, json)
+                    } else if (registered.size < 2) {
                         respond("""{"status":"pending"}""", HttpStatusCode.Accepted, json)
                     } else {
                         val body = attestationBody()
@@ -1208,6 +1212,138 @@ class LiveEscrowRuntimeTest {
         assertEquals(opened, seller.engine.opens.get())
         assertEquals("escrow-failed", seller.record()!!.failed)
         assertFalse(again.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+    }
+
+    // ── after the close: the keep, the emptied-elsewhere alarm, the legacy rulingLost (web runtime.ts afterClose) ──
+
+    private val keepMs = 30L * 24 * 60 * 60 * 1000 // web KEEP_AFTER_CLOSE_MS
+
+    /** Every store of the trade on [d]: the run record, party and signals states, the escrow record and the confirmed trade. */
+    private fun storesOf(d: Device): List<String> = d.vault.values.keys.filter { it.startsWith("escrow_") }.sorted()
+
+    @Test
+    fun aSettledCloseIsKeptThirtyDaysFromWhenItWasFirstSeenClosedThenEveryStoreIsForgotten() = runBlocking {
+        val (seller, c) = closedByOthers() // legacy: settled without the device
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        until("closed seen") { seller.record()?.closedSeenAt != null }
+        val seenAt = seller.record()!!.closedSeenAt!!
+        assertTrue(storesOf(seller).any { it.startsWith("escrow_party_v1_") })
+        assertTrue(storesOf(seller).any { it.startsWith("escrow_signals_v1_") })
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        // A restart days later keeps the first sighting: the 30 days never start again.
+        clock += 3L * 24 * 60 * 60 * 1000
+        val again = seller.restart()
+        ticking()
+        until("settled after restart") { again.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        delay(300)
+        assertEquals(seenAt, seller.record()!!.closedSeenAt)
+        // Just before the 30 days: kept.
+        clock = seenAt + keepMs - 60_000
+        delay(400)
+        assertNotNull(seller.record())
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        // Then everything goes, and the run stopped (its wallet closed).
+        clock = seenAt + keepMs
+        until("forgotten") { seller.record() == null }
+        until("every store gone (${storesOf(seller)})") { storesOf(seller).isEmpty() }
+        assertNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        assertNull(LocalEscrowStore(seller.vault).read(code))
+        until("wallet closed") { seller.engine.live.get() == 0 }
+    }
+
+    @Test
+    fun anEscrowEmptiedWithoutThisDevicesSettleOrAProvenCloseIsEscrowFailedAndNeverForgotten() = runBlocking {
+        // The seller never settled, no ruling it verified names a winner, and the API shows the trade released.
+        val (seller, c) = closedByOthers(to = buyerPayout)
+        state = "released"
+        settling = null
+        ticking()
+        until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
+        assertFalse(c.run.status.value.retryable)
+        until("kept") { seller.record()!!.failed == "escrow-failed" }
+        assertFalse(seller.record()!!.settledWithoutDevice)
+        // An alarm is never forgotten, however long it stays.
+        clock += keepMs + 60_000
+        delay(400)
+        assertNotNull(seller.record())
+        val again = seller.restart()
+        until("stopped after restart") { again.status.value.error == "escrow-failed" }
+        delay(300)
+        assertNotNull(seller.record())
+    }
+
+    @Test
+    fun anOwnSettleStillOpenWhenTheEscrowWasEmptiedElsewhereIsEscrowFailedOnlyAfterTheGrace() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER, proofs = true)
+        val (b, s, _) = setUp(buyer, seller)
+        fund()
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        b.act(EscrowRunAction.Paid(maxFiat))
+        state = "paid"
+        paidAt = iso
+        until("seller fixed the buyer's signed amount") { s.status.value.amountAtomic == BigInteger.valueOf(take) }
+        buyer.runtime.closeAll() // the buyer never co-signs: the seller's release stays open
+        s.act(EscrowRunAction.Release)
+        until("release intent saved") { seller.record()!!.intent?.outcome != null }
+        ledger.foreignSpend(sellerRefund) // a tx that is not the seller's release empties the escrow
+        ledger.mine(1)
+        state = "refunded"
+        settling = "buyer-cancel"
+        paidAt = null
+        ticking()
+        until("closed seen") { seller.record()!!.closedSeenAt != null }
+        delay(400)
+        assertNull("within the grace", s.status.value.error)
+        assertFalse(seller.record()!!.intent!!.done)
+        clock += graceMs
+        until("escrow-failed") { s.status.value.error == "escrow-failed" }
+        until("kept") { seller.record()!!.failed == "escrow-failed" }
+        assertFalse(seller.record()!!.settledWithoutDevice)
+    }
+
+    @Test
+    fun theLegacyRulingLostNamesTheOtherSideAsTheWinnerSoItsCloseIsSettledWithoutTheDevice() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER, proofs = true)
+        val (_, s, _) = setUp(buyer, seller)
+        fund()
+        until("seller read the deposit") { s.status.value.receivedAtomic == BigInteger.valueOf(funds) }
+        seller.runtime.closeAll()
+        buyer.runtime.closeAll()
+        // A record from before the winner was kept: only `rulingLost` says this seller lost the ruling.
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(rulingLost = true, rulingWinner = null))
+        ledger.foreignSpend(buyerPayout)
+        ledger.mine(1)
+        state = "released"
+        settling = null
+        val again = seller.restart()
+        until("settled without the device") { again.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        assertNull(again.status.value.error)
+        assertTrue(seller.record()!!.settledWithoutDevice)
+        assertNull(seller.record()!!.failed)
+    }
+
+    @Test
+    fun aTradeClosedBeforeItsAttestationIsIdleKeptThirtyDaysThenForgotten() = runBlocking {
+        attestationClosed = true
+        val seller = Device(ChatRole.SELLER)
+        val s = seller.run()
+        until("closed seen") { seller.record()?.closedSeenAt != null }
+        until("idle") { s.status.value.phase == EscrowRunPhase.IDLE }
+        assertNull(s.status.value.error)
+        val seenAt = seller.record()!!.closedSeenAt!!
+        clock = seenAt + keepMs - 60_000
+        val again = seller.restart()
+        until("idle again") { again.status.value.phase == EscrowRunPhase.IDLE && posts.count { it == "seller GET /v1/trades/$code/attestation" } >= 2 }
+        delay(200)
+        assertEquals(seenAt, seller.record()!!.closedSeenAt)
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        clock = seenAt + keepMs
+        seller.restart()
+        until("forgotten") { seller.record() == null }
+        until("every store gone (${storesOf(seller)})") { storesOf(seller).isEmpty() }
+        assertNull(LocalEscrowStore(seller.vault).readConfirmed(code))
     }
 
     // ── the after-refund pay form's target (web loadAfterRefund, review p4t22 M2) ──
