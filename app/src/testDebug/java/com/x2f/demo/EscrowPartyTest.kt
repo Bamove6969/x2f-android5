@@ -230,6 +230,69 @@ class EscrowPartyTest {
         (if (sellerDone) seller.await() else null) to (nodes[1].party.landed(o) != null)
     }
 
+    /** Three parties on the JNI v3 engine over the wallet2-modelling bridge, funded with [funds]. */
+    private suspend fun nativeTrio(bridge: FakeWallet2Bridge, funds: BigInteger): List<Node> {
+        val passwords = NativeWalletPasswords(MemoryPasswordVault())
+        val nodes = ChatRole.entries.map { Node(it, NativeMoneroWalletEngine(bridge = bridge, walletPasswords = passwords, daemonUri = "http://127.0.0.1:18081")) }
+        nodes.forEach { it.party.start() }
+        pump(nodes)
+        nodes.forEach { assertNotNull(it.refused ?: "", it.ready) }
+        bridge.chain.balances[nodes[0].ready!!.address] = funds
+        return nodes
+    }
+
+    @Test
+    fun aReleaseRunsThroughTheNativeSessionsSettleCallsAndTheBuyersCoSignLands() = runBlocking {
+        // Contract v3 end to end through the party: the seller (builder) exports, imports and builds; the buyer
+        // imports, checks the set against the outcome, signs exactly it, broadcasts, and reports done.
+        val bridge = FakeWallet2Bridge()
+        val total = BigInteger("1000000000000")
+        val nodes = nativeTrio(bridge, total)
+        val o = Outcome(listOf(Payout("4" + "B".repeat(94), BigInteger("990000000000"), bearsNetworkFee = true), Payout("4" + "C".repeat(94), BigInteger("10000000000"))), ChatRole.SELLER, ChatRole.BUYER)
+        val seller = nodes[1].party.settle(o)
+        val buyer = nodes[0].party.settle(o)
+        repeat(20) {
+            nodes.forEach { it.party.tick() }
+            pump(nodes)
+            bridge.chain.mine()
+        }
+        assertTrue(nodes.map { it.party.failure }.toString(), buyer.isCompleted)
+        val txHash = buyer.await()!!
+        assertEquals(BigInteger.ZERO, bridge.chain.balances[nodes[0].ready!!.address])
+        assertEquals(txHash to true, bridge.chain.txs.keys.single() to bridge.chain.txs.values.single().second)
+        // The buyer's wallet described the set before it signed it, and signed once.
+        val describedAt = bridge.calls.indexOf("describe")
+        assertTrue(describedAt >= 0 && describedAt < bridge.calls.indexOf("sign"))
+        assertEquals(1, bridge.calls.count { it == "sign" })
+        // Not ported: the native session has no MultisigChainProofs (tx-key proofs), so the builder never takes its DONE.
+        assertTrue(!seller.isCompleted)
+        nodes.forEach { it.party.stop() }
+        assertTrue("left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
+    }
+
+    @Test
+    fun anOffContractNativeSignAnswerFailsTheCoSignerAndStopClosesEveryWallet() = runBlocking {
+        val bridge = FakeWallet2Bridge()
+        val total = BigInteger("1000000000000")
+        val nodes = nativeTrio(bridge, total)
+        val o = Outcome(listOf(Payout("4" + "B".repeat(94), total, bearsNetworkFee = true)), ChatRole.SELLER, ChatRole.BUYER)
+        // wallet2 "signs" but answers off the field contract: fatal (never a broadcast), funds untouched.
+        bridge.overrides["sign"] = com.x2f.demo.core.escrow.NativeCallResult.Ok(listOf("not hex", "x"))
+        nodes[1].party.settle(o)
+        val buyer = nodes[0].party.settle(o)
+        repeat(10) {
+            nodes.forEach { runCatching { it.party.tick() } }
+            pump(nodes)
+        }
+        assertTrue(bridge.calls.contains("sign"))
+        assertTrue(nodes[0].party.failure != null)
+        assertTrue(runCatching { withTimeout(5_000) { buyer.await() } }.isFailure)
+        assertEquals(0, bridge.calls.count { it == "submit" })
+        assertEquals(total, bridge.chain.balances[nodes[0].ready!!.address])
+        nodes.forEach { it.party.stop() }
+        assertTrue("left open: ${bridge.openWallets}", bridge.openWallets.isEmpty())
+    }
+
     @Test
     fun aNonStagingBuilderWithoutTxKeyProofsNeverTakesItsDone() {
         val (_, stagingLanded) = builderSettles(com.x2f.demo.core.escrow.WalletEngineMode.STAGING_TEST)

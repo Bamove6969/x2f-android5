@@ -189,6 +189,69 @@ object ReleaseMath {
         }
     }
 
+    /** verify.ts FEE_ESTIMATE_MULTIPLIER: how many times the normal-priority fee for the tx's weight a co-signer accepts. */
+    val FEE_ESTIMATE_MULTIPLIER: BigInteger = BigInteger.valueOf(4)
+
+    /** verify.ts FEE_BOUND_FLOOR (0.0002 XMR): the least the fee bound ever is. */
+    val FEE_BOUND_FLOOR: BigInteger = BigInteger.valueOf(200_000_000L)
+
+    /** verify.ts MAX_QUANTIZATION_MASK: the largest quantization mask taken from the daemon. */
+    val MAX_QUANTIZATION_MASK: BigInteger = BigInteger.valueOf(100_000_000L)
+
+    private const val RING_SIZE = 16
+
+    /** verify.ts `FeeEstimate`: the normal-priority fee per byte and the rounding mask (already capped). */
+    data class FeeEstimate(val perByteNormal: BigInteger, val quantizationMask: BigInteger)
+
+    /**
+     * verify.ts parseFeeEstimate over monerod's get_fee_estimate fields: [low] (`fee`), [normal] (`fees[1]`, null when
+     * absent: 4 x low), [mask] (null or not positive: 1). `daemon-unavailable` unless low (and a given normal) is positive.
+     */
+    fun feeEstimate(low: BigInteger?, normal: BigInteger?, mask: BigInteger?): FeeEstimate {
+        if (low == null || low.signum() <= 0) throw EscrowEngineException(EscrowEngineException.DAEMON_UNAVAILABLE, "fee estimate: malformed answer")
+        val n = normal ?: (BigInteger.valueOf(4) * low)
+        if (n.signum() <= 0) throw EscrowEngineException(EscrowEngineException.DAEMON_UNAVAILABLE, "fee estimate: malformed answer")
+        val m = mask?.takeIf { it.signum() > 0 } ?: BigInteger.ONE
+        return FeeEstimate(n, m.min(MAX_QUANTIZATION_MASK))
+    }
+
+    /** verify.ts estimateTxWeight: wallet2's weight estimate for a CLSAG + BP+ tx with view tags (v0.18). */
+    fun estimateTxWeight(inputs: Int, outputs: Int): BigInteger {
+        if (inputs < 1 || outputs < 1 || inputs > 1000 || outputs > 16) {
+            throw EscrowEngineException(EscrowEngineException.PAYOUT_MISMATCH, "no fee bound for this tx shape")
+        }
+        val extra = 1 + 32 + 2 + 32 * outputs + 11
+        var log = 0
+        while (1 shl log < outputs) log++
+        var size = 1L + 6
+        size += inputs.toLong() * (1 + 6 + RING_SIZE * 2 + 32)
+        size += outputs.toLong() * (6 + 32 + 1)
+        size += extra
+        size += 1
+        size += (2L * (6 + log) + 6) * 32 + 3
+        size += inputs.toLong() * (32 * RING_SIZE + 64)
+        size += 32L * inputs
+        size += 8L * outputs
+        size += 32L * outputs
+        size += 4
+        if (outputs > 2) {
+            var padded = 2
+            while (1 shl padded < outputs) padded++
+            val base = (32 * (6 + 7 * 2)) / 2
+            val proof = 32 * (6 + 2 * (6 + padded))
+            size += Math.floorDiv((base.toLong() * (1 shl padded) - proof) * 4, 5L)
+        }
+        return BigInteger.valueOf(size)
+    }
+
+    /** verify.ts feeCeiling: 4 x the normal fee for the weight, rounded up by the mask, in [FEE_BOUND_FLOOR, MAX_NETWORK_FEE]. */
+    fun feeCeiling(estimate: FeeEstimate, inputs: Int, outputs: Int): BigInteger {
+        val mask = estimate.quantizationMask.min(MAX_QUANTIZATION_MASK)
+        val normal = (estimateTxWeight(inputs, outputs) * estimate.perByteNormal + mask - BigInteger.ONE).divide(mask) * mask
+        val est = FEE_ESTIMATE_MULTIPLIER * normal
+        return est.max(FEE_BOUND_FLOOR).min(MAX_NETWORK_FEE)
+    }
+
     /** verify.ts `DescribedTx`. */
     data class DescribedTx(
         val fee: BigInteger?,

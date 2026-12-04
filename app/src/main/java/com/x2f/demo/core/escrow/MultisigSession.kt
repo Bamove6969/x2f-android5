@@ -6,8 +6,8 @@ package com.x2f.demo.core.escrow
  * repeated until ready → address) and settlement (sync, export/import of multisig info, build / check /
  * sign / submit a release, and the chain reads the party checks a release by), saved after every step.
  *
- * The settlement calls default to refusing with `unsupported`, so a session without them (the JNI engine
- * has no session at all yet) can never sign anything; the chain-proof reads of [MultisigChainProofs] are
+ * The settlement calls default to refusing with `unsupported`, so a session without them can never sign
+ * anything (the native session implements them over JNI contract v3); the chain-proof reads of [MultisigChainProofs] are
  * optional, as they are in the web (`session.txKeyPays?`): a party whose session lacks them proves nothing.
  */
 

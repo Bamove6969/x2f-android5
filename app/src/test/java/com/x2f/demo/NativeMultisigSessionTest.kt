@@ -65,7 +65,6 @@ private fun nativeEngine(
 ): NativeMoneroWalletEngine {
     return NativeMoneroWalletEngine(
         bridge = bridge,
-        walletDispatcher = Dispatchers.Unconfined,
         walletPasswords = passwords,
         network = network,
         newWalletId = { "w${walletIds.incrementAndGet()}" },
@@ -119,13 +118,14 @@ class NativeMultisigSessionTest {
     }
 
     @Test
-    fun contractVersionTwoIsTheOnlyOneThatLoads() {
-        assertEquals(2, JniMoneroNativeBridge.CONTRACT_VERSION)
-        assertEquals(NativeLoadState.Loaded, contractLoadState(2))
-        for (v in listOf(0, 1, 3, -1)) {
+    fun contractVersionThreeIsTheOnlyOneThatLoads() {
+        // v3 added the settlement calls: a v2 library (setup only) is refused whole, never half-used.
+        assertEquals(3, JniMoneroNativeBridge.CONTRACT_VERSION)
+        assertEquals(NativeLoadState.Loaded, contractLoadState(3))
+        for (v in listOf(0, 1, 2, 4, -1)) {
             val state = contractLoadState(v)
             assertTrue("v=$v", state is NativeLoadState.Unavailable)
-            assertTrue((state as NativeLoadState.Unavailable).reason.startsWith("contract-version-mismatch: native=$v kotlin=2"))
+            assertTrue((state as NativeLoadState.Unavailable).reason.startsWith("contract-version-mismatch: native=$v kotlin=3"))
         }
     }
 
@@ -338,7 +338,7 @@ class NativeMultisigSessionTest {
         bridge.offContractOpenAnswer = false
 
         // The caller is cancelled while the native create runs: the wallet it made is closed, not leaked.
-        val dispatched = NativeMoneroWalletEngine(bridge = bridge, walletDispatcher = Dispatchers.Default, walletPasswords = passwords)
+        val dispatched = NativeMoneroWalletEngine(bridge = bridge, walletPasswords = passwords)
         for (open in listOf<suspend () -> Unit>({ dispatched.createMultisigSession() }, { dispatched.resumeMultisigSession(saved) })) {
             lateinit var job: kotlinx.coroutines.Job
             bridge.afterOpen = { job.cancel() }

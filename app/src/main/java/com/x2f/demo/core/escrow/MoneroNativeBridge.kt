@@ -41,6 +41,16 @@ sealed interface NativeCallResult {
  * | [exchangeMultisigKeys] | `nextKexMessage` (may be the post-kex verification message once ready) |
  * | [multisigInfo] | `isMultisig`, `ready` (`0`/`1`), `threshold`, `total` (wallet2 `multisig(&ready, &threshold, &total)`) |
  * | [multisigAddress] | `address` (primary address; refused with `NOT_READY` unless multisig and ready) |
+ * | [walletConnect], [walletRefresh] | none (v3) |
+ * | [walletBalance] | `balance`, `unlocked`, `outputCount`, `chainHeight` (v3, local) |
+ * | [incomingTransfers] | `count`, then `txHash`, `amount`, `confirmations`, `unlocked` (`0`/`1`), `height` (`""` in the pool) per tx (v3) |
+ * | [exportMultisigInfo] | `hex` (v3, wallet2 `export_multisig`) |
+ * | [importMultisigInfos] | `outputsUpdated` (v3, wallet2 `import_multisig`) |
+ * | [buildMultisigTx] | `txSetHex`, `txKeyHex` (`""` when none), `fee` (v3, `create_transactions_2` + `save_multisig_tx`) |
+ * | [submitMultisigTxHex] | `txHash` (v3, `commit_tx` of a set signed by the threshold) |
+ * | [feeEstimate] | `fee`, `normalFee` (`""` when absent), `quantizationMask` (v3, monerod `get_fee_estimate`) |
+ * | [txStatus] | `none` / `pool` / `block`, `height` (`""` unless block) (v3, monerod `/gettransactions`) |
+ * | [spentBy] | `0` / `1` (v3, a confirmed outgoing tx of this wallet) |
  *
  * Contract v2: the first argument of the multisig calls (`tradeCode` in the v1 names) is the id of a wallet
  * opened with [walletCreate] or [walletOpen]; the native side holds that wallet and its password in memory until
@@ -76,7 +86,11 @@ interface MoneroNativeBridge {
         unsignedTxHex: String,
     ): NativeCallResult
 
-    /** Signs exactly [CheckedTxSet.unsignedTxHex], which already passed [CheckedTxSet.check]. */
+    /**
+     * Signs exactly [CheckedTxSet.unsignedTxHex], which already passed [CheckedTxSet.check]. The native side decodes it
+     * again and refuses (`BAD_TX_SET`) unless its destinations, fee and input sum are the checked ones, it has no
+     * change or unlock time, and no paid output goes to the change address.
+     */
     fun signMultisigTxHex(
         tradeCode: String,
         escrowAddress: String,
@@ -115,10 +129,62 @@ interface MoneroNativeBridge {
 
     /** The wallet's primary address, only for a finished multisig wallet. */
     fun multisigAddress(walletId: String): NativeCallResult = v2Missing()
+
+    // ── contract v3: settlement ([NativeMultisigSession] sync / export / import / build / check / sign / submit) ──
+    // The defaults refuse, so a bridge written against v2 can never fake a settlement call.
+
+    /**
+     * wallet2 `init(daemonAddress, untrusted)` and `set_offline(false)`. A wallet is offline until this. TLS is never
+     * autodetected: `https://` requires a certificate that verifies against the CAs with a host name check, `http://`
+     * is refused (`BAD_ARGUMENT`) unless the host is loopback, and `.onion` is refused (no Tor proxy is wired). [caFile]: an absolute path to a PEM CA
+     * bundle (OpenSSL `SSL_CERT_FILE`); Android gives native OpenSSL no CA store, so https needs one there.
+     */
+    fun walletConnect(walletId: String, daemonAddress: String, caFile: String? = null): NativeCallResult = v3Missing()
+
+    /** wallet2 `refresh` (pool included); `DAEMON_UNAVAILABLE` on any failure. */
+    fun walletRefresh(walletId: String): NativeCallResult = v3Missing()
+
+    /** Local: `balance(0)`, `unlocked_balance(0)`, the outputs this wallet holds (spent included), its chain height. */
+    fun walletBalance(walletId: String): NativeCallResult = v3Missing()
+
+    /** Local: every tx paying account 0, confirmed and in the pool, summed per tx. */
+    fun incomingTransfers(walletId: String): NativeCallResult = v3Missing()
+
+    /** wallet2 `export_multisig` as hex. */
+    fun exportMultisigInfo(walletId: String): NativeCallResult = v3Missing()
+
+    /** wallet2 `import_multisig` of the peers' hex infos (then refreshes); `BAD_MULTISIG_INFO` when refused. */
+    fun importMultisigInfos(walletId: String, infosHex: List<String>): NativeCallResult = v3Missing()
+
+    /**
+     * wallet2 `create_transactions_2` to exactly these destinations in this order, the fee taken from the positions
+     * in [subtractFeeFrom], then `save_multisig_tx`. Never signs anything of the co-signer's.
+     */
+    fun buildMultisigTx(
+        walletId: String,
+        addresses: List<String>,
+        amounts: LongArray,
+        subtractFeeFrom: IntArray,
+    ): NativeCallResult = v3Missing()
+
+    /** Broadcasts a set signed by the threshold (wallet2 `commit_tx`): its tx hash. */
+    fun submitMultisigTxHex(walletId: String, signedTxHex: String): NativeCallResult = v3Missing()
+
+    /** monerod `get_fee_estimate` (10 grace blocks) through the wallet's daemon connection. */
+    fun feeEstimate(walletId: String): NativeCallResult = v3Missing()
+
+    /** monerod `/gettransactions` for one hash. */
+    fun txStatus(walletId: String, txHash: String): NativeCallResult = v3Missing()
+
+    /** Local: whether this wallet records [txHash] as a confirmed tx that spent its outputs. */
+    fun spentBy(walletId: String, txHash: String): NativeCallResult = v3Missing()
 }
 
 private fun v2Missing(): NativeCallResult =
     NativeCallResult.Err(NATIVE_ERR_NOT_BUILT, "bridge implements JNI contract v1 only (no multisig session calls)")
+
+private fun v3Missing(): NativeCallResult =
+    NativeCallResult.Err(NATIVE_ERR_NOT_BUILT, "bridge implements JNI contract v2 or older (no settlement calls)")
 
 /** Network fee bound X2F applies to every escrow tx (`MAX_NETWORK_FEE`, 0.01 XMR). */
 const val MAX_NETWORK_FEE_ATOMIC = 10_000_000_000L
@@ -240,6 +306,27 @@ const val NATIVE_ERR_BAD_ARGUMENT = "BAD_ARGUMENT"
 /** v2: any other wallet2 failure. */
 const val NATIVE_ERR_WALLET = "WALLET_ERROR"
 
+/** v3: no daemon connected, or the daemon did not answer (retried later). */
+const val NATIVE_ERR_DAEMON_UNAVAILABLE = "DAEMON_UNAVAILABLE"
+
+/** v3: a peer's multisig info that wallet2 refused to import (or that is not bounded hex). */
+const val NATIVE_ERR_BAD_MULTISIG_INFO = "BAD_MULTISIG_INFO"
+
+/** v3: a tx set that does not decode, is not exactly one tx, does not add up, or is not the one checked. */
+const val NATIVE_ERR_BAD_TX_SET = "BAD_TX_SET"
+
+/** v3: wallet2 refused to build the release (the message says why, e.g. `destination amount is zero`). */
+const val NATIVE_ERR_BUILD_REFUSED = "BUILD_REFUSED"
+
+/** v3: the build gave no single tx set. */
+const val NATIVE_ERR_BUILD_FAILED = "BUILD_FAILED"
+
+/** v3: wallet2 refused to sign (stale nonces, already signed, ...): nothing was signed. */
+const val NATIVE_ERR_SIGN_REFUSED = "SIGN_REFUSED"
+
+/** v3: the daemon rejected the broadcast tx. */
+const val NATIVE_ERR_TX_REJECTED = "TX_REJECTED"
+
 /**
  * The load state for a library that reports [nativeVersion]: only [JniMoneroNativeBridge.CONTRACT_VERSION] loads.
  * A library of another contract version is refused whole (never called), however compatible some symbols look.
@@ -290,8 +377,11 @@ fun decodeNativeResult(raw: Array<String?>?): NativeCallResult {
 object JniMoneroNativeBridge : MoneroNativeBridge {
     const val LIBRARY_NAME = "x2f_monero"
 
-    /** Must equal `X2F_MONERO_CONTRACT_VERSION` in `x2f_monero_jni.cpp`. v2 added the multisig session calls. */
-    const val CONTRACT_VERSION = 2
+    /**
+     * Must equal `X2F_MONERO_CONTRACT_VERSION` in `x2f_monero_jni.cpp`. v2 added the multisig session calls, v3 the
+     * settlement calls (and real describe / sign).
+     */
+    const val CONTRACT_VERSION = 3
 
     private val state: NativeLoadState by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { load() }
 
@@ -324,6 +414,7 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
             txSet.unsignedTxHex,
             txSet.destinations.map { it.address }.toTypedArray(),
             txSet.destinations.map { it.atomicAmount }.toLongArray(),
+            txSet.fee,
         )
     }
 
@@ -348,6 +439,36 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
     override fun multisigInfo(walletId: String): NativeCallResult = call { nativeMultisigInfo(walletId) }
 
     override fun multisigAddress(walletId: String): NativeCallResult = call { nativeMultisigAddress(walletId) }
+
+    override fun walletConnect(walletId: String, daemonAddress: String, caFile: String?): NativeCallResult =
+        call { nativeWalletConnect(walletId, daemonAddress, caFile ?: "") }
+
+    override fun walletRefresh(walletId: String): NativeCallResult = call { nativeWalletRefresh(walletId) }
+
+    override fun walletBalance(walletId: String): NativeCallResult = call { nativeWalletBalance(walletId) }
+
+    override fun incomingTransfers(walletId: String): NativeCallResult = call { nativeIncomingTransfers(walletId) }
+
+    override fun exportMultisigInfo(walletId: String): NativeCallResult = call { nativeExportMultisigInfo(walletId) }
+
+    override fun importMultisigInfos(walletId: String, infosHex: List<String>): NativeCallResult =
+        call { nativeImportMultisigInfos(walletId, infosHex.toTypedArray()) }
+
+    override fun buildMultisigTx(
+        walletId: String,
+        addresses: List<String>,
+        amounts: LongArray,
+        subtractFeeFrom: IntArray,
+    ): NativeCallResult = call { nativeBuildMultisigTx(walletId, addresses.toTypedArray(), amounts, subtractFeeFrom) }
+
+    override fun submitMultisigTxHex(walletId: String, signedTxHex: String): NativeCallResult =
+        call { nativeSubmitMultisigTxHex(walletId, signedTxHex) }
+
+    override fun feeEstimate(walletId: String): NativeCallResult = call { nativeFeeEstimate(walletId) }
+
+    override fun txStatus(walletId: String, txHash: String): NativeCallResult = call { nativeTxStatus(walletId, txHash) }
+
+    override fun spentBy(walletId: String, txHash: String): NativeCallResult = call { nativeSpentBy(walletId, txHash) }
 
     private fun load(): NativeLoadState = try {
         System.loadLibrary(LIBRARY_NAME)
@@ -423,11 +544,50 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
     private external fun nativeMultisigAddress(walletId: String): Array<String?>?
 
     @JvmStatic
+    private external fun nativeWalletConnect(walletId: String, daemonAddress: String, caFile: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeWalletRefresh(walletId: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeWalletBalance(walletId: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeIncomingTransfers(walletId: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeExportMultisigInfo(walletId: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeImportMultisigInfos(walletId: String, infosHex: Array<String>): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeBuildMultisigTx(
+        walletId: String,
+        addresses: Array<String>,
+        amounts: LongArray,
+        subtractFeeFrom: IntArray,
+    ): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeSubmitMultisigTxHex(walletId: String, signedTxHex: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeFeeEstimate(walletId: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeTxStatus(walletId: String, txHash: String): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeSpentBy(walletId: String, txHash: String): Array<String?>?
+
+    @JvmStatic
     private external fun nativeSignMultisigTxHex(
         tradeCode: String,
         escrowAddress: String,
         unsignedTxHex: String,
         payoutAddresses: Array<String>,
         payoutAtomicAmounts: LongArray,
+        feeAtomic: Long,
     ): Array<String?>?
 }

@@ -1,4 +1,4 @@
-# libx2f_monero (Stage-2 native Monero, JNI contract v2)
+# libx2f_monero (Stage-2 native Monero, JNI contract v3)
 
 JNI library behind `NativeMoneroWalletEngine` (`WalletEngineMode.NATIVE_MONERO_JNI`).
 Kotlin side: `app/src/main/java/com/x2f/demo/core/escrow/`
@@ -13,7 +13,7 @@ The background and the full call map are in the X2F repo: `docs/android-monero-j
 
 ## Current state
 
-`x2f_monero_jni.cpp` implements **JNI contract v2**. It compiles two ways:
+`x2f_monero_jni.cpp` implements **JNI contract v3** (v2's multisig setup + settlement). It compiles two ways:
 
 - **Without a Monero build** (`-Px2f.nativeMonero=true` alone): links no Monero code. Every wallet call returns
   `["ERR", "NOT_BUILT", ...]`, so the engine throws `NativeMoneroException.NativeError` (prepare),
@@ -21,8 +21,8 @@ The background and the full call map are in the X2F repo: `docs/android-monero-j
   `create` with `native-error:NOT_BUILT`. It never fakes success and never moves funds.
 - **With a monero v0.18.5.1 Android build** (`-Px2f.nativeMonero=true -Px2f.moneroDir=<dir>`, see CMakeLists.txt
   for the layout): `X2F_HAVE_WALLET2` is defined and the multisig session calls run `tools::wallet2` directly.
-  The tx-set calls (`nativeDescribeMultisigTxSet`, `nativeSignMultisigTxHex`) still answer `NOT_BUILT`:
-  Android does not run the release protocol yet.
+  Since v3 that includes settlement: export/import of multisig info, build, describe, sign and submit of a
+  release, and the daemon reads the party needs (refresh/balance, incoming, fee estimate, tx status, spent-by).
 
 v0.18.5.1 is the Monero version monero-ts 0.11.16 binds (X2F web, `packages/escrow`), so both sides speak the
 same kex messages and saved-wallet format.
@@ -49,10 +49,11 @@ ANDROID_HOME=/opt/android-sdk gradle assembleDebug --no-daemon -Px2f.nativeMoner
 
 ABIs: `arm64-v8a`, `armeabi-v7a`, `x86_64` (see `app/build.gradle.kts`).
 
-## JNI wire contract (version 2)
+## JNI wire contract (version 3)
 
-`nativeContractVersion()` must return `JniMoneroNativeBridge.CONTRACT_VERSION` (2); any other version makes the
-library count as unavailable (`contractLoadState`), so a v1 library is never called. Bump both together whenever
+`nativeContractVersion()` must return `JniMoneroNativeBridge.CONTRACT_VERSION` (3); any other version makes the
+library count as unavailable (`contractLoadState`), so a v1 or v2 library is never called (v2 had the setup
+calls only; describe/sign answered `NOT_BUILT`). Bump both together whenever
 a signature or field order changes.
 
 The multisig calls address a wallet by id. `nativeWalletCreate` / `nativeWalletOpen` put a wallet and its
@@ -86,7 +87,7 @@ off-contract answer, a cancelled caller), the engine closes that native wallet b
 
 | JNI function | Args | OK fields | wallet2 |
 |---|---|---|---|
-| `nativeWalletCreate` | `walletId`, `networkType` (0 mainnet/regtest, 2 stagenet), `byte[] password` | none | `wallet2(nettype, 1, true)`, `set_offline()`, `generate("", password)` |
+| `nativeWalletCreate` | `walletId`, `networkType` (0 mainnet, 2 stagenet; 3 regtest only in a `-DX2F_ALLOW_REGTEST` host test build), `byte[] password` | none | `wallet2(nettype, 1, true)`, `set_offline()`, `generate("", password)` |
 | `nativeWalletOpen` | `walletId`, `networkType`, `byte[] password`, `byte[] keys`, `byte[] cache` | none | `load("", password, keys, cache)`; failure: `BAD_SAVED_SESSION` |
 | `nativeWalletSave` | `walletId` | `keysHex`, `cacheHex` | `dump_binary(get_keys_file_data(password, false))`, `dump_binary(get_cache_file_data())` |
 | `nativeWalletClose` | `walletId` | none | drops the wallet, wipes the password |
@@ -95,8 +96,63 @@ off-contract answer, a cancelled caller), the engine closes that native wallet b
 | `nativeExchangeMultisigKeys` | `walletId`, `String[2]` peer messages | `nextKexMessage` | `exchange_multisig_keys(password, peers)`; once ready it still returns the post-kex message |
 | `nativeMultisigInfo` | `walletId` | `isMultisig`, `ready` (`0`/`1`), `threshold`, `total` | `multisig(&ready, &threshold, &total)` |
 | `nativeMultisigAddress` | `walletId` | `address` | `get_address_as_str()`, only when multisig and ready (`NOT_READY` otherwise) |
-| `nativeDescribeMultisigTxSet` | `walletId`, `unsignedTxHex` | `txCount`, `fee`, `unlockTime`, `changeAmount`, `inputSum`, then `address`, `amount` per destination | not implemented (`NOT_BUILT`) |
-| `nativeSignMultisigTxHex` | `walletId`, `escrowAddress`, `unsignedTxHex`, `String[]` payout addresses, `long[]` amounts | `signedTxHex`, `txHash` | not implemented (`NOT_BUILT`) |
+| `nativeWalletConnect` (v3) | `walletId`, `daemonAddress`, `caFile` (`""`: none) | none | `init(address, untrusted, TLS below)`, `set_offline(false)`; a scan start above the daemon's height is lowered to 0 (regtest); network 3 (regtest) also `allow_mismatched_daemon_version` |
+| `nativeWalletRefresh` (v3) | `walletId` | none | `refresh(false, 0, …, max_blocks = 5000)` (pool included); a scan that hit the cap is `DAEMON_UNAVAILABLE` "still scanning" (retried, never a partial balance); any failure `DAEMON_UNAVAILABLE` |
+| `nativeWalletBalance` (v3) | `walletId` | `balance`, `unlocked`, `outputCount`, `chainHeight` | `balance(0)`, `unlocked_balance(0)`, `get_num_transfer_details()`, `get_blockchain_current_height()` (local) |
+| `nativeIncomingTransfers` (v3) | `walletId` | `count`, then `txHash`, `amount`, `confirmations`, `unlocked`, `height` (`""` in the pool) per tx | `get_payments` + `get_unconfirmed_payments` of account 0, summed per tx, `is_transfer_unlocked` |
+| `nativeExportMultisigInfo` (v3) | `walletId` | `hex` | `export_multisig()` |
+| `nativeImportMultisigInfos` (v3) | `walletId`, `String[1..2]` hex | `outputsUpdated` | `import_multisig(blobs)` (then refresh); refused: `BAD_MULTISIG_INFO` |
+| `nativeBuildMultisigTx` (v3) | `walletId`, `String[]` addresses, `long[]` amounts, `int[]` fee-bearer positions | `txSetHex`, `txKeyHex` (`""` if none), `fee` | `create_transactions_2(dsts, adjust_mixin(0), adjust_priority(0), {}, 0, {}, subtract)`, exactly 1 tx, `save_multisig_tx` |
+| `nativeDescribeMultisigTxSet` | `walletId`, `unsignedTxHex` | `"1"`, `fee`, `unlockTime`, `changeAmount`, `inputSum`, then `address`, `amount` per destination | `load_multisig_tx` + `describeSet` (below); refused: `BAD_TX_SET` |
+| `nativeSignMultisigTxHex` | `walletId`, `escrowAddress`, `unsignedTxHex`, `String[]` payout addresses, `long[]` amounts, `long` fee | `signedTxHex`, `txHash` | wallet address == `escrowAddress`, `load_multisig_tx` + `describeSet` again, no change, unlock 0, no paid `splitted_dsts` entry at `change_dts.addr`, fee == `fee`, inputs == payouts + `fee`, destinations == the payouts (multiset), then `sign_multisig_tx` + `save_multisig_tx`; `BAD_TX_SET` / `SIGN_REFUSED` |
+| `nativeSubmitMultisigTxHex` (v3) | `walletId`, `signedTxHex` | `txHash` | `load_multisig_tx`, signers >= 2, exactly 1 tx, `commit_tx`; `TX_REJECTED` / `DAEMON_UNAVAILABLE` |
+| `nativeFeeEstimate` (v3) | `walletId` | `fee`, `normalFee` (`""` if absent), `quantizationMask` | monerod json_rpc `get_fee_estimate` (10 grace blocks) via `invoke_http_json_rpc` |
+| `nativeTxStatus` (v3) | `walletId`, `txHash` | `none`/`pool`/`block`, `height` | monerod `/gettransactions`, read as the web's `txPlaceOf` (anything else `DAEMON_UNAVAILABLE`) |
+| `nativeSpentBy` (v3) | `walletId`, `txHash` | `0`/`1` | a confirmed outgoing tx of account 0 (`get_payments_out`) |
+
+**`describeSet` (what a tx set pays, never trusting it).** Exactly one tx; its inputs are distinct unspent outputs
+of this wallet (wallet2's transfer indices, as `sign_multisig_tx` itself assumes), each source bound one-to-one to
+one of them by key image (`sources[].multisig_kLRki.ki` == the output's `m_key_image`; wallet2 keeps `sources` in
+pick order and permutes `selected_transfers` into the tx's input order, so they are matched by key image, not by
+index) with the amount this wallet holds there; fee = inputs - outputs and equals both the set's `fee` and the tx's
+`rct_signatures.txnFee`; each `splitted_dsts` entry is reported on its own (never merged, so a duplicate shows),
+except a last entry equal to `change_dts` (the change, or wallet2's zero-amount dummy for a one-output tx), reported
+as `changeAmount`. **No reported destination may have `change_dts.addr`:** wallet2 derives every output to that
+address as change, with the escrow's own view key (`multisig_tx_builder_ringct` `compute_keys_for_destinations` →
+`generate_output_ephemeral_keys`: `dst_entr.addr == *change_addr` uses `a*R`), so a builder that sets
+`change_dts = {payee address, 0}` would pay a payee an output it never sees. Honest change addresses are this
+wallet's own (change > 0), the all-zero address (no change, 2+ outputs) or a random dummy (no change, 1 output).
+Addresses are rendered for the wallet's network (`get_account_address_as_str`). `sign_multisig_tx` rebuilds the
+tx from that same construction data, so what was described is what is signed.
+
+**Bounds.** Tx sets (unsigned and signed) at most 4 MiB of hex, multisig infos at most 2 MiB, strictly lower-case
+hex, checked in Kotlin (with the wallet2 magic prefix) before the call and again in C++.
+
+**Daemon.** Wallets stay offline through setup. `NativeMoneroWalletEngine(daemonUri = …)` gives each session a
+monerod (`http(s)://host[:port]`, no credentials) that it connects on first use; with no `daemonUri` (the app's
+current wiring: no Monero daemon is configured anywhere yet) every daemon-backed settlement call refuses with
+`unsupported` before any native call. `selectEscrowWalletEngine(nativeDaemonUri = …, nativeDaemonCaFile = …)`
+passes it through.
+
+**TLS.** Never autodetected (epee's autodetect falls back to plain text when the handshake fails). `https://` is
+`ssl_support_t::e_ssl_support_enabled` with `ssl_verification_t::system_ca`: the chain must verify against the CAs
+and the host name is checked (RFC 2818). `http://` (`e_ssl_support_disabled`) is accepted only for a loopback host
+(`localhost`, `127.0.0.0/8`). A `.onion` host is refused over either scheme: no SOCKS proxy is wired, so wallet2
+would give the name to the system resolver. Anything else is refused in Kotlin (`isDaemonAddress`,
+`unsupported`) and again in C++ (`daemonTransport`, `BAD_ARGUMENT`). An Android build of OpenSSL has no CA store, so
+`daemonCaFile` must name a PEM CA bundle (exported to `SSL_CERT_FILE`, which `set_default_verify_paths` reads; it is
+written only when it changes, under the native lock, because `setenv` races a concurrent `getenv`); with
+none every https handshake fails, closed. Writing that bundle (e.g. from `AndroidCAStore`) is not done here.
+
+**The wallet thread (I15).** Every native call runs on one process-wide thread (`onNativeWalletLane`, a
+single-thread executor); the caller only waits for it. wallet2 cannot be interrupted (a hung daemon holds a call
+for `rpc_timeout`, 3.5 min, a `static constexpr`), so a caller that is cancelled or times out (the party's
+`daemonTimeoutMs`, 20 s) returns at once while the call finishes on the thread, and a call still queued when its
+caller goes away never runs; a caller cancelled meanwhile never gets the result (as with `withContext`). A close
+is queued (`queueOnNativeWalletLane`) and always runs; its caller waits at most `NATIVE_CLOSE_WAIT_MS` (20 s) of real
+time. A create/open is queued the same way and never cancelled once queued: the engine waits for it (bounded, else
+`WALLET_BUSY`), so a caller cancelled during it never gets the session and returns only after the close of that
+wallet ran (or its bound expired), and the call itself wipes the password/keys/cache buffers it was given. A refresh scans at most 5000 blocks per call.
 
 Every function returns `String[]`: `["OK", fields...]` or `["ERR", CODE, message]` (message: printable ASCII,
 at most 200 chars). Anything else is decoded as `MALFORMED_RESULT` and refused. No C++ exception crosses JNI.
@@ -113,7 +169,11 @@ the post-kex verification round) → exchange (consumes round 3: ready). That is
 | `BAD_MULTISIG` | make/exchange messages wallet2 refuses (parse, round, duplicate or unknown signer, too few signers), make on a multisig wallet, exchange before make or after ready, not 2 peers | `EscrowEngineException("bad-multisig")` |
 | `NOT_READY` | address of an unfinished wallet | `EscrowEngineException("not-ready")` |
 | `BAD_SAVED_SESSION` | open of corrupt buffers or under another password; save with no data | `EscrowEngineException("bad-saved-session")` |
-| `WALLET_NOT_OPEN`, `BAD_ARGUMENT`, `WALLET_ERROR`, `NOT_BUILT`, `LINK_ERROR`, `NATIVE_EXCEPTION`, `MALFORMED_RESULT` | | `NativeMoneroException.NativeError` (`native-error:<CODE>`) |
+| `DAEMON_UNAVAILABLE` (v3) | no daemon connected, no answer, refresh failed | `EscrowEngineException("daemon-unavailable")` (at build: `not-ready`) |
+| `BAD_TX_SET`, `SIGN_REFUSED` (v3) | a set that does not decode / add up / match; wallet2 refused to sign | `EscrowEngineException("payout-mismatch")` (nothing signed) |
+| `BUILD_REFUSED` (v3) | wallet2 refused to build | `build-failed` when the message is UNBUILDABLE (`destination amount is zero`), else `not-ready` (as the web) |
+| `BUILD_FAILED` (v3) | not exactly one tx, no set | `EscrowEngineException("build-failed")` |
+| `WALLET_NOT_OPEN`, `BAD_ARGUMENT`, `WALLET_ERROR`, `NOT_BUILT`, `LINK_ERROR`, `NATIVE_EXCEPTION`, `MALFORMED_RESULT`, `BAD_MULTISIG_INFO`, `TX_REJECTED` | | `NativeMoneroException.NativeError` (`native-error:<CODE>`; the party wraps a refused import as `payout-mismatch` / `bad-spend-info`) |
 | any other code | outside this contract | `native-error:UNKNOWN_NATIVE_ERROR` (the code is never echoed by name) |
 
 In C++, make/exchange report wallet2's refusals (`std::runtime_error` / `std::logic_error`: CHECK_AND_ASSERT
@@ -142,16 +202,23 @@ to those payouts, so signing is gated twice:
    unless its destinations equal `payoutAddresses`/`payoutAtomicAmounts` exactly, then sign
    that exact hex, never a re-fetched or rebuilt one.
 
-Still to add before a real signer ships (plan doc Phase 1): the daemon-derived `feeCeiling`
-(`get_fee_estimate`) and the `inputSum == balance` full-sweep check, which need balance and
-fee-estimate inputs this contract does not carry yet.
+The multisig session's own path (`NativeMultisigSession.checkRelease` / `signRelease`) goes further, as the web's
+does: `ReleaseMath.checkTxSet` against the outcome (every amount exact but the fee bearers', each short by exactly
+its wallet2 share), `inputSum == balance == sum(outcome)` (a full sweep, refused while any of it is locked), and the
+fee bounded by `feeCeiling` over the daemon's `get_fee_estimate` (the bound of the first check is reused offline at
+sign time, as the web's review M3). Only then is `CheckedTxSet` made and the C++ sign called.
+
+**Not ported:** `MultisigChainProofs` (tx key, tx-key proofs, outgoing view, `proveTx`) for the native session.
+Without it a native *builder* never takes its DONE (`EscrowParty.keyAllows` requires a tx-key proof off the staging
+engine), so on a native seller the release lands (the buyer co-signs and broadcasts) but the seller's own settle
+stays open; the moderator's after-release reads are also missing.
 
 ## What is verified, and what is not
 
 Verified in this repository's container:
 
 - The stub build (`-Px2f.nativeMonero=true`, NDK 26.1.10909125) compiles `-Werror` for all three ABIs and
-  exports exactly the 12 `Java_…` symbols `JniMoneroNativeBridge` declares.
+  exports exactly the 23 `Java_…` symbols `JniMoneroNativeBridge` declares (v3).
 - A host (x86_64 Linux) build of the stub loads in a JVM: `loadState()` is `Loaded` for v2, every v2 call
   resolves and answers `NOT_BUILT`; built with version 1 it is refused (`contract-version-mismatch`).
 - **The `X2F_HAVE_WALLET2` path against real wallet2, on the host.** monero v0.18.5.1 built for Linux
@@ -182,7 +249,41 @@ g++ -std=c++17 -shared -fPIC -DX2F_HAVE_WALLET2 -DAUTO_INITIALIZE_EASYLOGGINGPP 
 ANDROID_HOME=/opt/android-sdk gradle testDebugUnitTest -Px2f.nativeTestLibDir=<dir> --tests '*Wallet2JniSessionTest*'
 ```
 
-Without `-Px2f.nativeTestLibDir` that test is skipped (CI never has the library).
+Without `-Px2f.nativeTestLibDir` that test is skipped (CI never has the library). Add `--rerun` (or
+`--rerun-tasks`) when only the `.so` changed: Gradle does not track the library as a test input and otherwise
+reports the tests up to date without running them.
+
+- **v3 settlement against real wallet2 and a real `monerod --regtest`** (v0.18.5.1, host build). `Wallet2JniSettleTest`:
+  three host wallets make a 2-of-3, one coinbase output is mined to the escrow (plus 70 blocks for decoys and the
+  unlock), seller and buyer exchange multisig info, the seller builds a two-payout sweep, the buyer refuses a set
+  checked against another outcome, a tampered set and non-hex (all `payout-mismatch`, nothing signed), the C++
+  sign gate refuses forged inputs below Kotlin (see the recipe), then the buyer checks, signs and broadcasts; the tx is in the pool, then in a block, both wallets read balance 0 and `spentBy`, and a
+  payee's own wallet receives exactly its payout minus the fee.
+
+### Host regtest settlement test
+
+```
+monerod --regtest --offline --fixed-difficulty 1 --data-dir <tmp> --rpc-bind-ip 127.0.0.1 --rpc-bind-port 28181 \
+        --p2p-bind-port 28180 --zmq-rpc-bind-port 28182 --no-igd --non-interactive --detach
+ANDROID_HOME=/opt/android-sdk gradle testDebugUnitTest -Px2f.nativeTestLibDir=<dir> \
+        -Px2f.regtestDaemon=http://127.0.0.1:28181 --tests '*Wallet2JniSettleTest*' --rerun
+```
+
+A fresh regtest chain has too few outputs for a ring (`create_transactions_2`: "not enough outputs to use"); the
+test pre-mines to height 300 itself through `generateblocks`. By hand:
+
+```
+curl -s http://127.0.0.1:28181/json_rpc -d '{"jsonrpc":"2.0","id":"0","method":"generateblocks","params":{"amount_of_blocks":300,"wallet_address":"<any mainnet address>"}}'
+```
+
+The library for this test is the host build above with `-DX2F_ALLOW_REGTEST -DX2F_TEST_HOOKS` added: regtest
+wallets use network code 3 (`MoneroNetwork.REGTEST`), a MAINNET wallet that accepts the regtest hard forks as
+wallet2's own `--regtest` makes it, and only a library built with `X2F_ALLOW_REGTEST` accepts that code (the app's
+CMake build never defines it, so an app build refuses code 3 with `BAD_ARGUMENT`). `X2F_TEST_HOOKS` adds
+`Wallet2TestHooks.nativeTamperTxSet`, which rewrites a set's `change_dts` or `unlock_time` and re-encrypts it, so the
+test can show the C++ sign gate refusing forged sets on its own (`BAD_TX_SET`): destinations that differ from the
+hex, another escrow's wallet, another fee, `change_dts` at a payee (B1), a change amount, an unlock time.
+(`ninja -C monero/build/host daemon` builds monerod from the same tree.)
 
 Not verified: an **Android** (NDK) build of monero v0.18.5.1 and its dependencies for the three ABIs, linking it
 through `X2F_MONERO_DIR` (the layout in `CMakeLists.txt` is a proposal until such a build exists), and running

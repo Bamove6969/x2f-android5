@@ -1,4 +1,4 @@
-// JNI bridge for com.x2f.demo.core.escrow.JniMoneroNativeBridge, contract v2.
+// JNI bridge for com.x2f.demo.core.escrow.JniMoneroNativeBridge, contract v3 (v2 + settlement).
 //
 // Two builds of this file:
 //  - Default (-Px2f.nativeMonero=true without -Px2f.moneroDir): X2F_HAVE_WALLET2 is not defined and nothing
@@ -22,7 +22,12 @@
 //    epee::wipeable_string and the temporary buffer is wiped.
 //  - No C++ exception ever crosses JNI: every entry point catches everything.
 //  - Error codes: BAD_MULTISIG, NOT_READY, BAD_SAVED_SESSION, WALLET_NOT_OPEN, BAD_ARGUMENT, WALLET_ERROR,
-//    NOT_BUILT (mapped in Kotlin by nativeSessionError, NativeMultisigSession.kt).
+//    NOT_BUILT, and for the v3 settlement calls DAEMON_UNAVAILABLE, BAD_MULTISIG_INFO, BAD_TX_SET, BUILD_REFUSED,
+//    BUILD_FAILED, SIGN_REFUSED, TX_REJECTED (mapped in Kotlin by nativeSessionError and NativeMultisigSession).
+//  - v3: a wallet is offline until nativeWalletConnect gives it a daemon (setup never needs one). Settlement runs
+//    only on a finished 2-of-3 wallet. Every hex argument is bounded and strictly lower-case hex before wallet2
+//    sees it. A tx set is signed only after this file decoded it again and matched it to the payouts Kotlin
+//    checked (see nativeSignMultisigTxHex).
 
 #include <jni.h>
 
@@ -30,11 +35,15 @@
 #include <vector>
 
 #ifdef X2F_HAVE_WALLET2
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <list>
 #include <stdexcept>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 
 // wallet2.h first: serialization/binary_utils.h needs the serialization declarations it pulls in.
 #include "wallet/wallet2.h"
@@ -49,7 +58,7 @@
 namespace {
 
 // Must equal JniMoneroNativeBridge.CONTRACT_VERSION in Kotlin.
-constexpr jint X2F_MONERO_CONTRACT_VERSION = 2;
+constexpr jint X2F_MONERO_CONTRACT_VERSION = 3;
 
 constexpr const char* kNotBuiltMessage =
     "x2f_monero was built without wallet2; native Monero escrow is unavailable in this build";
@@ -83,7 +92,7 @@ jobjectArray err(JNIEnv* env, const char* code, const std::string& message) {
     return makeResult(env, {"ERR", code, asciiOnly(message)});
 }
 
-jobjectArray notBuilt(JNIEnv* env) { return err(env, "NOT_BUILT", kNotBuiltMessage); }
+[[maybe_unused]] jobjectArray notBuilt(JNIEnv* env) { return err(env, "NOT_BUILT", kNotBuiltMessage); }
 
 #ifdef X2F_HAVE_WALLET2
 
@@ -162,8 +171,14 @@ void wipe(std::string& s) {
 
 bool networkOf(jint code, cryptonote::network_type& out) {
     switch (code) {
-        case 0: out = cryptonote::MAINNET; return true;   // regtest wallets use the mainnet format too
+        case 0: out = cryptonote::MAINNET; return true;
         case 2: out = cryptonote::STAGENET; return true;
+#ifdef X2F_ALLOW_REGTEST
+        // v3, host test builds only (-DX2F_ALLOW_REGTEST; CMakeLists.txt never defines it, so an app build refuses
+        // code 3 as BAD_ARGUMENT): regtest (monerod --regtest), a MAINNET wallet as wallet2's own --regtest makes it
+        // (Session::regtest).
+        case 3: out = cryptonote::MAINNET; return true;
+#endif
         default: return false;
     }
 }
@@ -174,6 +189,7 @@ constexpr size_t kPeers = 2;  // 2-of-3: the two other signers
 struct Session {
     std::unique_ptr<tools::wallet2> wallet;
     epee::wipeable_string password;
+    bool regtest = false;  // network code 3: accepts a daemon whose hard forks all start at height 1
 };
 
 std::mutex g_lock;  // one wallet call at a time (Kotlin also serialises on one lane, invariant I15)
@@ -240,6 +256,7 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeWalletCreate(
         auto session = std::unique_ptr<Session>(new Session());
         if (!readString(env, walletId, id) || id.empty() || find(id) != nullptr) return err(env, "BAD_ARGUMENT", "wallet id");
         if (!networkOf(networkType, nettype)) return err(env, "BAD_ARGUMENT", "network");
+        session->regtest = networkType == 3;
         if (!readBytes(env, password, session->password) || session->password.empty()) return err(env, "BAD_ARGUMENT", "password");
         session->wallet = newWallet(nettype);
         session->wallet->generate("", session->password);
@@ -264,6 +281,7 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeWalletOpen(
         auto session = std::unique_ptr<Session>(new Session());
         if (!readString(env, walletId, id) || id.empty() || find(id) != nullptr) return err(env, "BAD_ARGUMENT", "wallet id");
         if (!networkOf(networkType, nettype)) return err(env, "BAD_ARGUMENT", "network");
+        session->regtest = networkType == 3;
         if (!readBytes(env, password, session->password) || session->password.empty()) return err(env, "BAD_ARGUMENT", "password");
         std::string keys, cache;
         if (!readBytes(env, keysData, keys) || !readBytes(env, cacheData, cache) || keys.empty() || cache.empty()) {
@@ -441,24 +459,714 @@ Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeMultisigAddress(JNIEnv
 #endif
 }
 
-// ── settlement (not implemented in v2: Android does not run the release protocol yet) ────────────
+}  // extern "C"
 
-// Decode only, never sign. A real implementation returns
-// ["OK", txCount, fee, unlockTime, changeAmount, inputSum, addr0, amt0, ...] for the exact hex.
-JNIEXPORT jobjectArray JNICALL
-Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeDescribeMultisigTxSet(
-    JNIEnv* env, jclass, jstring /*walletId*/, jstring /*unsignedTxHex*/) {
-    return notBuilt(env);
+// ── contract v3: settlement (export/import, build, describe, sign, submit, and the daemon reads) ──────────────
+//
+// The tx-set calls never trust the set: nativeDescribeMultisigTxSet reports what wallet2 decodes from the exact
+// hex (its construction data, cross-checked against the tx's own fee and this wallet's outputs), Kotlin checks
+// that against the outcome, and nativeSignMultisigTxHex decodes the same hex AGAIN here and refuses unless its
+// destinations equal the payouts Kotlin passed, before wallet2 signs that exact set.
+
+#ifdef X2F_HAVE_WALLET2
+namespace {
+
+constexpr size_t kMaxTxSetHex = 4u * 1024u * 1024u;       // MAX_TX_SET_HEX in NativeMultisigSession.kt
+constexpr size_t kMaxMultisigInfoHex = 2u * 1024u * 1024u;  // MAX_MULTISIG_INFO_HEX
+constexpr size_t kMaxDaemonAddress = 256;
+constexpr size_t kMaxIncoming = 1000;
+constexpr std::uint64_t kMaxRefreshBlocks = 5000;  // per nativeWalletRefresh call
+
+bool isOnion(const std::string& host) {
+    return host.size() >= 6 && host.compare(host.size() - 6, 6, ".onion") == 0;
 }
 
-// A real implementation must re-describe unsignedTxHex and refuse unless its destinations
-// equal payoutAddresses/payoutAtomicAmounts exactly, then sign that exact hex.
+bool isLoopback(const std::string& host) {
+    if (host == "localhost") return true;
+    // 127.0.0.0/8 as a dotted quad: "127." then three octets of 1 to 3 digits
+    if (host.compare(0, 4, "127.") != 0) return false;
+    int octets = 1, digits = 0;
+    for (size_t i = 4; i < host.size(); ++i) {
+        const char c = host[i];
+        if (c == '.') {
+            if (digits == 0) return false;
+            ++octets;
+            digits = 0;
+        } else if (c >= '0' && c <= '9' && digits < 3) {
+            ++digits;
+        } else {
+            return false;
+        }
+    }
+    return octets == 3 && digits > 0;
+}
+
+// http(s)://host[:port][/] (isDaemonAddress in NativeMultisigSession.kt). https sets https; http only for a
+// loopback host. A .onion host is refused either way: no SOCKS proxy is wired (wallet2 would resolve it through
+// the system resolver, which leaks the name and fails). Anything else is refused.
+bool daemonTransport(const std::string& address, bool& https) {
+    std::string rest;
+    if (address.compare(0, 8, "https://") == 0) {
+        https = true;
+        rest = address.substr(8);
+    } else if (address.compare(0, 7, "http://") == 0) {
+        https = false;
+        rest = address.substr(7);
+    } else {
+        return false;
+    }
+    if (!rest.empty() && rest.back() == '/') rest.pop_back();
+    std::string host = rest;
+    const size_t colon = rest.rfind(':');
+    if (colon != std::string::npos) {
+        const std::string port = rest.substr(colon + 1);
+        if (port.empty() || port.size() > 5 || !std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; })) return false;
+        host = rest.substr(0, colon);
+    }
+    if (host.empty()) return false;
+    for (char c : host) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return false;
+    }
+    if (isOnion(host)) return false;
+    return https || isLoopback(host);
+}
+
+bool readyTwoOfThree(Session& s) {
+    bool ready = false;
+    std::uint32_t threshold = 0, total = 0;
+    return s.wallet->multisig(&ready, &threshold, &total) && ready && threshold == kThreshold && total == kThreshold + 1;
+}
+
+// Lower-case hex of at most maxHex characters, decoded into out. Anything else is refused.
+bool fromHex(const std::string& hex, size_t maxHex, std::string& out) {
+    if (hex.empty() || hex.size() % 2 != 0 || hex.size() > maxHex) return false;
+    for (char c : hex) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return epee::string_tools::parse_hexstr_to_binbuff(hex, out);
+}
+
+bool isHashHex(const std::string& hex) {
+    if (hex.size() != 64) return false;
+    for (char c : hex) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+bool addU64(std::uint64_t a, std::uint64_t b, std::uint64_t& out) {
+    if (a > UINT64_MAX - b) return false;
+    out = a + b;
+    return true;
+}
+
+struct Described {
+    std::uint64_t fee = 0, unlockTime = 0, change = 0, inputSum = 0;
+    std::vector<std::pair<std::string, std::uint64_t>> dests;
+};
+
+// What one multisig tx set pays, decoded by wallet2 (load_multisig_tx: decrypted with the shared view key and
+// parsed), from the construction data the signers rebuild the tx from (sign_multisig_tx refuses a tx that does not
+// match it). Exactly one tx. The inputs must be outputs of this wallet (wallet2 indexes them in its own transfers)
+// that are unspent, and their amounts as this wallet knows them must be what the set claims. Every destination is
+// reported on its own (never merged), the change entry apart; the fee is inputs - outputs and must equal both the
+// set's own fee and the tx's rct fee. Returns an empty string, or why the set is refused.
+std::string describeSet(Session& s, const tools::wallet2::multisig_tx_set& set, Described& d) {
+    if (set.m_ptx.size() != 1) return "expected 1 transaction, got " + std::to_string(set.m_ptx.size());
+    const tools::wallet2::pending_tx& ptx = set.m_ptx[0];
+    const tools::wallet2::tx_construction_data& cd = ptx.construction_data;
+    if (cd.sources.empty() || cd.splitted_dsts.empty()) return "no inputs or no outputs";
+    std::uint64_t claimed = 0;
+    for (const auto& src : cd.sources) {
+        if (!addU64(claimed, src.amount, claimed)) return "input amounts overflow";
+    }
+    // Each input is bound to one distinct output of this wallet by its key image (wallet2 puts the key image of
+    // selected_transfers' output in sources[].multisig_kLRki.ki; sources keep the order they were picked in while
+    // selected_transfers is permuted into the tx's input order, so the two are matched by key image, not index),
+    // and the amount the set claims for it must be the amount this wallet holds there.
+    if (cd.selected_transfers.size() != cd.sources.size()) return "inputs differ from this wallet's outputs";
+    std::unordered_map<crypto::key_image, std::uint64_t> owned;
+    for (size_t idx : cd.selected_transfers) {
+        if (idx >= s.wallet->get_num_transfer_details()) return "an input is not an output of this wallet";
+        const tools::wallet2::transfer_details& td = s.wallet->get_transfer_details(idx);
+        if (td.m_spent) return "an input is already spent";
+        if (!owned.emplace(td.m_key_image, td.amount()).second) return "an output of this wallet is spent twice";
+    }
+    for (const auto& src : cd.sources) {
+        const auto it = owned.find(rct::rct2ki(src.multisig_kLRki.ki));
+        if (it == owned.end() || it->second != src.amount) return "inputs differ from this wallet's outputs";
+        owned.erase(it);
+    }
+    std::uint64_t out = 0;
+    for (const auto& dst : cd.splitted_dsts) {
+        if (!addU64(out, dst.amount, out)) return "output amounts overflow";
+    }
+    if (out > claimed) return "outputs exceed inputs";
+    const std::uint64_t fee = claimed - out;
+    if (ptx.fee != fee) return "the set's fee differs from inputs - outputs";
+    if (ptx.tx.version < 2 || ptx.tx.rct_signatures.txnFee != fee) return "the tx's fee differs from inputs - outputs";
+    // splitted_dsts ends with the change entry when there is change, or with a zero-amount dummy to this wallet when
+    // the tx has one destination (transfer_selected_rct): only that last entry is taken as change.
+    size_t n = cd.splitted_dsts.size();
+    const auto& last = cd.splitted_dsts.back();
+    if (n > 1 && last.addr == cd.change_dts.addr && last.amount == cd.change_dts.amount &&
+        last.is_subaddress == cd.change_dts.is_subaddress) {
+        --n;
+    }
+    // wallet2 derives every output whose address equals change_dts.addr as change, with the escrow's own view key
+    // (multisig_tx_builder_ringct compute_keys_for_destinations -> generate_output_ephemeral_keys): the payee would
+    // never see it. So no reported destination may share the change address. The honest change addresses are this
+    // wallet's own (change > 0), the all-zero address (no change, 2+ destinations) or a random dummy (no change,
+    // 1 destination); only the stripped last entry above may carry it.
+    for (size_t i = 0; i < n; ++i) {
+        if (cd.splitted_dsts[i].addr == cd.change_dts.addr) return "a destination is the change address";
+    }
+    d.fee = fee;
+    d.unlockTime = cd.unlock_time;
+    d.change = cd.change_dts.amount;
+    d.inputSum = claimed;
+    d.dests.clear();
+    for (size_t i = 0; i < n; ++i) {
+        const auto& dst = cd.splitted_dsts[i];
+        d.dests.emplace_back(cryptonote::get_account_address_as_str(s.wallet->nettype(), dst.is_subaddress, dst.addr), dst.amount);
+    }
+    return std::string();
+}
+
+// The daemon error classes of wallet2 (no answer, busy, refused RPC, a failed block/outs fetch).
+template <typename F>
+jobjectArray daemonGuard(JNIEnv* env, const char* failCode, F&& body) {
+    try {
+        return body();
+    } catch (const tools::error::wallet_rpc_error& e) {
+        return err(env, "DAEMON_UNAVAILABLE", e.what());
+    } catch (const tools::error::refresh_error& e) {
+        return err(env, "DAEMON_UNAVAILABLE", e.what());
+    } catch (const tools::error::get_outs_error& e) {
+        return err(env, "DAEMON_UNAVAILABLE", e.what());
+    } catch (const std::exception& e) {
+        return err(env, failCode, e.what());
+    }
+}
+
+}  // namespace
+#endif  // X2F_HAVE_WALLET2
+
+extern "C" {
+
+// wallet2::init(daemonAddress, no login, no proxy, 0, untrusted, TLS as below) and set_offline(false). OK fields:
+// none. A daemon that does not answer here is not an error: the calls that need it refuse (DAEMON_UNAVAILABLE).
+// TLS is never autodetected (autodetect falls back to plain text when the handshake fails): https:// requires TLS
+// verified against the system CAs with an RFC 2818 host name check (epee ssl_verification_t::system_ca), and
+// http:// is accepted only for a loopback host; .onion is refused (no Tor proxy is wired). caFile, when not
+// empty, is the PEM CA bundle OpenSSL's default verify paths read (SSL_CERT_FILE): an Android build has no OpenSSL
+// CA store of its own, so without one every https daemon fails the handshake (closed).
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeWalletConnect(
+    JNIEnv* env, jclass, jstring walletId, jstring daemonAddress, jstring caFile) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        std::string address, ca;
+        if (!readString(env, daemonAddress, address) || address.empty() || address.size() > kMaxDaemonAddress) {
+            return err(env, "BAD_ARGUMENT", "daemon address");
+        }
+        if (caFile != nullptr && (!readString(env, caFile, ca) || ca.size() > kMaxDaemonAddress || (!ca.empty() && ca[0] != '/'))) {
+            return err(env, "BAD_ARGUMENT", "CA file");
+        }
+        bool https = false;
+        if (!daemonTransport(address, https)) return err(env, "BAD_ARGUMENT", "daemon address: https, or http only to a loopback host (no .onion)");
+        // Written only when it changes (in practice once per process, under g_lock): setenv is not safe against a
+        // concurrent getenv on another thread, so it is not rewritten on every connect.
+        if (https && !ca.empty()) {
+            const char* current = std::getenv("SSL_CERT_FILE");
+            if ((current == nullptr || ca != current) && setenv("SSL_CERT_FILE", ca.c_str(), 1) != 0) return err(env, "BAD_ARGUMENT", "CA file");
+        }
+        const epee::net_utils::ssl_options_t tls{https ? epee::net_utils::ssl_support_t::e_ssl_support_enabled
+                                                       : epee::net_utils::ssl_support_t::e_ssl_support_disabled};
+        if (!s.wallet->init(address, boost::none, "", 0, false, tls)) return err(env, "DAEMON_UNAVAILABLE", "daemon address refused");
+        s.wallet->set_offline(false);
+        // Regtest only (as wallet2's own --regtest, wallet2::make_basic): its hard forks all start at height 1.
+        if (s.regtest) s.wallet->allow_mismatched_daemon_version(true);
+        // A wallet made offline starts scanning at a height estimated from the clock (wallet2 generate). On a chain
+        // shorter than that estimate (regtest) it would skip every block, so the start is lowered to 0 then. It is
+        // only ever lowered (more scanning, never a missed output).
+        std::string heightErr;
+        const std::uint64_t height = s.wallet->get_daemon_blockchain_height(heightErr);
+        if (heightErr.empty() && s.wallet->get_refresh_from_block_height() > height) s.wallet->set_refresh_from_block_height(0);
+        return ok(env, {});
+    });
+#else
+    (void)walletId; (void)daemonAddress; (void)caFile;
+    return notBuilt(env);
+#endif
+}
+
+// wallet2::refresh(false) (the pool included), at most kMaxRefreshBlocks blocks per call so one call holds the
+// wallet lane for a bounded scan. OK fields: none, and only once the wallet reached the daemon's height: a capped
+// scan is DAEMON_UNAVAILABLE ("still scanning", retried), never a partial balance. Any failure is
+// DAEMON_UNAVAILABLE (retried).
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeWalletRefresh(JNIEnv* env, jclass, jstring walletId) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        if (s.wallet->is_offline()) return err(env, "DAEMON_UNAVAILABLE", "no daemon connected");
+        std::uint64_t fetched = 0;
+        bool received = false;
+        try {
+            s.wallet->refresh(false, 0, fetched, received, true, true, kMaxRefreshBlocks);
+        } catch (const std::exception& e) {
+            return err(env, "DAEMON_UNAVAILABLE", e.what());
+        }
+        if (fetched >= kMaxRefreshBlocks) return err(env, "DAEMON_UNAVAILABLE", "still scanning");
+        return ok(env, {});
+    });
+#else
+    (void)walletId;
+    return notBuilt(env);
+#endif
+}
+
+// Local reads, no daemon: balance(0), unlocked_balance(0), the number of outputs this wallet holds (spent included:
+// an upper bound on a sweep's inputs), and the wallet's chain height. OK fields: those four, decimal.
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeWalletBalance(JNIEnv* env, jclass, jstring walletId) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        if (!readyTwoOfThree(s)) return err(env, "NOT_READY", "not a finished 2-of-3 multisig wallet");
+        return ok(env, {
+            std::to_string(s.wallet->balance(0, false)),
+            std::to_string(s.wallet->unlocked_balance(0, false)),
+            std::to_string(s.wallet->get_num_transfer_details()),
+            std::to_string(s.wallet->get_blockchain_current_height()),
+        });
+    });
+#else
+    (void)walletId;
+    return notBuilt(env);
+#endif
+}
+
+// Every tx paying account 0, confirmed (get_payments) and in the pool (get_unconfirmed_payments), summed per tx.
+// OK fields: count, then per tx: txHash, amount, confirmations, unlocked ("0"/"1"), height ("" in the pool).
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeIncomingTransfers(JNIEnv* env, jclass, jstring walletId) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        if (!readyTwoOfThree(s)) return err(env, "NOT_READY", "not a finished 2-of-3 multisig wallet");
+        struct In { std::uint64_t amount; std::uint64_t height; std::uint64_t unlockTime; bool pool; };
+        std::vector<std::pair<std::string, In>> rows;
+        auto add = [&](const std::string& hash, std::uint64_t amount, std::uint64_t height, std::uint64_t unlock, bool pool) -> bool {
+            for (auto& r : rows) {
+                if (r.first == hash) return addU64(r.second.amount, amount, r.second.amount);
+            }
+            rows.push_back({hash, In{amount, height, unlock, pool}});
+            return true;
+        };
+        std::list<std::pair<crypto::hash, tools::wallet2::payment_details>> confirmed;
+        s.wallet->get_payments(confirmed, 0, (std::uint64_t)-1, boost::optional<std::uint32_t>(0));
+        for (const auto& p : confirmed) {
+            if (!add(epee::string_tools::pod_to_hex(p.second.m_tx_hash), p.second.m_amount, p.second.m_block_height, p.second.m_unlock_time, false)) {
+                return err(env, "WALLET_ERROR", "incoming amounts overflow");
+            }
+        }
+        std::list<std::pair<crypto::hash, tools::wallet2::pool_payment_details>> pool;
+        s.wallet->get_unconfirmed_payments(pool, boost::optional<std::uint32_t>(0));
+        for (const auto& p : pool) {
+            if (!add(epee::string_tools::pod_to_hex(p.second.m_pd.m_tx_hash), p.second.m_pd.m_amount, 0, p.second.m_pd.m_unlock_time, true)) {
+                return err(env, "WALLET_ERROR", "incoming amounts overflow");
+            }
+        }
+        if (rows.size() > kMaxIncoming) return err(env, "WALLET_ERROR", "too many incoming transactions");
+        const std::uint64_t top = s.wallet->get_blockchain_current_height();
+        std::vector<std::string> fields{std::to_string(rows.size())};
+        for (const auto& r : rows) {
+            const bool pool = r.second.pool;
+            const std::uint64_t confirmations = (!pool && top > r.second.height) ? top - r.second.height : 0;
+            const bool unlocked = !pool && s.wallet->is_transfer_unlocked(r.second.unlockTime, r.second.height);
+            fields.push_back(r.first);
+            fields.push_back(std::to_string(r.second.amount));
+            fields.push_back(std::to_string(confirmations));
+            fields.push_back(unlocked ? "1" : "0");
+            fields.push_back(pool ? std::string() : std::to_string(r.second.height));
+        }
+        return ok(env, fields);
+    });
+#else
+    (void)walletId;
+    return notBuilt(env);
+#endif
+}
+
+// export_multisig(): this signer's partial key images and fresh nonces. OK fields: hex.
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeExportMultisigInfo(JNIEnv* env, jclass, jstring walletId) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        if (!readyTwoOfThree(s)) return err(env, "NOT_READY", "not a finished 2-of-3 multisig wallet");
+        const std::string info = s.wallet->export_multisig();
+        if (info.empty() || info.size() * 2 > kMaxMultisigInfoHex) return err(env, "WALLET_ERROR", "export of an unexpected size");
+        return ok(env, {epee::string_tools::buff_to_hex_nodelimer(info)});
+    });
+#else
+    (void)walletId;
+    return notBuilt(env);
+#endif
+}
+
+// import_multisig(peers) (wallet2 then refreshes). OK fields: the number of outputs updated. A peer info wallet2
+// refuses is BAD_MULTISIG_INFO; a daemon failure DAEMON_UNAVAILABLE.
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeImportMultisigInfos(
+    JNIEnv* env, jclass, jstring walletId, jobjectArray infosHex) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        std::vector<std::string> hexes;
+        if (!readStrings(env, infosHex, hexes)) return err(env, "BAD_ARGUMENT", "multisig infos");
+        if (!readyTwoOfThree(s)) return err(env, "NOT_READY", "not a finished 2-of-3 multisig wallet");
+        if (hexes.empty() || hexes.size() > kPeers) return err(env, "BAD_MULTISIG_INFO", "expected 1 or 2 multisig infos");
+        if (s.wallet->is_offline()) return err(env, "DAEMON_UNAVAILABLE", "no daemon connected");
+        std::vector<cryptonote::blobdata> blobs;
+        for (const auto& h : hexes) {
+            std::string blob;
+            if (!fromHex(h, kMaxMultisigInfoHex, blob)) return err(env, "BAD_MULTISIG_INFO", "a multisig info is not hex of a bounded size");
+            blobs.push_back(std::move(blob));
+        }
+        return daemonGuard(env, "BAD_MULTISIG_INFO", [&]() -> jobjectArray {
+            return ok(env, {std::to_string(s.wallet->import_multisig(blobs))});
+        });
+    });
+#else
+    (void)walletId; (void)infosHex;
+    return notBuilt(env);
+#endif
+}
+
+// create_transactions_2(destinations in this order, default ring, default priority, account 0, subtract the fee
+// from the given positions), then save_multisig_tx. OK fields: txSetHex, txKeyHex ("" when none), fee.
+// BUILD_REFUSED (wallet2 refused; the message says why, e.g. "destination amount is zero"), BUILD_FAILED (not
+// exactly one tx), DAEMON_UNAVAILABLE.
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeBuildMultisigTx(
+    JNIEnv* env, jclass, jstring walletId, jobjectArray addresses, jlongArray amounts, jintArray subtractFeeFrom) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        std::vector<std::string> addrs;
+        if (!readStrings(env, addresses, addrs) || amounts == nullptr || subtractFeeFrom == nullptr) return err(env, "BAD_ARGUMENT", "destinations");
+        const jsize n = env->GetArrayLength(amounts);
+        const jsize nSub = env->GetArrayLength(subtractFeeFrom);
+        if (addrs.empty() || addrs.size() > 16 || static_cast<size_t>(n) != addrs.size() || nSub < 1 || nSub > n) {
+            return err(env, "BAD_ARGUMENT", "destinations");
+        }
+        std::vector<jlong> amts(static_cast<size_t>(n));
+        std::vector<jint> subs(static_cast<size_t>(nSub));
+        env->GetLongArrayRegion(amounts, 0, n, amts.data());
+        env->GetIntArrayRegion(subtractFeeFrom, 0, nSub, subs.data());
+        if (clearPending(env)) return err(env, "BAD_ARGUMENT", "destinations");
+        if (!readyTwoOfThree(s)) return err(env, "NOT_READY", "not a finished 2-of-3 multisig wallet");
+        if (s.wallet->is_offline()) return err(env, "DAEMON_UNAVAILABLE", "no daemon connected");
+        std::vector<cryptonote::tx_destination_entry> dsts;
+        for (size_t i = 0; i < addrs.size(); ++i) {
+            cryptonote::address_parse_info info;
+            if (!cryptonote::get_account_address_from_str(info, s.wallet->nettype(), addrs[i]) || info.has_payment_id) {
+                return err(env, "BAD_ARGUMENT", "a payout is not a standard address or subaddress of this network");
+            }
+            if (amts[i] <= 0) return err(env, "BAD_ARGUMENT", "a payout amount is not positive");
+            dsts.emplace_back(addrs[i], static_cast<std::uint64_t>(amts[i]), info.address, info.is_subaddress);
+        }
+        tools::wallet2::unique_index_container subtract;
+        for (jint i : subs) {
+            if (i < 0 || i >= n || !subtract.insert(static_cast<std::uint32_t>(i)).second) return err(env, "BAD_ARGUMENT", "fee bearers");
+        }
+        return daemonGuard(env, "BUILD_REFUSED", [&]() -> jobjectArray {
+            std::vector<tools::wallet2::pending_tx> ptxs;
+            try {
+                ptxs = s.wallet->create_transactions_2(dsts, s.wallet->adjust_mixin(0), s.wallet->adjust_priority(0), {}, 0, {}, subtract);
+            } catch (const tools::error::zero_amount&) {
+                return err(env, "BUILD_REFUSED", "destination amount is zero");
+            }
+            if (ptxs.size() != 1) return err(env, "BUILD_FAILED", "expected 1 transaction, got " + std::to_string(ptxs.size()));
+            const tools::wallet2::pending_tx& ptx = ptxs[0];
+            std::string txKey;
+            if (ptx.tx_key != crypto::null_skey) {
+                txKey = epee::string_tools::pod_to_hex(unwrap(unwrap(ptx.tx_key)));
+                for (const auto& k : ptx.additional_tx_keys) txKey += epee::string_tools::pod_to_hex(unwrap(unwrap(k)));
+            }
+            const std::uint64_t fee = ptx.fee;
+            const std::string set = s.wallet->save_multisig_tx(ptxs);
+            if (set.empty() || set.size() * 2 > kMaxTxSetHex) {
+                wipe(txKey);
+                return err(env, "BUILD_FAILED", "no multisig tx set of a bounded size");
+            }
+            jobjectArray out = ok(env, {epee::string_tools::buff_to_hex_nodelimer(set), txKey, std::to_string(fee)});
+            wipe(txKey);
+            return out;
+        });
+    });
+#else
+    (void)walletId; (void)addresses; (void)amounts; (void)subtractFeeFrom;
+    return notBuilt(env);
+#endif
+}
+
+// Decode only, never sign: ["OK", txCount, fee, unlockTime, changeAmount, inputSum, addr0, amt0, ...] for the exact
+// hex (describeSet). BAD_TX_SET for a set that does not decode, is not exactly one tx, or does not add up.
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeDescribeMultisigTxSet(
+    JNIEnv* env, jclass, jstring walletId, jstring unsignedTxHex) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        std::string hex, blob;
+        if (!readString(env, unsignedTxHex, hex)) return err(env, "BAD_ARGUMENT", "tx set");
+        if (!readyTwoOfThree(s)) return err(env, "NOT_READY", "not a finished 2-of-3 multisig wallet");
+        if (!fromHex(hex, kMaxTxSetHex, blob)) return err(env, "BAD_TX_SET", "the tx set is not hex of a bounded size");
+        tools::wallet2::multisig_tx_set set;
+        bool loaded = false;
+        try {
+            loaded = s.wallet->load_multisig_tx(blob, set);
+        } catch (const std::exception& e) {
+            return err(env, "BAD_TX_SET", e.what());
+        }
+        if (!loaded) return err(env, "BAD_TX_SET", "the tx set does not decode");
+        Described d;
+        const std::string why = describeSet(s, set, d);
+        if (!why.empty()) return err(env, "BAD_TX_SET", why);
+        std::vector<std::string> fields{"1", std::to_string(d.fee), std::to_string(d.unlockTime), std::to_string(d.change), std::to_string(d.inputSum)};
+        for (const auto& dst : d.dests) {
+            fields.push_back(dst.first);
+            fields.push_back(std::to_string(dst.second));
+        }
+        return ok(env, fields);
+    });
+#else
+    (void)walletId; (void)unsignedTxHex;
+    return notBuilt(env);
+#endif
+}
+
+// Signs exactly unsignedTxHex, only when this wallet is escrowAddress's and wallet2's own decode of that hex
+// (describeSet) has no change, no unlock time, no paid output to the change address, the fee feeAtomic, inputs equal
+// to the payouts plus that fee, and destinations that equal payoutAddresses/payoutAtomicAmounts as a multiset. OK fields: signedTxHex (save_multisig_tx of the signed set), txHash. BAD_TX_SET when it does not
+// match; SIGN_REFUSED when wallet2 refuses to sign (stale nonces, already signed, ...).
 JNIEXPORT jobjectArray JNICALL
 Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeSignMultisigTxHex(
-    JNIEnv* env, jclass, jstring /*walletId*/, jstring /*escrowAddress*/,
-    jstring /*unsignedTxHex*/, jobjectArray /*payoutAddresses*/,
-    jlongArray /*payoutAtomicAmounts*/) {
+    JNIEnv* env, jclass, jstring walletId, jstring escrowAddress,
+    jstring unsignedTxHex, jobjectArray payoutAddresses,
+    jlongArray payoutAtomicAmounts, jlong feeAtomic) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        std::string escrow, hex, blob;
+        std::vector<std::string> addrs;
+        if (!readString(env, escrowAddress, escrow) || !readString(env, unsignedTxHex, hex) ||
+            !readStrings(env, payoutAddresses, addrs) || payoutAtomicAmounts == nullptr) {
+            return err(env, "BAD_ARGUMENT", "sign arguments");
+        }
+        const jsize n = env->GetArrayLength(payoutAtomicAmounts);
+        if (addrs.empty() || static_cast<size_t>(n) != addrs.size()) return err(env, "BAD_ARGUMENT", "payouts");
+        std::vector<jlong> amts(static_cast<size_t>(n));
+        env->GetLongArrayRegion(payoutAtomicAmounts, 0, n, amts.data());
+        if (clearPending(env)) return err(env, "BAD_ARGUMENT", "payouts");
+        if (!readyTwoOfThree(s)) return err(env, "NOT_READY", "not a finished 2-of-3 multisig wallet");
+        if (s.wallet->get_address_as_str() != escrow) return err(env, "BAD_TX_SET", "this wallet is not that escrow's");
+        if (!fromHex(hex, kMaxTxSetHex, blob)) return err(env, "BAD_TX_SET", "the tx set is not hex of a bounded size");
+        tools::wallet2::multisig_tx_set set;
+        bool loaded = false;
+        try {
+            loaded = s.wallet->load_multisig_tx(blob, set);
+        } catch (const std::exception& e) {
+            return err(env, "BAD_TX_SET", e.what());
+        }
+        if (!loaded) return err(env, "BAD_TX_SET", "the tx set does not decode");
+        Described d;
+        const std::string why = describeSet(s, set, d);
+        if (!why.empty()) return err(env, "BAD_TX_SET", why);
+        if (d.change != 0 || d.unlockTime != 0) return err(env, "BAD_TX_SET", "change output or unlock time");
+        // Again here, on the set as it is signed (describeSet checks the same on what it reports): no output that
+        // carries an amount may go to the change address, which wallet2 would derive with the escrow's view key.
+        const auto& cd = set.m_ptx[0].construction_data;
+        for (const auto& dst : cd.splitted_dsts) {
+            if (dst.amount != 0 && dst.addr == cd.change_dts.addr) return err(env, "BAD_TX_SET", "a payout goes to the change address");
+        }
+        if (feeAtomic <= 0 || d.fee != static_cast<std::uint64_t>(feeAtomic)) return err(env, "BAD_TX_SET", "the fee differs from the checked fee");
+        std::vector<std::pair<std::string, std::uint64_t>> expected;
+        // From the checked fee, not the decoded one: inputs must be the checked payouts plus the checked fee.
+        std::uint64_t expectedIn = static_cast<std::uint64_t>(feeAtomic);
+        for (size_t i = 0; i < addrs.size(); ++i) {
+            if (amts[i] <= 0) return err(env, "BAD_ARGUMENT", "a payout amount is not positive");
+            expected.emplace_back(addrs[i], static_cast<std::uint64_t>(amts[i]));
+            if (!addU64(expectedIn, static_cast<std::uint64_t>(amts[i]), expectedIn)) return err(env, "BAD_ARGUMENT", "payouts overflow");
+        }
+        if (d.inputSum != expectedIn) return err(env, "BAD_TX_SET", "the inputs are not the checked payouts plus the fee");
+        std::vector<std::pair<std::string, std::uint64_t>> got = d.dests;
+        std::sort(expected.begin(), expected.end());
+        std::sort(got.begin(), got.end());
+        if (got != expected) return err(env, "BAD_TX_SET", "the tx set does not pay exactly the checked payouts");
+        std::vector<crypto::hash> txids;
+        try {
+            if (!s.wallet->sign_multisig_tx(set, txids)) return err(env, "SIGN_REFUSED", "wallet2 did not sign");
+        } catch (const std::exception& e) {
+            return err(env, "SIGN_REFUSED", e.what());
+        }
+        if (txids.size() != 1) return err(env, "SIGN_REFUSED", "signing gave no single complete tx");
+        const std::string signedSet = s.wallet->save_multisig_tx(set);
+        if (signedSet.empty() || signedSet.size() * 2 > kMaxTxSetHex) return err(env, "WALLET_ERROR", "no signed tx set of a bounded size");
+        return ok(env, {epee::string_tools::buff_to_hex_nodelimer(signedSet), epee::string_tools::pod_to_hex(txids[0])});
+    });
+#else
+    (void)walletId; (void)escrowAddress; (void)unsignedTxHex; (void)payoutAddresses; (void)payoutAtomicAmounts; (void)feeAtomic;
     return notBuilt(env);
+#endif
+}
+
+// submit_multisig: a set signed by the threshold, exactly one tx, commit_tx (sendrawtransaction). OK fields: txHash.
+// BAD_TX_SET, TX_REJECTED (the daemon refused it), DAEMON_UNAVAILABLE.
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeSubmitMultisigTxHex(
+    JNIEnv* env, jclass, jstring walletId, jstring signedTxHex) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        std::string hex, blob;
+        if (!readString(env, signedTxHex, hex)) return err(env, "BAD_ARGUMENT", "signed tx set");
+        if (!readyTwoOfThree(s)) return err(env, "NOT_READY", "not a finished 2-of-3 multisig wallet");
+        if (s.wallet->is_offline()) return err(env, "DAEMON_UNAVAILABLE", "no daemon connected");
+        if (!fromHex(hex, kMaxTxSetHex, blob)) return err(env, "BAD_TX_SET", "the signed set is not hex of a bounded size");
+        tools::wallet2::multisig_tx_set set;
+        bool loaded = false;
+        try {
+            loaded = s.wallet->load_multisig_tx(blob, set);
+        } catch (const std::exception& e) {
+            return err(env, "BAD_TX_SET", e.what());
+        }
+        if (!loaded) return err(env, "BAD_TX_SET", "the signed set does not decode");
+        if (set.m_signers.size() < kThreshold) return err(env, "BAD_TX_SET", "not signed by enough signers");
+        if (set.m_ptx.size() != 1) return err(env, "BAD_TX_SET", "expected 1 transaction");
+        try {
+            s.wallet->commit_tx(set.m_ptx[0]);
+        } catch (const tools::error::tx_rejected& e) {
+            return err(env, "TX_REJECTED", e.what());
+        } catch (const tools::error::wallet_rpc_error& e) {
+            return err(env, "DAEMON_UNAVAILABLE", e.what());
+        }
+        return ok(env, {epee::string_tools::pod_to_hex(cryptonote::get_transaction_hash(set.m_ptx[0].tx))});
+    });
+#else
+    (void)walletId; (void)signedTxHex;
+    return notBuilt(env);
+#endif
+}
+
+// monerod json_rpc get_fee_estimate (10 grace blocks), as the web reads it. OK fields: fee (low, per byte),
+// normal (fees[1], "" when the daemon gives no per-priority fees), quantizationMask.
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeFeeEstimate(JNIEnv* env, jclass, jstring walletId) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        if (s.wallet->is_offline()) return err(env, "DAEMON_UNAVAILABLE", "no daemon connected");
+        cryptonote::COMMAND_RPC_GET_BASE_FEE_ESTIMATE::request req = AUTO_VAL_INIT(req);
+        cryptonote::COMMAND_RPC_GET_BASE_FEE_ESTIMATE::response res = AUTO_VAL_INIT(res);
+        req.grace_blocks = 10;
+        if (!s.wallet->invoke_http_json_rpc("/json_rpc", "get_fee_estimate", req, res) || res.status != CORE_RPC_STATUS_OK) {
+            return err(env, "DAEMON_UNAVAILABLE", "fee estimate: no OK answer");
+        }
+        return ok(env, {std::to_string(res.fee), res.fees.size() >= 2 ? std::to_string(res.fees[1]) : std::string(), std::to_string(res.quantization_mask)});
+    });
+#else
+    (void)walletId;
+    return notBuilt(env);
+#endif
+}
+
+// monerod /gettransactions for one hash, read as the web's txPlaceOf: "block" (with its height) only for that hash
+// out of the pool at a height > 0, "pool", "none" only when the daemon names it missed. Anything else is
+// DAEMON_UNAVAILABLE. OK fields: status, height ("" unless block).
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeTxStatus(JNIEnv* env, jclass, jstring walletId, jstring txHash) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        std::string hash;
+        if (!readString(env, txHash, hash) || !isHashHex(hash)) return err(env, "BAD_ARGUMENT", "tx hash");
+        if (s.wallet->is_offline()) return err(env, "DAEMON_UNAVAILABLE", "no daemon connected");
+        cryptonote::COMMAND_RPC_GET_TRANSACTIONS::request req = AUTO_VAL_INIT(req);
+        cryptonote::COMMAND_RPC_GET_TRANSACTIONS::response res = AUTO_VAL_INIT(res);
+        req.txs_hashes.push_back(hash);
+        req.decode_as_json = false;
+        req.prune = true;
+        if (!s.wallet->invoke_http_json("/gettransactions", req, res) || res.status != CORE_RPC_STATUS_OK) {
+            return err(env, "DAEMON_UNAVAILABLE", "tx lookup: no OK answer");
+        }
+        for (const auto& e : res.txs) {
+            if (e.tx_hash != hash) continue;
+            if (e.in_pool) return ok(env, {"pool", ""});
+            if (e.block_height > 0) return ok(env, {"block", std::to_string(e.block_height)});
+            return err(env, "DAEMON_UNAVAILABLE", "tx lookup: the tx is neither in the pool nor in a block");
+        }
+        for (const auto& m : res.missed_tx) {
+            if (m == hash) return ok(env, {"none", ""});
+        }
+        return err(env, "DAEMON_UNAVAILABLE", "tx lookup: the answer does not name the tx");
+    });
+#else
+    (void)walletId; (void)txHash;
+    return notBuilt(env);
+#endif
+}
+
+// Whether this wallet records txHash as a confirmed outgoing tx of account 0 (get_payments_out: a tx that spent
+// this wallet's outputs). Local. OK fields: "0"/"1".
+JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_core_escrow_JniMoneroNativeBridge_nativeSpentBy(JNIEnv* env, jclass, jstring walletId, jstring txHash) {
+#ifdef X2F_HAVE_WALLET2
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        std::string hash;
+        if (!readString(env, txHash, hash) || !isHashHex(hash)) return err(env, "BAD_ARGUMENT", "tx hash");
+        if (!readyTwoOfThree(s)) return err(env, "NOT_READY", "not a finished 2-of-3 multisig wallet");
+        std::list<std::pair<crypto::hash, tools::wallet2::confirmed_transfer_details>> out;
+        s.wallet->get_payments_out(out, 0, (std::uint64_t)-1, boost::optional<std::uint32_t>(0));
+        for (const auto& p : out) {
+            if (epee::string_tools::pod_to_hex(p.first) == hash) return ok(env, {"1"});
+        }
+        return ok(env, {"0"});
+    });
+#else
+    (void)walletId; (void)txHash;
+    return notBuilt(env);
+#endif
 }
 
 }  // extern "C"
+
+#if defined(X2F_HAVE_WALLET2) && defined(X2F_TEST_HOOKS)
+// ── host tests only (-DX2F_TEST_HOOKS; CMakeLists.txt never defines it) ──────────────────────────────────────────
+// Rewrites one field of a tx set's construction data and re-encrypts it with the wallet's view key (as any holder
+// of the escrow's shared view key can), so the opt-in regtest tests can show the sign gate refuses a forged set.
+// modes: "change-to-first-dest" (change_dts = the first destination's address, amount 0: the B1 attack),
+// "change-amount" (change_dts.amount = 1), "unlock-time" (unlock_time = 10), "source-key-image" (the first input
+// names another key image than the output it spends). OK fields: the tampered hex.
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_x2f_demo_Wallet2TestHooks_nativeTamperTxSet(JNIEnv* env, jclass, jstring walletId, jstring unsignedTxHex, jstring mode) {
+    return withSession(env, walletId, [&](Session& s) -> jobjectArray {
+        std::string hex, blob, how;
+        if (!readString(env, unsignedTxHex, hex) || !readString(env, mode, how) || !fromHex(hex, kMaxTxSetHex, blob)) {
+            return err(env, "BAD_ARGUMENT", "tamper arguments");
+        }
+        tools::wallet2::multisig_tx_set set;
+        if (!s.wallet->load_multisig_tx(blob, set) || set.m_ptx.size() != 1) return err(env, "BAD_TX_SET", "does not decode");
+        auto& cd = set.m_ptx[0].construction_data;
+        if (how == "change-to-first-dest") {
+            cd.change_dts.addr = cd.splitted_dsts.at(0).addr;
+            cd.change_dts.is_subaddress = cd.splitted_dsts.at(0).is_subaddress;
+            cd.change_dts.amount = 0;
+        } else if (how == "change-amount") {
+            cd.change_dts.amount = 1;
+        } else if (how == "unlock-time") {
+            cd.unlock_time = 10;
+        } else if (how == "source-key-image") {
+            cd.sources.at(0).multisig_kLRki.ki = rct::identity();
+        } else {
+            return err(env, "BAD_ARGUMENT", "mode");
+        }
+        const std::string out = s.wallet->save_multisig_tx(set);
+        if (out.empty()) return err(env, "WALLET_ERROR", "save");
+        return ok(env, {epee::string_tools::buff_to_hex_nodelimer(out)});
+    });
+}
+#endif
