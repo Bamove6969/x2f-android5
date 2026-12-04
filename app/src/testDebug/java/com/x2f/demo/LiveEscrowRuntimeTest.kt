@@ -2118,6 +2118,95 @@ class LiveEscrowRuntimeTest {
         assertEquals("buyer-cancel", buyer.record()!!.intent!!.kind)
     }
 
+    /**
+     * The queued-save race for any tap: [device]'s write of a run record holding [marker] (the tap's own save) is held
+     * and then fails once; meanwhile the run's own save is queued on its lock, and [TradeEscrowRun.tapSaveFailedGate]
+     * lets it run as soon as the failed save lets go of the lock. Returns the tap's failure; the hooks are cleared.
+     */
+    private suspend fun CoroutineScope.queuedSaveBehindAFailedTap(device: Device, run: TradeEscrowRun, marker: String, action: EscrowRunAction): Throwable? {
+        val runKey = EscrowRunStore.KEY_PREFIX + code
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val failing = java.util.concurrent.atomic.AtomicBoolean()
+        device.vault.beforeWrite = { k, v ->
+            if (k == runKey && marker in v && failing.compareAndSet(false, true)) {
+                entered.countDown()
+                release.await(20, java.util.concurrent.TimeUnit.SECONDS)
+                throw java.io.IOException("write failed")
+            }
+        }
+        val queuedDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        run.tapSaveFailedGate = { queuedDone.await() }
+        try {
+            val tap = kotlinx.coroutines.CompletableDeferred<Throwable?>()
+            launch(Dispatchers.Default) { tap.complete(runCatching { run.act(action) }.exceptionOrNull()) }
+            until("the tap's save is under way") { entered.count == 0L }
+            launch(Dispatchers.Default) {
+                saveRun(run)
+                queuedDone.complete(Unit)
+            }
+            release.countDown()
+            val failure = tap.await()
+            assertTrue("the queued save ran", queuedDone.isCompleted)
+            return failure
+        } finally {
+            run.tapSaveFailedGate = null
+            device.vault.beforeWrite = null
+        }
+    }
+
+    @Test
+    fun aSaveQueuedBehindAFailedPaidSaveNeverStoresIvePaid() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        state = "secured"
+        releasable = true
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        val failure = queuedSaveBehindAFailedTap(buyer, b, "\"paidSeen\":true", EscrowRunAction.Paid(maxFiat))
+        assertEquals("not-saved", (failure as? EscrowRunRefused)?.reason)
+        // Neither the queued save nor the restored record's save stored the tap: no paid, no fixed amount.
+        fun unpaid() {
+            val r = buyer.record()!!
+            assertFalse(r.paidSeen)
+            assertNull(r.acceptedAtomic)
+            assertNull(r.releaseBoundAtomic)
+            assertFalse(b.status.value.paidRecorded)
+        }
+        unpaid()
+        delay(400)
+        unpaid()
+        // trade.paid never left: the seller fixed nothing.
+        assertNull(seller.record()?.acceptedAtomic)
+        // Once the disk is back, the same tap is saved and sent.
+        b.act(EscrowRunAction.Paid(maxFiat))
+        assertTrue(buyer.record()!!.paidSeen)
+        assertEquals(take.toString(), buyer.record()!!.acceptedAtomic)
+        until("seller fixed the buyer's signed amount") { seller.record()?.acceptedAtomic == take.toString() }
+    }
+
+    @Test
+    fun aSaveQueuedBehindAFailedReleaseSaveNeverStoresTheRelease() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (_, s, _) = setUp(buyer, seller)
+        state = "secured"
+        fun noRelease() {
+            assertFalse(seller.record()!!.intent?.let { it.kind == "release" && !it.auto } ?: false)
+            assertNull(s.status.value.intentKind)
+        }
+        noRelease()
+        val failure = queuedSaveBehindAFailedTap(seller, s, "\"kind\":\"release\"", EscrowRunAction.Release)
+        assertEquals("not-saved", (failure as? EscrowRunRefused)?.reason)
+        noRelease()
+        delay(400)
+        noRelease()
+        // Once the disk is back, the same tap is saved.
+        s.act(EscrowRunAction.Release)
+        assertEquals("release", seller.record()!!.intent!!.kind)
+        assertFalse(seller.record()!!.intent!!.auto)
+    }
+
     @Test
     fun acceptingAMutualCancelIsSavedFirstAndBuiltOnlyOnceTheTradeSettlesAsOne() = bounded {
         val buyer = Device(ChatRole.BUYER)

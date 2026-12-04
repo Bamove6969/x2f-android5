@@ -1891,14 +1891,15 @@ class TradeEscrowRun internal constructor(
                 loadView()
                 val v = view ?: throw EscrowRunRefused("not-loaded")
                 if (!viewSupports("release", v)) throw EscrowRunRefused("wrong-state")
-                val before = current()
-                mutate { it.copy(intent = IntentRecord("release", null, done = false, auto = false)) }
+                val before = current().intent
+                val tap = IntentRecord("release", null, done = false, auto = false)
+                mutate { it.copy(intent = tap) }
                 try {
-                    persist()
+                    // On a failed save only the intent this tap set goes back, before any queued save can store it.
+                    persistTap { r -> if (r.intent === tap) r.copy(intent = before) else r }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    mutate { before }
                     throw EscrowRunRefused("not-saved")
                 }
                 tickLocked()
@@ -1948,7 +1949,9 @@ class TradeEscrowRun internal constructor(
                 if (r.releaseRebindRefused) throw EscrowRunRefused("amount-changed")
                 // Review M1: after any rebind, the party must also say it is committed to nothing.
                 if (r.releaseRebound && !partyUncommitted()) throw EscrowRunRefused("amount-changed")
-                mutate {
+                // Web act `save()`: the fields this tap sets, as they were right before it (restored on a failed save).
+                val prior = current()
+                val mine = mutate {
                     it.copy(
                         acceptedAtomic = it.acceptedAtomic ?: amount.toString(),
                         paidSeen = true,
@@ -1960,11 +1963,19 @@ class TradeEscrowRun internal constructor(
                     )
                 }
                 try {
-                    persist() // fixed before the signal leaves
+                    // Fixed before the signal leaves. On a failed save each field this tap set goes back to its value
+                    // before the tap, unless someone else changed it meanwhile, before any queued save can store it.
+                    persistTap { cur ->
+                        cur.copy(
+                            intent = if (cur.intent === mine.intent) prior.intent else cur.intent,
+                            paidSeen = if (cur.paidSeen == mine.paidSeen) prior.paidSeen else cur.paidSeen,
+                            acceptedAtomic = if (cur.acceptedAtomic == mine.acceptedAtomic) prior.acceptedAtomic else cur.acceptedAtomic,
+                            releaseBoundAtomic = if (cur.releaseBoundAtomic == mine.releaseBoundAtomic) prior.releaseBoundAtomic else cur.releaseBoundAtomic,
+                        )
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    mutate { r }
                     throw EscrowRunRefused("not-saved")
                 }
                 try {
