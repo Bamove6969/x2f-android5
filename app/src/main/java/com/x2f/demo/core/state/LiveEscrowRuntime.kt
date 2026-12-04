@@ -427,6 +427,8 @@ class TradeEscrowRun internal constructor(
     @Volatile private var afterRefund: Restitution? = null
     @Volatile private var afterRefundAskedAt: Long? = null
     @Volatile private var refusal: String? = null
+    /** Web priorHanded: resumePrior handed the saved prior release to this run's party (once per run). */
+    @Volatile private var priorHanded = false
 
     /** Web `this.instructions`: the last check of the view's payment instructions; null while the view has none. */
     @Volatile private var instructions: InstructionsCheck? = null
@@ -845,6 +847,8 @@ class TradeEscrowRun internal constructor(
             }
         }
         if (fixPending()) changed = true
+        if (priorTaken()) changed = true
+        resumePrior()
         val outcomeKey = current().intent?.outcome?.toOutcome()?.let(::key)
         refusal = refusalFor(v)
             ?: (if (payoutUnconfirmed()) "payout-not-confirmed" else null)
@@ -870,15 +874,29 @@ class TradeEscrowRun internal constructor(
             val ctx = context(f.balance, refundOnly = i.kind != "release")
             var o = ctx?.let { EscrowSettlePolicy.outcomeFor(kindOf(i.kind) ?: return@let null, it) }
             if (o != null && ctx != null && i.kind == "release") {
-                // I1: a release is bound to the amount of the first release ever handed over.
-                val bound = current().releaseBoundAtomic
-                val amount = ctx.deal.amountAtomic.toString()
-                if (bound == null) {
-                    mutate { it.copy(releaseBoundAtomic = amount) }
+                // I1: a release is bound to the amount of the first release ever handed over; another amount is
+                // refused, whatever the intents did in between.
+                val bound = EscrowRunStore.big(current().releaseBoundAtomic)
+                val amount = BigInteger.valueOf(ctx.deal.amountAtomic)
+                if (bound != null && amount != bound && mayRebindUp(v, bound, amount)) {
+                    // Gap 2: growth before paid moves the bound up; saved below, with the prior bound and outcome,
+                    // before the party gets the new outcome (I8, review M2).
+                    mutate {
+                        it.copy(
+                            releasePrior = ReleasePriorRecord(bound.toString(), it.intent!!.outcome!!),
+                            releaseBoundAtomic = amount.toString(),
+                            releaseRebound = true,
+                        )
+                    }
                     changed = true
-                } else if (bound != amount) {
+                } else if (bound != null && amount != bound) {
                     o = null
-                    refusal = "amount-changed"
+                    // Review m6: a bound above this device's own size is out of range, not a changed amount.
+                    val r2 = current()
+                    refusal = if (role == ChatRole.BUYER && r2.acceptedAtomic == null && bound > BigInteger(r2.sizeAtomic)) "amount-out-of-range" else "amount-changed"
+                } else if (bound == null) {
+                    mutate { it.copy(releaseBoundAtomic = amount.toString()) }
+                    changed = true
                 }
             }
             if (o != null && key(o) != i.outcome?.toOutcome()?.let(::key)) {
@@ -895,12 +913,14 @@ class TradeEscrowRun internal constructor(
 
     /**
      * Web deviceAcceptedAmount: the amount this device accepts (the release bound, else the amount it fixed, else the
-     * API's amount only within [take, its own escrow-funded size]); null for none. Android runs no growth rebind, so
-     * the bound is [EscrowRunRecord.releaseBoundAtomic].
+     * API's amount only within [take, its own escrow-funded size]); null for none. The bound is [effectiveBound]: the
+     * one before an untaken rebind. A rebind the party refused: it is committed to an earlier release whose amount
+     * this device no longer knows, so no sum is shown and no tap is taken (gap 2).
      */
     private fun deviceAcceptedAmount(): BigInteger? {
         val r = current()
-        EscrowRunStore.big(r.releaseBoundAtomic)?.let { bound ->
+        if (r.releaseRebindRefused) return null
+        effectiveBound()?.let { bound ->
             if (role == ChatRole.BUYER && r.acceptedAtomic == null && bound > BigInteger(r.sizeAtomic)) return null
             return bound
         }
@@ -1310,14 +1330,17 @@ class TradeEscrowRun internal constructor(
     }
 
     /** Web settle(): the one place this device hands an outcome to its party, through cosignPolicy over exactly what it pays. */
-    private suspend fun settle(o: Outcome) {
+    private suspend fun settle(o: Outcome, approvedPrior: Boolean = false) {
         val c = channel ?: return
         val k = key(o)
         synchronized(inflight) { if (k in inflight || k in refused || k in exhausted || k in unbuildable) return }
-        val refundAddress = if (role == ChatRole.SELLER) confirmed.ownAddress else attested?.terms?.sellerRefund
-        val refundShaped = o.to.size == 1 && o.to[0].address == refundAddress
-        val ctx = context(o.to.fold(BigInteger.ZERO) { s, p -> s + p.amountAtomic }, refundShaped, o.builder == ChatRole.MOD) ?: return
-        if (!EscrowSettlePolicy.cosignPolicy(ctx, o)) return
+        // `approvedPrior` only from resumePrior (review M2): an outcome the policy passed when it was first handed over.
+        if (!approvedPrior) {
+            val refundAddress = if (role == ChatRole.SELLER) confirmed.ownAddress else attested?.terms?.sellerRefund
+            val refundShaped = o.to.size == 1 && o.to[0].address == refundAddress
+            val ctx = context(o.to.fold(BigInteger.ZERO) { s, p -> s + p.amountAtomic }, refundShaped, o.builder == ChatRole.MOD) ?: return
+            if (!EscrowSettlePolicy.cosignPolicy(ctx, o)) return
+        }
         synchronized(inflight) { inflight += k }
         val pending: Deferred<String?> = try {
             c.settle(o)
@@ -1341,7 +1364,13 @@ class TradeEscrowRun internal constructor(
                 synchronized(inflight) { inflight -= k }
                 when {
                     e.code == PartyError.UNBUILDABLE -> synchronized(inflight) { unbuildable += k }.also { refusal = "release-unbuildable" }
-                    e.code == PartyError.BAD_OUTCOME && e.message?.contains("already signed") == true -> synchronized(inflight) { refused += k }
+                    e.code == PartyError.BAD_OUTCOME && e.message?.contains("already signed") == true -> {
+                        synchronized(inflight) { refused += k }
+                        tickLock.withLock {
+                            rebindRefused(o)
+                            rulingRefused(o)
+                        }
+                    }
                     e.code == PartyError.BAD_OUTCOME && e.message?.contains("used up") == true -> synchronized(inflight) { exhausted += k }.also { refusal = "attempts-exhausted" }
                     e.code == PartyError.BAD_OUTCOME || e.code == PartyError.STOPPED -> Unit
                     else -> if (!halted) fail("escrow-failed", retryable = e.code !in INTEGRITY)
@@ -1431,7 +1460,109 @@ class TradeEscrowRun internal constructor(
         return if (inRange(va, r)) va else null
     }
 
-    private fun acceptedAmount(v: TradeViewDto): BigInteger? = if (current().paidRefused) null else rulingAmount(v)
+    private fun acceptedAmount(v: TradeViewDto): BigInteger? = current().let { r -> if (r.paidRefused || r.releaseRebindRefused) null else rulingAmount(v) }
+
+    // ── gap 2: the buyer's growth rebind before paid (web mayRebindUp, effectiveBound, priorTaken, resumePrior) ──
+
+    /**
+     * Web mayRebindUp: a buyer's standing co-sign may move from [bound] up to [next] only while the trade may still
+     * grow on this device (its view is `secured`, it knows nothing of paid, nothing is fixed or refused), one rebind
+     * at a time, [next] lies within [take, this device's own escrow-funded size], the party took the outcome this
+     * device last handed it, and the party says it is committed to no outcome. Never downward.
+     */
+    private fun mayRebindUp(v: TradeViewDto, bound: BigInteger, next: BigInteger): Boolean {
+        val r = current()
+        if (role != ChatRole.BUYER || v.state != "secured" || r.paidSeen || v.paidAt != null) return false
+        if (r.acceptedAtomic != null || r.paidRefused || r.releaseRebindRefused) return false
+        val i = r.intent
+        if (r.releasePrior != null || i?.kind != "release" || i.outcome == null) return false
+        if (next <= bound || next < takeAtomic || next > BigInteger(r.sizeAtomic)) return false
+        val taken = channel?.party?.acceptedOutcome() ?: return false
+        val last = i.outcome.toOutcome() ?: return false
+        if (key(taken) != key(last)) return false
+        return partyUncommitted()
+    }
+
+    /** Web partyUncommitted: the party reports no committed outcome (no party counts as committed: fail closed). */
+    private fun partyUncommitted(): Boolean {
+        val p = channel?.party ?: return false
+        return p.committedBuilder() == null
+    }
+
+    /** Web effectiveBound: the bound before the latest rebind while the party has not taken it, else releaseBoundAtomic. */
+    private fun effectiveBound(): BigInteger? {
+        val r = current()
+        val prior = r.releasePrior
+        if (prior != null && !r.releaseRebindRefused) return EscrowRunStore.big(prior.boundAtomic)
+        return EscrowRunStore.big(r.releaseBoundAtomic)
+    }
+
+    /** Web priorTaken: the party took the rebound outcome, so the prior is no longer needed. True when cleared now. */
+    private fun priorTaken(): Boolean {
+        val r = current()
+        if (r.releasePrior == null || r.releaseRebindRefused) return false
+        val last = r.intent?.outcome?.toOutcome() ?: return false
+        val taken = channel?.party?.acceptedOutcome() ?: return false
+        if (key(taken) != key(last)) return false
+        mutate { it.copy(releasePrior = null) }
+        return true
+    }
+
+    /**
+     * Web resumePrior (review M2): after a refused rebind the saved prior release goes back to the party once per run,
+     * so the release it is committed to can complete. It skips cosignPolicy on purpose: this device passed exactly
+     * this outcome through the policy (and its payout pin) when it first handed it over, and the party is committed to
+     * it; no new payout address can enter here.
+     */
+    private suspend fun resumePrior() {
+        val r = current()
+        val prior = r.releasePrior ?: return
+        if (!r.releaseRebindRefused || priorHanded) return
+        val o = prior.outcome.toOutcome() ?: return
+        priorHanded = true
+        settle(o, approvedPrior = true)
+    }
+
+    /**
+     * Web rebindRefused (gap 2): the party refused a seller-built, buyer-co-signed outcome while a rebind is untaken,
+     * because it is committed to the earlier release. That one goes on in the party; this device no longer knows its
+     * amount, so it shows no sum and takes no tap (fail closed), and hands the prior back.
+     */
+    private suspend fun rebindRefused(o: Outcome) {
+        val r = current()
+        if (role != ChatRole.BUYER || r.releasePrior == null || r.releaseRebindRefused) return
+        if (o.builder != ChatRole.SELLER || o.cosigner != ChatRole.BUYER) return
+        mutate { it.copy(releaseRebindRefused = true) }
+        refusal = "amount-changed"
+        try {
+            persist()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (!halted) fail("escrow-failed", retryable = true)
+            return
+        }
+        refresh()
+        resumePrior()
+    }
+
+    /**
+     * Web rulingRefused (review M2): the party refused the ruling set because it committed to another outcome
+     * meanwhile. The ruling intent gives the earlier intent back, saved, so that outcome is handed again and asked
+     * for at the close.
+     */
+    private suspend fun rulingRefused(o: Outcome) {
+        val i = current().intent
+        if (o.builder != ChatRole.MOD || i?.kind != KIND_RULING || i.done || i.outcome?.toOutcome()?.let(::key) != key(o)) return
+        mutate { it.copy(intent = i.prior?.asIntent()) }
+        try {
+            persist()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (!halted) fail("escrow-failed", retryable = true)
+        }
+    }
 
     private fun absorbPaid(r: EscrowRunRecord, amount: BigInteger, total: BigInteger): EscrowRunRecord {
         var n = r.copy(paidSeen = true)
@@ -1465,7 +1596,7 @@ class TradeEscrowRun internal constructor(
         if (acceptedAmount(v) != null) return null
         val r = current()
         if (r.paidRefused) return "paid-amount-refused"
-        if (r.acceptedAtomic != null) return "amount-changed"
+        if (r.acceptedAtomic != null || r.releaseRebindRefused) return "amount-changed"
         if (role == ChatRole.SELLER && r.paidPending != null) return "paid-amount-waiting"
         if (role == ChatRole.SELLER) return if (r.paidSeen || r.intent?.kind == "release") "amount-unknown" else null
         if (r.paidSeen) return "amount-unknown"
@@ -1658,9 +1789,21 @@ class TradeEscrowRun internal constructor(
                     else -> null
                 }
                 if (amount == null || action.fiatCents != fiatCentsOf(amount, centsPerXmr)) throw EscrowRunRefused("total-wrong")
-                val bound = EscrowRunStore.big(r.releaseBoundAtomic)
+                // I1: a release already handed over is bound to its amount; paying for another is refused. Review M1:
+                // while the party has not taken a rebound release, the bound is the prior one.
+                val bound = effectiveBound()
                 if (bound != null && bound != amount) throw EscrowRunRefused("amount-changed")
-                mutate { it.copy(acceptedAtomic = it.acceptedAtomic ?: amount.toString(), paidSeen = true) }
+                if (r.releaseRebindRefused) throw EscrowRunRefused("amount-changed")
+                // Review M1: after any rebind, the party must also say it is committed to nothing.
+                if (r.releaseRebound && !partyUncommitted()) throw EscrowRunRefused("amount-changed")
+                mutate {
+                    it.copy(
+                        acceptedAtomic = it.acceptedAtomic ?: amount.toString(),
+                        paidSeen = true,
+                        // A tap at the prior amount while the rebind is untaken binds the release back to it.
+                        releaseBoundAtomic = if (it.releasePrior != null) amount.toString() else it.releaseBoundAtomic,
+                    )
+                }
                 try {
                     persist() // fixed before the signal leaves
                 } catch (e: CancellationException) {
