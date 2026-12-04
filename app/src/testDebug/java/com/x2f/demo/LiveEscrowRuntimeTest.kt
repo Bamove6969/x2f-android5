@@ -2237,9 +2237,12 @@ class LiveEscrowRuntimeTest {
         // Web emit(): the seller's status amount is its own accepted amount (the API's, within [take, its own size]).
         assertEquals(BigInteger.valueOf(take), s.status.value.amountAtomic)
         // Still within this seller's own range, but no longer the amount the statement was verified for: the form goes.
+        assertEquals(VerifiedAfterRefund("seller-sends-xmr", 1), s.status.value.afterRefundRuling)
         viewAmount = grown
         until("gone") { s.status.value.restitution == null }
         assertEquals(BigInteger.valueOf(grown), s.status.value.amountAtomic)
+        // The verified ruling was verified for the old amount too: it goes with it.
+        assertNull(s.status.value.afterRefundRuling)
     }
 
     // ── runtime follow-ups: proof-only recheck, a forget the vault refuses, nothing shown before it is stored ──
