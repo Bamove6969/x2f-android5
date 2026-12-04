@@ -145,9 +145,41 @@ class LiveTradeGraph(
     private val onClose: () -> Unit = {},
     /** The process's escrow runs (null: this build or graph runs no escrow party; rooms then show none). */
     val escrowRuns: LiveEscrowRuntime? = null,
+    /** The one LocalEscrowStore the room and the runtime share; the trade start records into it (null: no start). */
+    private val confirmedStore: LocalEscrowStore? = null,
 ) {
     /** The live trade start's hand-off to the escrow runtime, or null when no party can run here. */
     val tradeStarter: TradeEscrowStarter? get() = escrowRuns?.starter()
+
+    private class Start(val vm: LiveTradeStartViewModel, val scope: CoroutineScope?)
+
+    private var currentStart: Start? = null
+
+    /** The open live trade start, if any (it survives recomposition and rotation, as the graph does). */
+    @get:Synchronized
+    val tradeStart: LiveTradeStartViewModel? get() = currentStart?.vm
+
+    /**
+     * A new live trade start (one take per flow), replacing any previous one; null when this graph has no
+     * escrow store to record into. Its escrow hand-off is [tradeStarter] (null: the flow stays Unavailable).
+     */
+    @Synchronized
+    fun openTradeStart(): LiveTradeStartViewModel? {
+        check(!closed) { "closed" }
+        val store = confirmedStore ?: return null
+        releaseTradeStart()
+        val scope = newRoomScope?.invoke()
+        val vm = LiveTradeStartViewModel(api.asTradeStartApi(), store, tradeStarter, config.complete, scope)
+        currentStart = Start(vm, scope)
+        return vm
+    }
+
+    /** Ends the open trade start (handed to the room, left for My Trades, or the session changed). */
+    @Synchronized
+    fun releaseTradeStart() {
+        currentStart?.scope?.cancel()
+        currentStart = null
+    }
 
     /** One wallet engine for the process (native calls are serialised on one lane anyway). */
     val wallet: EscrowWalletEngine by lazy(walletFactory)
@@ -227,6 +259,7 @@ class LiveTradeGraph(
         if (closed) return
         closed = true
         releaseRoom()
+        releaseTradeStart()
         escrowRuns?.shutdown() // every run halts (party stopped, wallet closed); none starts for this graph again
         onClose()
     }
@@ -317,6 +350,7 @@ class LiveTradeGraph(
                 startStream = { stream.start(scope) },
                 newRoomScope = { CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job])) },
                 escrowRuns = runtime,
+                confirmedStore = localStore,
                 onClose = {
                     stream.stop()
                     streamClient?.close()
