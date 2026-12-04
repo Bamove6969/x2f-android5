@@ -16,6 +16,10 @@ import com.x2f.demo.core.escrow.WalletEngineMode
 import com.x2f.demo.core.escrow.asLocalEscrowVault
 import com.x2f.demo.core.escrow.asNativeWalletPasswordVault
 import com.x2f.demo.core.escrow.selectEscrowWalletEngine
+import com.x2f.demo.core.escrow.selectLiveEscrowWalletEngine
+import com.x2f.demo.core.escrow.EscrowDaemonConfig
+import com.x2f.demo.core.escrow.SystemCaBundle
+import java.io.File
 import com.x2f.demo.core.network.KtorSseConnector
 import com.x2f.demo.core.network.SseConnector
 import com.x2f.demo.core.network.TradeListItemDto
@@ -45,7 +49,8 @@ import com.x2f.demo.core.escrow.LocalEscrowException
  *
  *  - api:            the app's one X2fApiEndpoints (same cookie jar and server URL as every request).
  *  - events:         one X2fEventStream (`GET /v1/events`) for the process, started by the first room.
- *  - wallet:         selectEscrowWalletEngine(NATIVE_MONERO_JNI). Never the staging engine: it is debug
+ *  - wallet:         selectLiveEscrowWalletEngine: native wallet2 on the build's node proxy and network
+ *                    (EscrowDaemonConfig, web VITE_NODE_PROXY_URL / VITE_MONERO_NETWORK). Never the staging engine: it is debug
  *                    only and signs nothing real; the native engine fails closed when libx2f_monero.so is
  *                    not packaged.
  *  - escrow:         DeviceLiveTradeEscrowSource over LocalEscrowStore (KeystoreVault).
@@ -63,14 +68,23 @@ import com.x2f.demo.core.escrow.LocalEscrowException
  */
 
 /** The pinned moderation key and X2F's wallets (build config). */
-data class LiveTradeConfig(val modSigningPublicHex: String, val feeWallets: FeeWallets, val relayUrl: String = "") {
+data class LiveTradeConfig(
+    val modSigningPublicHex: String,
+    val feeWallets: FeeWallets,
+    val relayUrl: String = "",
+    /** X2F's node proxy and the Monero network (web VITE_NODE_PROXY_URL, VITE_MONERO_NETWORK); null: not configured. */
+    val daemon: EscrowDaemonConfig? = null,
+) {
     /** All three are set, and the key is 64 lower-case hex. Otherwise rulings and payouts fail closed in the room. */
     val complete: Boolean
         get() = MOD_KEY.matches(modSigningPublicHex) && feeWallets.feeWallet.isNotBlank() && feeWallets.payrollWallet.isNotBlank()
 
-    /** [complete] and a relay URL is set: the device can run the escrow party (web VITE_RELAY_URL). */
+    /**
+     * [complete], a relay URL and a daemon are set: the device can run the escrow party (web workerConfig: the
+     * runtime never starts without VITE_RELAY_URL, VITE_NODE_PROXY_URL and VITE_MONERO_NETWORK).
+     */
     val escrowRunnable: Boolean
-        get() = complete && relayUrl.startsWith("wss://")
+        get() = complete && relayUrl.startsWith("wss://") && daemon != null
 
     override fun toString(): String = "LiveTradeConfig(complete=$complete, escrowRunnable=$escrowRunnable)"
 
@@ -82,6 +96,7 @@ data class LiveTradeConfig(val modSigningPublicHex: String, val feeWallets: FeeW
             modSigningPublicHex = BuildConfig.X2F_MOD_SIGNING_PUBLIC.trim(),
             feeWallets = FeeWallets(BuildConfig.X2F_FEE_WALLET.trim(), BuildConfig.X2F_PAYROLL_WALLET.trim()),
             relayUrl = BuildConfig.X2F_RELAY_URL.trim(),
+            daemon = EscrowDaemonConfig.parse(BuildConfig.X2F_NODE_PROXY_URL.trim(), BuildConfig.X2F_MONERO_NETWORK.trim()),
         )
     }
 }
@@ -203,8 +218,13 @@ class LiveTradeGraph(
     private val startStream: () -> Unit = {},
     private val newRoomScope: (() -> CoroutineScope)? = null,
     private val onClose: () -> Unit = {},
-    /** The process's escrow runs (null: this build or graph runs no escrow party; rooms then show none). */
+    /** The process's escrow runs (null: this build or graph runs no escrow party). */
     val escrowRuns: LiveEscrowRuntime? = null,
+    /**
+     * What the rooms open runs from: [escrowRuns], or (web RUNTIME_FAILED) a source whose every run is stopped
+     * because the runtime cannot be made here; null: rooms show no run (a graph without a durable vault).
+     */
+    val runSource: EscrowRunSource? = escrowRuns,
     /** The one LocalEscrowStore the room and the runtime share; the trade start records into it (null: no start). */
     private val confirmedStore: LocalEscrowStore? = null,
     /** The trade start's escrow hand-off (default: [escrowRuns]' starter; tests pass their own). */
@@ -427,7 +447,7 @@ class LiveTradeGraph(
             rulingVerifier = rulingVerifier,
             payoutPins = payoutPins,
             scope = scope,
-            escrowRuns = escrowRuns,
+            escrowRuns = runSource,
         )
     }
 
@@ -472,6 +492,8 @@ class LiveTradeGraph(
             cookies: X2fCookieJar,
             baseUrlProvider: () -> String,
             scope: CoroutineScope,
+            /** Where the platform CA bundle for an https node proxy is written ([SystemCaBundle]). */
+            caDir: File,
             config: LiveTradeConfig = LiveTradeConfig.fromBuildConfig(),
         ): LiveTradeGraph = create(
             vault.asPayoutPinVault(),
@@ -482,9 +504,10 @@ class LiveTradeGraph(
             scope,
             config,
             walletFactory = {
-                selectEscrowWalletEngine(
-                    WalletEngineMode.NATIVE_MONERO_JNI,
-                    nativeWalletPasswords = NativeWalletPasswords(vault.asNativeWalletPasswordVault()),
+                selectLiveEscrowWalletEngine(
+                    daemon = config.daemon,
+                    passwords = NativeWalletPasswords(vault.asNativeWalletPasswordVault()),
+                    caFile = { SystemCaBundle.write(caDir) },
                 )
             },
             chatVault = vault.asLiveChatVault(),
@@ -535,6 +558,9 @@ class LiveTradeGraph(
             } else {
                 null
             }
+            // Web RUNTIME_FAILED: a durable vault but no runtime (no relay, node proxy or network, or no pinned key or
+            // X2F wallets in this build): every confirmed trade shows a stopped escrow, never no escrow at all.
+            val failed = if (runtime == null && partyVault != null) FailedEscrowRuns(localStore) else null
             val streamClient = if (connector == null) X2fEventStream.createHttpClient() else null
             val stream = X2fEventStream(connector ?: KtorSseConnector(streamClient!!, baseUrlProvider, cookies::cookieHeaderFor))
             return LiveTradeGraph(
@@ -548,6 +574,7 @@ class LiveTradeGraph(
                 startStream = { stream.start(scope) },
                 newRoomScope = { CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job])) },
                 escrowRuns = runtime,
+                runSource = runtime ?: failed,
                 confirmedStore = localStore,
                 onClose = {
                     stream.stop()
@@ -555,5 +582,40 @@ class LiveTradeGraph(
                 },
             )
         }
+    }
+}
+
+/**
+ * Web RUNTIME_FAILED (apps/web/src/escrow/failed.ts): the runs of a process whose escrow runtime could not be made (a
+ * build without its config). Each trade this device confirmed gets a stopped escrow, `escrow-failed`, not retryable
+ * (the same build would fail the same way), and every action is refused. A trade it did not confirm gets none.
+ */
+class FailedEscrowRuns(private val localStore: LocalEscrowStore) : EscrowRunSource {
+    override suspend fun open(code: String): EscrowRunHandle? {
+        val c = normalizeTradeCode(code) ?: return null
+        val rec = try {
+            localStore.readConfirmed(c)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        return Failed(rec.role)
+    }
+
+    override fun close(code: String) = Unit
+
+    private class Failed(role: String) : EscrowRunHandle {
+        override val status: kotlinx.coroutines.flow.StateFlow<EscrowRunStatus> =
+            kotlinx.coroutines.flow.MutableStateFlow(runtimeFailed(role))
+
+        override suspend fun act(action: EscrowRunAction) = throw EscrowRunRefused("escrow-failed")
+    }
+
+    override fun toString(): String = "FailedEscrowRuns"
+
+    companion object {
+        /** The stopped status of a trade whose escrow cannot run in this build. */
+        fun runtimeFailed(role: String?): EscrowRunStatus = EscrowRunStatus(phase = EscrowRunPhase.ERROR, error = "escrow-failed", retryable = false, role = role)
     }
 }

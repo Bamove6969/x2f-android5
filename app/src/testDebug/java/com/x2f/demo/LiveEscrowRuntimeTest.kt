@@ -38,6 +38,7 @@ import com.x2f.demo.core.state.EscrowRunAction
 import com.x2f.demo.core.state.EscrowRunRecord
 import com.x2f.demo.core.state.EscrowRunStore
 import com.x2f.demo.core.state.IntentRecord
+import com.x2f.demo.core.state.ReleasePriorRecord
 import com.x2f.demo.core.state.EscrowRunPhase
 import com.x2f.demo.core.state.EscrowRunRefused
 import com.x2f.demo.core.state.EscrowRuntimeDeps
@@ -100,6 +101,10 @@ class LiveEscrowRuntimeTest {
     private val take = 1_000_000_000_000L
     private val rate = BigInteger("15000")
     private val maxFiat = fiatCentsOf(BigInteger.valueOf(take), rate)
+    /** The deal's (attested) fiat cap: [maxFiat] unless a test lets the trade grow. */
+    @Volatile private var dealMaxFiat = maxFiat
+    /** The trade amount the API view shows. */
+    @Volatile private var viewAmount = take
     private val now = 1_764_547_200_000L // 2025-12-01T00:00:00.000Z
 
     /** The devices' clock: fixed unless a test moves it (the ruling poll is paced by it). */
@@ -152,6 +157,18 @@ class LiveEscrowRuntimeTest {
     @Volatile var releasable = false
     @Volatile var ruling: JsonObject? = null
 
+    /** Settled-without-device proof: the view's `settledStatementExpected`, the served statement, and its reads per role. */
+    @Volatile var settledExpected = false
+    /** The API refuses the attestation with 409 trade-closed (closed before both registered). */
+    @Volatile var attestationClosed = false
+    /** The attestation's issuedAt (the trade's own clock starts there too when a test moves it). */
+    @Volatile var attestedAt = "2025-12-01T00:00:00.000Z"
+    @Volatile var settledStatement: JsonObject? = null
+    @Volatile var afterRefundStatement: JsonObject? = null
+    private val afterRefundReads = java.util.concurrent.ConcurrentHashMap<ChatRole, java.util.concurrent.atomic.AtomicInteger>()
+    private val settledReads = java.util.concurrent.ConcurrentHashMap<ChatRole, java.util.concurrent.atomic.AtomicInteger>()
+    private fun settledReadsOf(role: ChatRole): Int = settledReads[role]?.get() ?: 0
+
     /** The golden payment instructions and their attested hash (android-crypto-vectors.json `attestation`). */
     private val goldenSection = Json.parseToJsonElement(
         LiveEscrowRuntimeTest::class.java.classLoader!!.getResource("android-crypto-vectors.json")!!.readText(),
@@ -177,7 +194,7 @@ class LiveEscrowRuntimeTest {
                 "trade" to JsonPrimitive(code),
                 "channels" to JsonObject(mapOf("escrow" to JsonPrimitive(ChatProtocolV2.channelFor(code, "escrow")), "signals" to JsonPrimitive(ChatProtocolV2.channelFor(code, "signals")))),
                 "participants" to JsonObject(mapOf("buyer" to keys(b.first, b.second), "seller" to keys(s.first, s.second), "mod" to keys(modId.signPublic, modId.boxPublic))),
-                "issuedAt" to JsonPrimitive(iso),
+                "issuedAt" to JsonPrimitive(attestedAt),
                 "terms" to JsonObject(
                     mapOf(
                         "deal" to JsonObject(
@@ -186,7 +203,7 @@ class LiveEscrowRuntimeTest {
                                 "takeAmountAtomic" to JsonPrimitive(take.toString()),
                                 "currency" to JsonPrimitive("USD"),
                                 "centsPerXmr" to JsonPrimitive(rate.toString()),
-                                "maxFiatCents" to JsonPrimitive(maxFiat.toString()),
+                                "maxFiatCents" to JsonPrimitive(dealMaxFiat.toString()),
                                 "methodId" to JsonPrimitive("sepa"),
                                 "instructionsSha256" to JsonPrimitive(goldenInstructionsSha),
                             ),
@@ -201,11 +218,11 @@ class LiveEscrowRuntimeTest {
     }
 
     private fun view(role: ChatRole): String = """{"code":"$code","role":"${role.wire}","poster":"seller","state":"$state",
-        "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"$viewMethod","amountAtomic":"$take",
+        "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"$viewMethod","amountAtomic":"$viewAmount",
         ${instructionsJson?.let { "\"paymentInstructions\":$it," } ?: ""}${securedAt?.let { "\"securedAt\":\"$it\"," } ?: ""}
-        "fiatCents":"$maxFiat","lockedRate":{"currency":"USD","centsPerXmr":"$rate"},"maxFiatCents":"$maxFiat",
+        "fiatCents":"$maxFiat","lockedRate":{"currency":"USD","centsPerXmr":"$rate"},"maxFiatCents":"$dealMaxFiat",
         "receivedAtomic":"0","releasable":$releasable,"takenAt":"$iso","payWindowMin":60,
-        ${paidAt?.let { "\"paidAt\":\"$it\"," } ?: ""}${settling?.let { "\"settling\":\"$it\"," } ?: ""}"serverNow":"$iso"}"""
+        ${paidAt?.let { "\"paidAt\":\"$it\"," } ?: ""}${settling?.let { "\"settling\":\"$it\"," } ?: ""}${if (settledExpected) "\"settledStatementExpected\":true," else ""}"serverNow":"$iso"}"""
 
     private fun api(role: ChatRole): X2fApiEndpoints {
         val engine = MockEngine { req ->
@@ -224,13 +241,23 @@ class LiveEscrowRuntimeTest {
                     else respond("", HttpStatusCode.Created, json)
                 }
                 path == "/v1/trades/$code/attestation" ->
-                    if (registered.size < 2) {
+                    if (attestationClosed) {
+                        respond("""{"error":"trade-closed"}""", HttpStatusCode.Conflict, json)
+                    } else if (registered.size < 2) {
                         respond("""{"status":"pending"}""", HttpStatusCode.Accepted, json)
                     } else {
                         val body = attestationBody()
                         val sig = ChatSodium.ed25519Sign(modKey.signSecret, ModAttestation.attestationBytes(body)).hex()
                         respond(JsonObject(mapOf("attestation" to body, "sig" to JsonPrimitive(sig))).toString(), HttpStatusCode.OK, json)
                     }
+                path == "/v1/trades/$code/after-refund-statement" -> {
+                    afterRefundReads.getOrPut(role) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
+                    afterRefundStatement?.let { respond(it.toString(), HttpStatusCode.OK, json) } ?: respond("", HttpStatusCode.NoContent)
+                }
+                path == "/v1/trades/$code/settled-statement" -> {
+                    settledReads.getOrPut(role) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
+                    settledStatement?.let { respond(it.toString(), HttpStatusCode.OK, json) } ?: respond("", HttpStatusCode.NoContent)
+                }
                 path == "/v1/trades/$code/ruling-statement" -> ruling?.let { respond(it.toString(), HttpStatusCode.OK, json) } ?: respond("", HttpStatusCode.NoContent)
                 path == "/v1/trades/$code" -> respond(view(role), HttpStatusCode.OK, json)
                 else -> respond("""{"error":"not-found"}""", HttpStatusCode.NotFound, json)
@@ -246,19 +273,23 @@ class LiveEscrowRuntimeTest {
         override fun read(key: String): String? = values[key]
         override fun contains(key: String): Boolean = values.containsKey(key)
         override fun write(key: String, value: String) { values[key] = value }
+        override fun erase(key: String): Boolean {
+            values.remove(key)
+            return true
+        }
     }
 
     /** One phone: its vault and pins survive restarts (a new runtime over the same stores is a new process). */
-    private inner class Device(val role: ChatRole, val dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default) {
+    private inner class Device(val role: ChatRole, val dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default, proofs: Boolean = false) {
         val vault = Vault()
         val pinVault = PayoutPinStoreTest.FakePinVault()
         val pins = PayoutPinStore(pinVault, Dispatchers.Unconfined) { now }
         val api = api(role)
-        val engine = CloseCounting(StagingEscrowWalletEngine(ledger = ledger))
+        val engine = CloseCounting(StagingEscrowWalletEngine(ledger = ledger), proofs)
         val own = if (role == ChatRole.BUYER) buyerPayout else sellerRefund
         val confirmed = ConfirmedTradeRecord(
             code = code, role = role.wire, ownAddress = own,
-            deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), maxFiat.toString()),
+            deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), dealMaxFiat.toString()),
         )
         /** Called as each transport of this device opens (after it opened). */
         @Volatile var onOpen: ((String) -> Unit)? = null
@@ -302,27 +333,39 @@ class LiveEscrowRuntimeTest {
     }
 
     /** Counts closes, and how many of this device's wallets are open at once (two would be two parties on one key set). */
-    private class CloseCounting(val inner: StagingEscrowWalletEngine) : EscrowWalletEngine by inner {
+    /** [proofs]: the wrapped session also passes the staging session's chain proofs on (chainHeight, txHeight, check_tx_key). */
+    private class CloseCounting(val inner: StagingEscrowWalletEngine, val proofs: Boolean = false) : EscrowWalletEngine by inner {
         val closes = java.util.concurrent.atomic.AtomicInteger()
         val live = java.util.concurrent.atomic.AtomicInteger()
         val maxLive = java.util.concurrent.atomic.AtomicInteger()
+        /** Every wallet session this engine handed out. */
+        val opens = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var closeDelayMs = 0L
 
         /** The daemon is unreachable: every incoming() read (so funds()) fails with daemon-unavailable. */
         @Volatile var daemonDown = false
         private fun wrap(s: MultisigSession): MultisigSession {
+            opens.incrementAndGet()
             maxLive.accumulateAndGet(live.incrementAndGet(), ::maxOf)
             val closed = java.util.concurrent.atomic.AtomicBoolean()
-            return object : MultisigSession by s {
-                override suspend fun incoming() =
-                    if (daemonDown) throw com.x2f.demo.core.escrow.EscrowEngineException(com.x2f.demo.core.escrow.EscrowEngineException.DAEMON_UNAVAILABLE, "down") else s.incoming()
-
-                override suspend fun close() {
-                    if (closeDelayMs > 0) delay(closeDelayMs)
-                    closes.incrementAndGet()
-                    if (closed.compareAndSet(false, true)) live.decrementAndGet()
-                    s.close()
+            val incomingFn: suspend () -> List<com.x2f.demo.core.escrow.Incoming> = {
+                if (daemonDown) throw com.x2f.demo.core.escrow.EscrowEngineException(com.x2f.demo.core.escrow.EscrowEngineException.DAEMON_UNAVAILABLE, "down") else s.incoming()
+            }
+            val closeFn: suspend () -> Unit = {
+                if (closeDelayMs > 0) delay(closeDelayMs)
+                closes.incrementAndGet()
+                if (closed.compareAndSet(false, true)) live.decrementAndGet()
+                s.close()
+            }
+            if (proofs) {
+                return object : MultisigSession by s, com.x2f.demo.core.escrow.MultisigChainProofs by (s as com.x2f.demo.core.escrow.MultisigChainProofs) {
+                    override suspend fun incoming() = incomingFn()
+                    override suspend fun close() = closeFn()
                 }
+            }
+            return object : MultisigSession by s {
+                override suspend fun incoming() = incomingFn()
+                override suspend fun close() = closeFn()
             }
         }
         override suspend fun createMultisigSession(): MultisigSession = wrap(inner.createMultisigSession())
@@ -989,6 +1032,709 @@ class LiveEscrowRuntimeTest {
             b.tick()
             buyer.record()!!.intent?.outcome != null && buyer.record()!!.releaseBoundAtomic == take.toString()
         }
+    }
+
+    // ── settled without this device (web settledProof.test.ts, the runtime part) ──
+
+    private val graceMs = 5 * 60 * 1000L
+
+    /** The devices' clock moves on its own (the statement is asked again once per rulingPollMs of it). */
+    private fun ticking() = scope.launch {
+        while (true) {
+            delay(20)
+            clock += 50
+        }
+    }
+
+    private class Closed(val run: TradeEscrowRun, val escrow: String, val sweep: StagingLedger.Tx?)
+
+    /**
+     * A secured, funded trade; then the buyer and the moderator sweep it (a tx from neither of the seller's wallets: the
+     * seller's wallet never sees the spend as its own) to [to], and the API shows it refunded by a buyer cancel.
+     */
+    private suspend fun closedByOthers(
+        to: String = sellerRefund,
+        sweep: Boolean = true,
+        me: ChatRole = ChatRole.SELLER,
+        scanned: Boolean = true,
+        payouts: List<Payout>? = null,
+    ): Pair<Device, Closed> {
+        val buyer = Device(ChatRole.BUYER, proofs = me == ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER, proofs = me == ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        val (mine, run, other) = if (me == ChatRole.SELLER) Triple(seller, s, buyer) else Triple(buyer, b, seller)
+        fund()
+        until("${me.wire} read the deposit") { run.status.value.receivedAtomic == BigInteger.valueOf(funds) }
+        other.runtime.closeAll()
+        if (payouts != null) sweepPaying(payouts) else if (sweep) ledger.foreignSpend(to) // else the coins stay in the escrow
+        val sweepTx = ledger.txs.lastOrNull()
+        if (scanned) ledger.mine(1) // this device's wallet scanned past the sweep's block
+        state = "refunded"
+        settling = if (me == ChatRole.SELLER) "buyer-cancel" else "auto-refund"
+        return mine to Closed(run, run.status.value.escrowAddress!!, sweepTx)
+    }
+
+    /** A sweep by the other two of every unspent deposit, paying exactly [set] (the fee split over the fee-bearing payouts, as wallet2 does). */
+    private fun sweepPaying(set: List<Payout>) = synchronized(ledger) {
+        val fee = com.x2f.demo.core.escrow.StagingMultisigSession.STAGING_FEE
+        val bearers = set.count { it.bearsNetworkFee }.toBigInteger()
+        val share = fee / bearers
+        var rest = fee - share * bearers
+        val outs = set.map {
+            if (!it.bearsNetworkFee) return@map it.address to it.amountAtomic
+            val mine = share + rest
+            rest = BigInteger.ZERO
+            it.address to it.amountAtomic - mine
+        }
+        val n = ledger.txs.size.toString()
+        ledger.txs += StagingLedger.Tx(
+            com.x2f.demo.core.escrow.StagingMultisigSession.hh("x2f:test:sweep:v1", n), com.x2f.demo.core.escrow.TxStatus.BLOCK, ledger.height,
+            ledger.unspent().map { it.txHash },
+            outs, fee,
+            com.x2f.demo.core.escrow.StagingMultisigSession.hh("x2f:test:sweep-key:v1", n), emptyList(),
+        )
+    }
+
+    private fun settledFor(c: Closed, kind: String = "buyer-cancel", key: ChatIdentity = modKey): JsonObject {
+        val statement = JsonObject(
+            mapOf(
+                "v" to JsonPrimitive(1),
+                "trade" to JsonPrimitive(code),
+                "escrowAddress" to JsonPrimitive(c.escrow),
+                "kind" to JsonPrimitive(kind),
+                "txHash" to JsonPrimitive(c.sweep!!.txHash),
+                "txKey" to JsonPrimitive(c.sweep.txKey),
+            ),
+        )
+        val sig = ChatSodium.ed25519Sign(key.signSecret, ("x2f/settled-statement/v1\u0000" + canonicalJson(statement)).toByteArray(Charsets.UTF_8)).hex()
+        return JsonObject(mapOf("statement" to statement, "sig" to JsonPrimitive(sig)))
+    }
+
+    @Test
+    fun aCloseByTheOtherTwoIsSettledWithoutThisDeviceOnceTheStatementVerifiesAndItsTxPaysTheWholeEscrow() = runBlocking {
+        settledExpected = true
+        val (seller, c) = closedByOthers()
+        settledStatement = settledFor(c)
+        ticking()
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        assertNull(c.run.status.value.error)
+        assertTrue(seller.record()!!.settledWithoutDevice)
+        assertTrue(settledReadsOf(ChatRole.SELLER) > 0)
+        // Kept: a restart shows it again from the record.
+        val again = seller.restart()
+        until("settled after restart") { again.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+    }
+
+    @Test
+    fun noStatementWithinTheGraceIsEscrowFailedThenAProofWithinTheRecheckWindowClearsIt() = runBlocking {
+        settledExpected = true
+        val (seller, c) = closedByOthers()
+        ticking()
+        until("the statement was asked for") { settledReadsOf(ChatRole.SELLER) > 1 }
+        assertEquals(EscrowRunPhase.READY, c.run.status.value.phase) // the grace runs; never settled on the API's word
+        clock += graceMs
+        until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
+        assertFalse(c.run.status.value.retryable)
+        until("kept") { seller.record()!!.failed == "escrow-failed" }
+        assertNotNull(seller.record()!!.settledRecheckFrom)
+        // A restart keeps the alarm shown, and keeps rechecking (not stopped for good yet).
+        val beforeRestart = settledReadsOf(ChatRole.SELLER)
+        val again = seller.restart()
+        until("alarm after restart") { again.status.value.error == "escrow-failed" }
+        until("asked once after restart") { settledReadsOf(ChatRole.SELLER) > beforeRestart }
+        val reads = settledReadsOf(ChatRole.SELLER)
+        settledStatement = settledFor(c)
+        delay(500)
+        assertEquals("not again before the hour", reads, settledReadsOf(ChatRole.SELLER))
+        assertEquals(EscrowRunPhase.ERROR, again.status.value.phase)
+        clock += 60 * 60 * 1000L
+        until("recovered") { again.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        assertNull(again.status.value.error)
+        val r = seller.record()!!
+        assertTrue(r.settledWithoutDevice)
+        assertNull(r.failed)
+        assertNull(r.settledRecheckFrom)
+        assertNotNull(r.settledRecoveredAt)
+    }
+
+    @Test
+    fun aStatementOfAKindThisDeviceDoesNotAllowIsEscrowFailedAfterTheGrace() = runBlocking {
+        settledExpected = true
+        val (_, c) = closedByOthers()
+        settledStatement = settledFor(c, kind = "auto-refund")
+        ticking()
+        until("asked") { settledReadsOf(ChatRole.SELLER) > 1 }
+        assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+        clock += graceMs
+        until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
+    }
+
+    @Test
+    fun aStatementSignedByAnotherKeyIsEscrowFailedAfterTheGrace() = runBlocking {
+        settledExpected = true
+        val (_, c) = closedByOthers()
+        settledStatement = settledFor(c, key = modId)
+        ticking()
+        until("asked") { settledReadsOf(ChatRole.SELLER) > 1 }
+        assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+        clock += graceMs
+        until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
+    }
+
+    @Test
+    fun aSignedStatementWhoseTxPaidSomeoneElseIsEscrowFailedAfterTheGrace() = runBlocking {
+        settledExpected = true
+        val (_, c) = closedByOthers(to = buyerPayout)
+        settledStatement = settledFor(c)
+        ticking()
+        until("asked") { settledReadsOf(ChatRole.SELLER) > 1 }
+        assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+        clock += graceMs
+        until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
+    }
+
+    @Test
+    fun aLegacyTradeKeepsTheApiKindWithItsOwnWalletReadingTheEscrowEmptyAndNeverAsksForAStatement() = runBlocking {
+        val (seller, c) = closedByOthers() // attested before the cutoff, and the API names no statement
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        assertTrue(seller.record()!!.settledWithoutDevice)
+        assertEquals(0, settledReadsOf(ChatRole.SELLER))
+    }
+
+    @Test
+    fun aLegacyCloseWhoseEscrowThisWalletStillReadsFundedIsNotSettledWithoutTheDevice() = runBlocking {
+        val (_, c) = closedByOthers(sweep = false)
+        ticking()
+        until("read after the close") { c.run.status.value.receivedAtomic == BigInteger.valueOf(funds) }
+        delay(400)
+        assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+        assertEquals(0, settledReadsOf(ChatRole.SELLER))
+    }
+
+    @Test
+    fun duringTheRecheckAViewShowingTheTradeOpenIsNotActedOnAndAfterTheWindowTheAlarmIsFinal() = runBlocking {
+        settledExpected = true
+        val (seller, c) = closedByOthers()
+        ticking()
+        until("asked") { settledReadsOf(ChatRole.SELLER) > 0 }
+        clock += graceMs
+        until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
+        until("kept") { seller.record()!!.settledRecheckFrom != null }
+        val before = seller.record()!!
+        // The API shows it secured and paid again: nothing is taken in, nothing is asked.
+        state = "paid"
+        paidAt = iso
+        settling = null
+        val reads = settledReadsOf(ChatRole.SELLER)
+        clock += 60 * 60 * 1000L
+        delay(400)
+        assertEquals(reads, settledReadsOf(ChatRole.SELLER))
+        assertEquals(before, seller.record())
+        assertEquals(EscrowRunPhase.ERROR, c.run.status.value.phase)
+        // After the window the alarm is final: a restart stops, and the statement is never asked for again.
+        state = "refunded"
+        settling = "buyer-cancel"
+        paidAt = null
+        settledStatement = settledFor(c)
+        clock += 7L * 24 * 60 * 60 * 1000
+        val opened = seller.engine.opens.get()
+        val again = seller.restart()
+        until("stopped") { again.status.value.error == "escrow-failed" }
+        val after = settledReadsOf(ChatRole.SELLER)
+        delay(400)
+        assertEquals(after, settledReadsOf(ChatRole.SELLER))
+        // Stopped at startup: the restart never opens the escrow wallet again.
+        assertEquals(opened, seller.engine.opens.get())
+        assertEquals("escrow-failed", seller.record()!!.failed)
+        assertFalse(again.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+    }
+
+    // ── after the close: the keep, the emptied-elsewhere alarm, the legacy rulingLost (web runtime.ts afterClose) ──
+
+    private val keepMs = 30L * 24 * 60 * 60 * 1000 // web KEEP_AFTER_CLOSE_MS
+
+    /** Every store of the trade on [d]: the run record, party and signals states, the escrow record and the confirmed trade. */
+    private fun storesOf(d: Device): List<String> = d.vault.values.keys.filter { it.startsWith("escrow_") }.sorted()
+
+    @Test
+    fun aSettledCloseIsKeptThirtyDaysFromWhenItWasFirstSeenClosedThenEveryStoreIsForgotten() = runBlocking {
+        val (seller, c) = closedByOthers() // legacy: settled without the device
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        until("closed seen") { seller.record()?.closedSeenAt != null }
+        val seenAt = seller.record()!!.closedSeenAt!!
+        assertTrue(storesOf(seller).any { it.startsWith("escrow_party_v1_") })
+        assertTrue(storesOf(seller).any { it.startsWith("escrow_signals_v1_") })
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        // A restart days later keeps the first sighting: the 30 days never start again.
+        clock += 3L * 24 * 60 * 60 * 1000
+        val again = seller.restart()
+        ticking()
+        until("settled after restart") { again.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        delay(300)
+        assertEquals(seenAt, seller.record()!!.closedSeenAt)
+        // Just before the 30 days: kept.
+        clock = seenAt + keepMs - 60_000
+        delay(400)
+        assertNotNull(seller.record())
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        // Then everything goes, and the run stopped (its wallet closed).
+        clock = seenAt + keepMs
+        until("forgotten") { seller.record() == null }
+        until("every store gone (${storesOf(seller)})") { storesOf(seller).isEmpty() }
+        assertNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        assertNull(LocalEscrowStore(seller.vault).read(code))
+        until("wallet closed") { seller.engine.live.get() == 0 }
+    }
+
+    @Test
+    fun anEscrowEmptiedWithoutThisDevicesSettleOrAProvenCloseIsEscrowFailedAndNeverForgotten() = runBlocking {
+        // The seller never settled, no ruling it verified names a winner, and the API shows the trade released.
+        val (seller, c) = closedByOthers(to = buyerPayout)
+        state = "released"
+        settling = null
+        ticking()
+        until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
+        assertFalse(c.run.status.value.retryable)
+        until("kept") { seller.record()!!.failed == "escrow-failed" }
+        assertFalse(seller.record()!!.settledWithoutDevice)
+        // An alarm is never forgotten, however long it stays.
+        clock += keepMs + 60_000
+        delay(400)
+        assertNotNull(seller.record())
+        val again = seller.restart()
+        until("stopped after restart") { again.status.value.error == "escrow-failed" }
+        delay(300)
+        assertNotNull(seller.record())
+    }
+
+    @Test
+    fun anOwnSettleStillOpenWhenTheEscrowWasEmptiedElsewhereIsEscrowFailedOnlyAfterTheGrace() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER, proofs = true)
+        val (b, s, _) = setUp(buyer, seller)
+        fund()
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        b.act(EscrowRunAction.Paid(maxFiat))
+        state = "paid"
+        paidAt = iso
+        until("seller fixed the buyer's signed amount") { s.status.value.amountAtomic == BigInteger.valueOf(take) }
+        buyer.runtime.closeAll() // the buyer never co-signs: the seller's release stays open
+        s.act(EscrowRunAction.Release)
+        until("release intent saved") { seller.record()!!.intent?.outcome != null }
+        ledger.foreignSpend(sellerRefund) // a tx that is not the seller's release empties the escrow
+        ledger.mine(1)
+        state = "refunded"
+        settling = "buyer-cancel"
+        paidAt = null
+        ticking()
+        until("closed seen") { seller.record()!!.closedSeenAt != null }
+        delay(400)
+        assertNull("within the grace", s.status.value.error)
+        assertFalse(seller.record()!!.intent!!.done)
+        clock += graceMs
+        until("escrow-failed") { s.status.value.error == "escrow-failed" }
+        until("kept") { seller.record()!!.failed == "escrow-failed" }
+        assertFalse(seller.record()!!.settledWithoutDevice)
+    }
+
+    @Test
+    fun theLegacyRulingLostNamesTheOtherSideAsTheWinnerSoItsCloseIsSettledWithoutTheDevice() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER, proofs = true)
+        val (_, s, _) = setUp(buyer, seller)
+        fund()
+        until("seller read the deposit") { s.status.value.receivedAtomic == BigInteger.valueOf(funds) }
+        seller.runtime.closeAll()
+        buyer.runtime.closeAll()
+        // A record from before the winner was kept: only `rulingLost` says this seller lost the ruling.
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(rulingLost = true, rulingWinner = null))
+        ledger.foreignSpend(buyerPayout)
+        ledger.mine(1)
+        state = "released"
+        settling = null
+        val again = seller.restart()
+        until("settled without the device") { again.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        assertNull(again.status.value.error)
+        assertTrue(seller.record()!!.settledWithoutDevice)
+        assertNull(seller.record()!!.failed)
+    }
+
+    @Test
+    fun aTradeClosedBeforeItsAttestationIsIdleKeptThirtyDaysThenForgotten() = runBlocking {
+        attestationClosed = true
+        val seller = Device(ChatRole.SELLER)
+        val s = seller.run()
+        until("closed seen") { seller.record()?.closedSeenAt != null }
+        until("idle") { s.status.value.phase == EscrowRunPhase.IDLE }
+        assertNull(s.status.value.error)
+        val seenAt = seller.record()!!.closedSeenAt!!
+        clock = seenAt + keepMs - 60_000
+        val again = seller.restart()
+        until("idle again") { again.status.value.phase == EscrowRunPhase.IDLE && posts.count { it == "seller GET /v1/trades/$code/attestation" } >= 2 }
+        delay(200)
+        assertEquals(seenAt, seller.record()!!.closedSeenAt)
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        clock = seenAt + keepMs
+        seller.restart()
+        until("forgotten") { seller.record() == null }
+        until("every store gone (${storesOf(seller)})") { storesOf(seller).isEmpty() }
+        assertNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+    }
+
+    // ── review of #42: the attested cutoff, the final alarm, and the web runtime's remaining cases ──
+
+    /** The trade attested a day after SETTLED_STATEMENT_REQUIRED_FROM, with this device's clock there too. */
+    private fun attestedAfterCutoff() {
+        val at = java.time.Instant.parse(com.x2f.demo.core.security.SETTLED_STATEMENT_REQUIRED_FROM).plusMillis(24 * 60 * 60 * 1000L)
+        attestedAt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(java.time.ZoneOffset.UTC).format(at)
+        clock = at.toEpochMilli()
+    }
+
+    @Test
+    fun theApiCannotMakeANewTradeLegacyItStillWaitsForTheStatementAndFailsWithoutIt() = runBlocking {
+        attestedAfterCutoff()
+        settledExpected = false // the API says no statement is due
+        val (seller, c) = closedByOthers() // and this wallet reads the escrow empty, in a block
+        ticking()
+        until("the statement was asked for") { settledReadsOf(ChatRole.SELLER) > 1 }
+        assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+        assertFalse(seller.record()!!.settledWithoutDevice)
+        clock += graceMs
+        until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
+        assertFalse(seller.record()!!.settledWithoutDevice)
+    }
+
+    @Test
+    fun afterTheSevenDayWindowARunningAlarmIsFinalAndTheStatementIsNeverReadAgain() = runBlocking {
+        settledExpected = true
+        val (seller, c) = closedByOthers()
+        ticking()
+        until("asked") { settledReadsOf(ChatRole.SELLER) > 0 }
+        clock += graceMs
+        until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
+        until("kept") { seller.record()!!.settledRecheckFrom != null }
+        delay(300)
+        // The same run (no restart): a statement that would verify, served only once the window is over.
+        val reads = settledReadsOf(ChatRole.SELLER)
+        settledStatement = settledFor(c)
+        clock += 7L * 24 * 60 * 60 * 1000 + 60_000
+        delay(800)
+        assertEquals("never read again", reads, settledReadsOf(ChatRole.SELLER))
+        assertEquals(EscrowRunPhase.ERROR, c.run.status.value.phase)
+        assertEquals("escrow-failed", c.run.status.value.error)
+        assertFalse(seller.record()!!.settledWithoutDevice)
+    }
+
+    @Test
+    fun aStatementThatArrivesLateButWithinTheGraceStillSettlesIt() = runBlocking {
+        settledExpected = true
+        val (_, c) = closedByOthers()
+        ticking()
+        until("asked") { settledReadsOf(ChatRole.SELLER) > 1 }
+        clock += graceMs - 5_000
+        settledStatement = settledFor(c)
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE || c.run.status.value.error != null }
+        assertEquals(EscrowRunPhase.SETTLED_WITHOUT_DEVICE, c.run.status.value.phase)
+    }
+
+    @Test
+    fun aWalletStillBehindTheSweepsBlockProvesNothingUntilItScannedPastIt() = runBlocking {
+        settledExpected = true
+        val (seller, c) = closedByOthers(scanned = false)
+        settledStatement = settledFor(c)
+        ticking()
+        until("asked") { settledReadsOf(ChatRole.SELLER) > 1 }
+        delay(300)
+        assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+        assertFalse(seller.record()!!.settledWithoutDevice)
+        ledger.mine(1)
+        until("settled once scanned") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+    }
+
+    @Test
+    fun theBuyerThatNeverTappedPaidInAnAutoRefundIsSettledOnceTheWholeEscrowWentToTheSellersRefund() = runBlocking {
+        settledExpected = true
+        val (buyer, c) = closedByOthers(me = ChatRole.BUYER)
+        settledStatement = settledFor(c, kind = "auto-refund")
+        ticking()
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        assertNull(c.run.status.value.error)
+        assertTrue(buyer.record()!!.settledWithoutDevice)
+    }
+
+    @Test
+    fun theSameBuyerWithTheEscrowNotPaidToTheSellerIsEscrowFailedAfterTheGrace() = runBlocking {
+        settledExpected = true
+        val (_, c) = closedByOthers(me = ChatRole.BUYER, to = buyerPayout)
+        settledStatement = settledFor(c, kind = "auto-refund")
+        ticking()
+        until("asked") { settledReadsOf(ChatRole.BUYER) > 1 }
+        assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+        clock += graceMs
+        until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
+    }
+
+    /** The buyer won a ruling and fixed no amount; the escrow is swept by [set]; the API shows it released. */
+    private suspend fun buyerRulingSwept(set: List<Payout>): Pair<Device, TradeEscrowRun> {
+        settledExpected = true
+        val (buyer, c) = closedByOthers(me = ChatRole.BUYER, payouts = set)
+        buyer.runtime.closeAll()
+        EscrowRunStore(buyer.vault).save(buyer.record()!!.copy(rulingWinner = "buyer", acceptedAtomic = null, paidSeen = false))
+        state = "released"
+        settling = null
+        settledStatement = settledFor(c, kind = "dispute-buyer")
+        return buyer to buyer.restart()
+    }
+
+    @Test
+    fun aBuyerRulingWithNoFixedAmountIsSettledWhenTheSweepPaysTheBoundedSetOverTheWholeEscrow() = runBlocking {
+        val (buyer, run) = buyerRulingSwept(disputePayouts(SettlementKind.DISPUTE_BUYER))
+        ticking()
+        until("settled without the device") { run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        assertNull(run.status.value.error)
+        assertTrue(buyer.record()!!.settledWithoutDevice)
+    }
+
+    @Test
+    fun aBuyerRulingSweepThatPaidTheBuyerLessThanItsShareAtTheTakeAmountIsEscrowFailedAfterTheGrace() = runBlocking {
+        val honest = disputePayouts(SettlementKind.DISPUTE_BUYER)
+        val moved = BigInteger.valueOf(1_000_000L)
+        // Moved from the buyer to the seller's refund address.
+        val short = honest.map { if (it.address == buyerPayout) it.copy(amountAtomic = it.amountAtomic - moved) else it } + Payout(sellerRefund, moved)
+        val (_, run) = buyerRulingSwept(short)
+        ticking()
+        until("asked") { settledReadsOf(ChatRole.BUYER) > 1 }
+        assertFalse(run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
+        clock += graceMs
+        until("escrow-failed") { run.status.value.error == "escrow-failed" }
+    }
+
+    // ── gap 2: the buyer's growth rebind before paid (web mayRebindUp, attestation-flow.test.ts) ──
+
+    private val grown = 2 * take
+
+    /** A secured trade that may grow to [grown]; the buyer's standing co-sign of a release at [take] is with its party. */
+    private suspend fun standingCosign(): Triple<Device, Device, TradeEscrowRun> {
+        dealMaxFiat = fiatCentsOf(BigInteger.valueOf(grown), rate)
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        fund()
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        until("the release at the take amount is bound and handed over") {
+            val r = buyer.record()
+            r?.releaseBoundAtomic == take.toString() && r.intent?.kind == "release" && r.intent.outcome != null
+        }
+        return Triple(buyer, seller, b)
+    }
+
+    /** More coins come in and (with [show]) the API shows the grown amount. */
+    private fun grow(to: Long = grown, show: Boolean = true) {
+        ledger.fund(BigInteger.valueOf(escrowPlan(to, "seller").first - funds))
+        ledger.mine(12)
+        if (show) viewAmount = to
+    }
+
+    @Test
+    fun growthBeforePaidMovesTheBuyersBoundUpAndThePriorIsDroppedOnceThePartyTookTheNewRelease() = runBlocking {
+        val (buyer, _, b) = standingCosign()
+        grow()
+        until("rebound") { buyer.record()!!.releaseBoundAtomic == grown.toString() }
+        val r = buyer.record()!!
+        assertTrue(r.releaseRebound)
+        assertFalse(r.releaseRebindRefused)
+        until("the party took the rebound release (prior dropped)") { buyer.record()!!.releasePrior == null }
+        until("the grown amount shows") { b.status.value.amountAtomic == BigInteger.valueOf(grown) }
+        assertNull(b.status.value.refusal)
+        // "I've paid" at the grown amount is taken; at the old one it is refused.
+        val old = runCatching { b.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
+        assertTrue("old total refused: $old", old is EscrowRunRefused)
+        b.act(EscrowRunAction.Paid(fiatCentsOf(BigInteger.valueOf(grown), rate)))
+        assertEquals(grown.toString(), buyer.record()!!.acceptedAtomic)
+    }
+
+    @Test
+    fun theRebindIsUpwardOnlyALowerAmountIsRefusedAndTheBoundKept() = runBlocking {
+        val (buyer, _, b) = standingCosign()
+        grow()
+        until("rebound") { buyer.record()!!.releaseBoundAtomic == grown.toString() }
+        until("prior dropped") { buyer.record()!!.releasePrior == null }
+        viewAmount = take + take / 2 // the API lowers it: within range, but below the bound
+        until("refused") { b.status.value.refusal == "amount-changed" }
+        delay(300)
+        assertEquals(grown.toString(), buyer.record()!!.releaseBoundAtomic)
+        assertNull(buyer.record()!!.releasePrior)
+    }
+
+    @Test
+    fun noRebindOnceTheBuyerKnowsOfPaid() = runBlocking {
+        val (buyer, _, b) = standingCosign()
+        // The coins came while secured (this device's size grew) but the API still shows the take amount.
+        grow(show = false)
+        until("size grew") { buyer.record()!!.sizeAtomic == grown.toString() }
+        // Then the API shows paid (not this device's tap), and only then the grown amount.
+        paidAt = iso
+        until("paid seen") { buyer.record()!!.paidSeen }
+        viewAmount = grown
+        until("refused") { b.status.value.refusal != null }
+        delay(400)
+        val r = buyer.record()!!
+        assertEquals(take.toString(), r.releaseBoundAtomic)
+        assertNull(r.releasePrior)
+        assertFalse(r.releaseRebound)
+    }
+
+    @Test
+    fun noRebindOutsideSecured() = runBlocking {
+        val (buyer, _, b) = standingCosign()
+        grow(show = false)
+        until("size grew") { buyer.record()!!.sizeAtomic == grown.toString() }
+        // The API leaves `secured` (a release under way, nothing paid), and only then shows the grown amount.
+        state = "settling"
+        settling = "release"
+        delay(300)
+        viewAmount = grown
+        delay(800)
+        val r = buyer.record()!!
+        assertEquals(take.toString(), r.releaseBoundAtomic)
+        assertNull(r.releasePrior)
+        assertFalse(r.releaseRebound)
+        assertEquals("amount-changed", b.status.value.refusal)
+    }
+
+    @Test
+    fun aRebindThePartyRefusedShowsNoSumTakesNoTapAndSaysTheAmountChanged() = runBlocking {
+        val (buyer, _, _) = standingCosign()
+        buyer.runtime.closeAll()
+        // As saved after the party refused the rebound release ("already signed" for the earlier one).
+        val r = buyer.record()!!
+        EscrowRunStore(buyer.vault).save(
+            r.copy(
+                releasePrior = ReleasePriorRecord(take.toString(), r.intent!!.outcome!!),
+                releaseBoundAtomic = grown.toString(),
+                releaseRebound = true,
+                releaseRebindRefused = true,
+            ),
+        )
+        val b = buyer.restart()
+        until("refused") { b.status.value.refusal == "amount-changed" }
+        assertNull(b.status.value.amountAtomic)
+        val tap = runCatching { b.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
+        assertEquals("amount-changed", (tap as? EscrowRunRefused)?.reason)
+        assertNull(buyer.record()!!.acceptedAtomic)
+        // Even with a bound equal to the tapped amount, a refused rebind takes no tap.
+        buyer.runtime.closeAll()
+        EscrowRunStore(buyer.vault).save(buyer.record()!!.copy(releaseBoundAtomic = take.toString(), releaseRebound = false))
+        val again = buyer.restart()
+        until("ready again") { again.status.value.escrowAddress != null }
+        delay(300)
+        val tap2 = runCatching { again.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
+        assertEquals("amount-changed", (tap2 as? EscrowRunRefused)?.reason)
+        assertNull(buyer.record()!!.acceptedAtomic)
+    }
+
+    @Test
+    fun aBuyersBoundAboveItsOwnSizeIsOutOfRangeNotAChangedAmount() = runBlocking {
+        val (buyer, _, _) = standingCosign()
+        buyer.runtime.closeAll()
+        // The bound grew with coins that went again (a deep reorg): this buyer's own size is the take amount.
+        EscrowRunStore(buyer.vault).save(buyer.record()!!.copy(releaseBoundAtomic = grown.toString()))
+        val b = buyer.restart()
+        until("out of range") { b.status.value.refusal == "amount-out-of-range" }
+    }
+
+    @Test
+    fun aClosedTradeWhoseRecordDoesNotSayItWasNeverFundedIsKeptAfterThirtyDaysAndOneThatSaysSoIsForgotten() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        setUp(buyer, seller)
+        buyer.runtime.closeAll()
+        seller.runtime.closeAll()
+        // An older record: no fundedSeen (unknown), so never-funded cannot be assumed (fail closed).
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(fundedSeen = null))
+        state = "cancelled"
+        var s = seller.restart()
+        until("closed seen") { seller.record()!!.closedSeenAt != null }
+        clock += keepMs + 60_000
+        s = seller.restart()
+        delay(800)
+        assertNotNull("kept", seller.record())
+        assertNull(s.status.value.error)
+        // The same close with a record that saw no coins at all: forgotten after the 30 days.
+        seller.runtime.closeAll()
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(fundedSeen = false))
+        seller.restart()
+        until("forgotten") { seller.record() == null }
+    }
+
+    // ── the after-refund pay form's target (web loadAfterRefund, review p4t22 M2) ──
+
+    private fun afterRefundFor(round: Int = 1, outcome: String = "seller-sends-xmr", amount: Long = take, payout: String = buyerPayout, key: ChatIdentity = modKey): JsonObject {
+        val statement = JsonObject(
+            mapOf(
+                "v" to JsonPrimitive(1),
+                "kind" to JsonPrimitive("after-refund"),
+                "trade" to JsonPrimitive(code),
+                "round" to JsonPrimitive(round),
+                "rulingId" to JsonPrimitive("ar$round"),
+                "outcome" to JsonPrimitive(outcome),
+                "amountAtomic" to JsonPrimitive(amount.toString()),
+                "buyerPayout" to JsonPrimitive(payout),
+                "issuedAt" to JsonPrimitive(iso),
+            ),
+        )
+        val sig = ChatSodium.ed25519Sign(key.signSecret, ("x2f/ruling-statement-after-refund/v1\u0000" + canonicalJson(statement)).toByteArray(Charsets.UTF_8)).hex()
+        return JsonObject(mapOf("statement" to statement, "sig" to JsonPrimitive(sig)))
+    }
+
+    @Test
+    fun theSellerGetsThePayFormsTargetOnlyFromAStatementVerifiedForItsOwnAmountAndTheAttestedPayout() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        state = "refunded"
+        ticking()
+        // None served: no target.
+        until("asked") { (afterRefundReads[ChatRole.SELLER]?.get() ?: 0) > 1 }
+        assertNull(s.status.value.restitution)
+        // Another amount, another address, another key: never a target.
+        for (bad in listOf(afterRefundFor(amount = take + 1), afterRefundFor(payout = sellerRefund), afterRefundFor(key = modId))) {
+            afterRefundStatement = bad
+            val reads = afterRefundReads[ChatRole.SELLER]?.get() ?: 0
+            until("asked again") { (afterRefundReads[ChatRole.SELLER]?.get() ?: 0) > reads + 1 }
+            assertNull(s.status.value.restitution)
+        }
+        // A seller-sends-xmr statement for exactly this device's amount and the attested payout.
+        afterRefundStatement = afterRefundFor()
+        until("target") { s.status.value.restitution != null }
+        assertEquals(com.x2f.demo.core.state.Restitution(buyerPayout, BigInteger.valueOf(take)), s.status.value.restitution)
+        // Round 2 decided nothing to send: the form goes, and a round-1 statement served again never brings it back.
+        afterRefundStatement = afterRefundFor(round = 2, outcome = "no-action")
+        until("gone") { s.status.value.restitution == null }
+        until("round kept") { seller.record()!!.afterRefundRound == 2 }
+        afterRefundStatement = afterRefundFor()
+        val reads = afterRefundReads[ChatRole.SELLER]?.get() ?: 0
+        until("asked again") { (afterRefundReads[ChatRole.SELLER]?.get() ?: 0) > reads + 1 }
+        assertNull(s.status.value.restitution)
+        // The buyer never asks.
+        assertEquals(0, afterRefundReads[ChatRole.BUYER]?.get() ?: 0)
+        assertNull(b.status.value.restitution)
+    }
+
+    @Test
+    fun aPayFormTargetNoLongerThisSellersOwnAmountGoesAtOnceNotAtTheNextRead() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (_, s, _) = setUp(buyer, seller)
+        state = "refunded"
+        afterRefundStatement = afterRefundFor()
+        until("target") { s.status.value.restitution != null }
+        // The clock stands still: the statement is not asked again. The API's amount leaves this seller's own range, so
+        // its accepted amount is gone, and the target verified for the old one goes with it.
+        val reads = afterRefundReads[ChatRole.SELLER]?.get() ?: 0
+        viewAmount = take + 1
+        until("gone") { s.status.value.restitution == null }
+        assertEquals(reads, afterRefundReads[ChatRole.SELLER]?.get() ?: 0)
     }
 
     private fun signedRuling(escrow: String, winner: String, to: List<Payout>, key: ChatIdentity): JsonObject {

@@ -111,6 +111,16 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
     /** party.ts spendInfo(). */
     suspend fun spendInfo(): String = mutex.withLock { notStopped(); party.spendInfo() }
 
+    /** PartyHandle.keyPays (settled proof): true / false, or null for 'unavailable'. */
+    suspend fun keyPays(txHash: String, txKey: String, to: List<Payout>): Boolean? = mutex.withLock { notStopped(); party.keyPays(txHash, txKey, to) }
+
+    /** PartyHandle.keyReceived (settled proof, bounded check). */
+    suspend fun keyReceived(txHash: String, txKey: String, addresses: List<String>): TxKeyPaysResult =
+        mutex.withLock { notStopped(); party.keyReceived(txHash, txKey, addresses) }
+
+    /** PartyHandle.txHeight (settled proof): the tx's block on this device's own daemon, or null. */
+    suspend fun txHeight(txHash: String): Long? = mutex.withLock { notStopped(); party.txHeight(txHash) }
+
     /** A call queued before [stop] that reaches the mutex after it: refused, never run (the web's run() skips it). */
     private fun notStopped() {
         if (stopped) throw PartyError(PartyError.STOPPED)

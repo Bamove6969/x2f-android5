@@ -52,7 +52,30 @@ data class OutcomeRecord(val to: List<PayoutRecord>, val builder: String, val co
  * `auto-refund`, `mutual-cancel`, `buyer-cancel`) or `ruling`; [auto] when the runtime chose it itself.
  */
 @Serializable
-data class IntentRecord(val kind: String, val outcome: OutcomeRecord? = null, val done: Boolean = false, val auto: Boolean = true)
+data class IntentRecord(
+    val kind: String,
+    val outcome: OutcomeRecord? = null,
+    val done: Boolean = false,
+    val auto: Boolean = true,
+    /**
+     * Web StoredIntent `prior` (review M2, `ruling` intents only): the intent this ruling replaced. The party may be
+     * committed to its outcome, so the close asks whether that one landed too, and a party committed to another
+     * builder's outcome gets it back.
+     */
+    val prior: PriorIntentRecord? = null,
+) {
+    fun asPrior(): PriorIntentRecord = PriorIntentRecord(kind, outcome, done, auto)
+}
+
+/** An intent a ruling replaced (web StoredIntent without its own prior). */
+@Serializable
+data class PriorIntentRecord(val kind: String, val outcome: OutcomeRecord? = null, val done: Boolean = false, val auto: Boolean = true) {
+    fun asIntent(): IntentRecord = IntentRecord(kind, outcome, done, auto)
+}
+
+/** Web EscrowRecord `releasePrior` (gap 2): the release bound and outcome before a growth rebind. */
+@Serializable
+data class ReleasePriorRecord(val boundAtomic: String, val outcome: OutcomeRecord)
 
 /** The buyer's signed trade.paid as the seller received it (amounts as decimal strings). */
 @Serializable
@@ -93,6 +116,42 @@ data class EscrowRunRecord(
      * state past securing). From then on every view must carry the payment instructions, whatever a later one says.
      */
     val securedSeen: Boolean = false,
+    /**
+     * Web EscrowRecord `settledWithoutDevice`: the trade was closed by the other two parties and this device proved
+     * it (settled statement verified, its tx proven on this device's own daemon: core/escrow/SettledProof.kt).
+     */
+    val settledWithoutDevice: Boolean = false,
+    /** Web EscrowRecord `failed`: `escrow-failed` once a settlement could not be proven (kept across restarts). */
+    val failed: String? = null,
+    /** Web `settledRecheckFrom`: when that alarm was raised (ms); the proof is rechecked for SettledProof.RECHECK_WINDOW_MS. */
+    val settledRecheckFrom: Long? = null,
+    /** Web `settledRecoveredAt`: when a recheck proved the settlement after all (ms). */
+    val settledRecoveredAt: Long? = null,
+    /** Web `afterRefundRound` (review p4t22 residual (a)): the highest after-refund round verified here; a lower one never shows the pay form. */
+    val afterRefundRound: Int? = null,
+    /**
+     * Web `fundedSeen`: this device's wallet ever read coins in the escrow (a balance or any incoming tx). Made false
+     * with the record; a record without it is unknown (null), never "never funded" (fail closed).
+     */
+    val fundedSeen: Boolean? = null,
+    /** Web `closedSeenAt`: when this device first saw the trade closed (ms); the record is kept 30 days from then. */
+    val closedSeenAt: Long? = null,
+    /** Web `settleSeenAt`: when this device first saw its own settle done with the escrow empty and in a block (ms). */
+    val settleSeenAt: Long? = null,
+    /**
+     * Web `rulingLost` (records from before 26 Nov): a verified ruling went to the other side. Read as the winner only
+     * when no [rulingWinner] is recorded; set with every winner this device records that is not its own side.
+     */
+    val rulingLost: Boolean = false,
+    /** Web `releasePrior` (gap 2): the bound and outcome before the latest growth rebind, until the party takes the new one. */
+    val releasePrior: ReleasePriorRecord? = null,
+    /** Web `releaseRebound`: a growth rebind happened (a later tap then needs a party committed to nothing). */
+    val releaseRebound: Boolean = false,
+    /**
+     * Web `releaseRebindRefused`: the party refused the rebound release (it is committed to the prior one): no sum, no
+     * tap, and the prior goes back to the party.
+     */
+    val releaseRebindRefused: Boolean = false,
 ) {
     override fun toString(): String = "EscrowRunRecord(code=$code, role=$role, registered=$registered, attested=${attestation != null}, intent=${intent?.kind})"
 
@@ -134,6 +193,7 @@ class EscrowRunStore(private val vault: SignalsVault) {
     private fun wellFormed(r: EscrowRunRecord): Boolean {
         fun figure(s: String?) = s == null || (s.toBigIntegerOrNull()?.signum() ?: -1) > 0
         return (r.role == "buyer" || r.role == "seller") && figure(r.sizeAtomic) && figure(r.acceptedAtomic) && figure(r.releaseBoundAtomic) &&
+            figure(r.releasePrior?.boundAtomic) && (r.releasePrior == null || r.role == "buyer") && (!r.releaseRebindRefused || r.releasePrior != null) &&
             r.identitySeed.isNotEmpty() && (r.rulingWinner == null || r.rulingWinner == "buyer" || r.rulingWinner == "seller") &&
             (!r.sellerRulingPaysBuyerNothing || (r.role == "buyer" && r.rulingWinner == "seller"))
     }

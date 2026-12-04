@@ -28,9 +28,37 @@ fun selectEscrowWalletEngine(
     nativeDaemonUri: String? = null,
     /** PEM CA bundle for an https [nativeDaemonUri] (native OpenSSL has no CA store on Android). */
     nativeDaemonCaFile: String? = null,
+    /** The network the native wallets are made for (wallet2 network_type, address tags). */
+    nativeNetwork: MoneroNetwork = MoneroNetwork.MAINNET,
 ): EscrowWalletEngine = when (mode) {
     WalletEngineMode.STAGING_TEST ->
         stagingEngineFactory?.invoke()
             ?: throw WalletEngineUnavailableException(mode, "staging test wallet is excluded from release builds")
-    WalletEngineMode.NATIVE_MONERO_JNI -> NativeMoneroWalletEngine(bridge = nativeBridge, walletPasswords = nativeWalletPasswords, daemonUri = nativeDaemonUri, daemonCaFile = nativeDaemonCaFile)
+    WalletEngineMode.NATIVE_MONERO_JNI -> NativeMoneroWalletEngine(
+        bridge = nativeBridge,
+        walletPasswords = nativeWalletPasswords,
+        network = nativeNetwork,
+        daemonUri = nativeDaemonUri,
+        daemonCaFile = nativeDaemonCaFile,
+    )
 }
+
+/**
+ * The live trade room's wallet engine: native wallet2 on the build's [daemon] (X2F's node proxy and network, web
+ * workerConfig). [caFile] is asked only for an https daemon (the platform CAs for OpenSSL, [SystemCaBundle]).
+ * Without a [daemon] the wallets are still made (setup needs no daemon) but every settlement call refuses with
+ * `unsupported` before any native call; the escrow party does not run then anyway ([com.x2f.demo.core.state.LiveTradeConfig.escrowRunnable]).
+ */
+fun selectLiveEscrowWalletEngine(
+    daemon: EscrowDaemonConfig?,
+    passwords: NativeWalletPasswords?,
+    caFile: () -> String?,
+    bridge: MoneroNativeBridge = JniMoneroNativeBridge,
+): EscrowWalletEngine = selectEscrowWalletEngine(
+    WalletEngineMode.NATIVE_MONERO_JNI,
+    nativeBridge = bridge,
+    nativeWalletPasswords = passwords,
+    nativeDaemonUri = daemon?.uri,
+    nativeDaemonCaFile = if (daemon != null && daemon.uri.startsWith("https://")) caFile() else null,
+    nativeNetwork = daemon?.network ?: MoneroNetwork.MAINNET,
+)
