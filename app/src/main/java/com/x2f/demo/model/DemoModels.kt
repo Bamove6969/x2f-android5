@@ -42,6 +42,7 @@ enum class DemoRoute(val title: String, val section: DemoSection) {
     LIVE_TRADE_START("Start Trade", DemoSection.MARKETPLACE),
     /** Live API only: the live quote of one offer (Quote.tsx), from the live offers list on Browse. */
     LIVE_QUOTE("Live Quote", DemoSection.MARKETPLACE),
+    LIVE_ADD_WALLET("Add a new address", DemoSection.MARKETPLACE),
     MY_OFFERS("My Offers", DemoSection.MARKETPLACE),
     POST_OFFER("Post Offer", DemoSection.MARKETPLACE),
     FLEX_OFFER_POST("Post Flexible Offer", DemoSection.MARKETPLACE),

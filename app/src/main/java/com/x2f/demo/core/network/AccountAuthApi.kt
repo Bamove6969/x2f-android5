@@ -2,6 +2,9 @@ package com.x2f.demo.core.network
 
 import io.ktor.http.HttpMethod
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 
 /*
  * The trader account routes a native sign-up and sign-in need besides WebAuthn ([WebAuthnApi]).
@@ -47,7 +50,32 @@ data class AccountMeDto(
     val hasBackup: Boolean = false,
     val recoveryUntil: String? = null,
     val accountType: String? = null,
-)
+    /** A team member's membership; null (or absent) for the account's own owner (Quote.tsx `me.member == null`). */
+    val member: JsonElement? = null,
+) {
+    /** The account's own owner (not a team member): the one who may add payout wallets (web `canAddAddress`). */
+    val isOwner: Boolean get() = member == null || member is JsonNull
+}
+
+/** `POST /v1/confirm/pgp/start { action }` (auth/pgp.ts). */
+@Serializable
+data class PgpConfirmStartRequest(val action: JsonObject)
+
+/** A PGP challenge (`IssuedChallenge`): the message encrypted to the account's key, to decrypt and answer. */
+@Serializable
+data class PgpChallengeDto(val challengeId: String, val encryptedMessage: String)
+
+/** `POST /v1/confirm/pgp/finish { challengeId, code }`. */
+@Serializable
+data class PgpConfirmFinishRequest(val challengeId: String, val code: String) {
+    override fun toString(): String = "PgpConfirmFinishRequest(challengeId=$challengeId, code=<redacted>)"
+}
+
+/** `{ confirmToken }` from a confirm route; redacted in `toString()`. */
+@Serializable
+data class ConfirmTokenDto(val confirmToken: String) {
+    override fun toString(): String = "ConfirmTokenDto(<redacted>)"
+}
 
 /** `confirmToken` is omitted inside the creating session's sign-up window (confirm.ts `onlyIfNew`). */
 @Serializable
@@ -112,6 +140,24 @@ class AccountAuthApi internal constructor(private val t: X2fTransport) {
 
     /** 401 `not-authenticated` without a session; 401 `session-proof-required` for a bound session without a fresh proof. */
     suspend fun me(): AccountMeDto = t.get(listOf("v1", "account", "me"), AccountMeDto.serializer())
+
+    /** `POST /v1/confirm/pgp/start { action }` → the challenge to decrypt (confirm-it's-you with the account's PGP key). */
+    suspend fun confirmPgpStart(action: JsonObject): PgpChallengeDto =
+        t.send(
+            HttpMethod.Post,
+            listOf("v1", "confirm", "pgp", "start"),
+            t.encode(PgpConfirmStartRequest.serializer(), PgpConfirmStartRequest(action)),
+            PgpChallengeDto.serializer(),
+        )
+
+    /** `POST /v1/confirm/pgp/finish { challengeId, code }` → `{ confirmToken }` (401 `code-invalid`, 400 `challenge-expired`). */
+    suspend fun confirmPgpFinish(challengeId: String, code: String): ConfirmTokenDto =
+        t.send(
+            HttpMethod.Post,
+            listOf("v1", "confirm", "pgp", "finish"),
+            t.encode(PgpConfirmFinishRequest.serializer(), PgpConfirmFinishRequest(challengeId, code)),
+            ConfirmTokenDto.serializer(),
+        )
 
     /** 204; 400 `terms-not-accepted { version }` unless [version] is the current one. */
     suspend fun acceptTerms(version: String) =
