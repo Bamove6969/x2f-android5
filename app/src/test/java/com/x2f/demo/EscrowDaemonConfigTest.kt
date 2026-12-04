@@ -383,6 +383,62 @@ class EscrowDaemonConfigTest {
     }
 
     @Test
+    fun aMainnetDaemonMustAgreeInNettypeAndEveryFlag() = runBlocking {
+        // Flags that disagree with nettype, or the mainnet flag alone: refused (never the mainnet flag on its own).
+        val mainnet = EscrowDaemonConfig.parse("http://127.0.0.1:18081", "mainnet")!!
+        for (answer in listOf(
+            listOf("stagenet", "1", "0", "0"), listOf("testnet", "1", "0", "0"), listOf("fakechain", "1", "0", "0"),
+            listOf("mainnet", "1", "0", "1"), listOf("mainnet", "1", "1", "0"), listOf("mainnet", "0", "0", "0"),
+        )) {
+            val bridge = FakeWallet2Bridge().apply { daemonNetwork = answer }
+            val e = proofAttempt(selectLiveEscrowWalletEngine(mainnet, NativeWalletPasswords(MemoryPasswordVault()), { null }, bridge))
+            assertTrue("$answer: $e", e is EscrowEngineException && e.code == EscrowEngineException.UNSUPPORTED)
+            assertFalse(bridge.calls.contains("checkTxKey"))
+        }
+        // Exactly one answer matches each network.
+        val flags = listOf(false, true)
+        for (net in com.x2f.demo.core.escrow.MoneroNetwork.entries) {
+            val matches = mutableListOf<List<Any>>()
+            for (n in listOf("mainnet", "stagenet", "testnet", "fakechain")) for (m in flags) for (t in flags) for (st in flags) {
+                if (com.x2f.demo.core.escrow.daemonNetworkMatches(net, n, m, t, st)) matches += listOf(n, m, t, st)
+            }
+            val expected = when (net) {
+                com.x2f.demo.core.escrow.MoneroNetwork.MAINNET -> listOf("mainnet", true, false, false)
+                com.x2f.demo.core.escrow.MoneroNetwork.STAGENET -> listOf("stagenet", false, false, true)
+                com.x2f.demo.core.escrow.MoneroNetwork.REGTEST -> listOf("fakechain", false, false, false)
+            }
+            assertEquals(net.name, listOf(expected), matches)
+        }
+    }
+
+    @Test
+    fun aRefusedDaemonIsLeftNatively() = runBlocking {
+        // web parity: nothing is asked of a daemon of another network, and the wallet no longer points at it.
+        val stagenet = EscrowDaemonConfig.parse("http://127.0.0.1:38081", "stagenet")!!
+        val bridge = FakeWallet2Bridge().apply { daemonNetwork = listOf("mainnet", "1", "0", "0") }
+        val session = selectLiveEscrowWalletEngine(stagenet, NativeWalletPasswords(MemoryPasswordVault()), { null }, bridge).createMultisigSession()
+        val id = (session as com.x2f.demo.core.escrow.NativeMultisigSession).walletId
+        try {
+            for (attempt in 1..2) {
+                try {
+                    (session as MultisigChainProofs).txKeyPays("a".repeat(64), "1" + "0".repeat(63), listOf("4" + "A".repeat(94)), null)
+                    fail("refused")
+                } catch (e: EscrowEngineException) {
+                    assertEquals(EscrowEngineException.UNSUPPORTED, e.code)
+                }
+                assertEquals(false, bridge.isConnected(id))
+                assertEquals(listOf("connect", "daemonInfo", "disconnect"), bridge.calls.filter { it in setOf("connect", "daemonInfo", "disconnect") }.takeLast(3))
+            }
+            // Once the daemon is on the right network, the next call connects again and goes on.
+            bridge.daemonNetwork = null
+            assertEquals(TxKeyPaysUnavailable, (session as MultisigChainProofs).txKeyPays("a".repeat(64), "1" + "0".repeat(63), listOf("4" + "A".repeat(94)), null))
+            assertEquals(true, bridge.isConnected(id))
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
     fun aV4BridgeWithoutTheNetworkReadNeverConnects() = runBlocking {
         // A bridge without daemonInfo (the default answers NOT_BUILT) cannot pass connect.
         val bridge = FakeWallet2Bridge().apply { overrides["daemonInfo"] = com.x2f.demo.core.escrow.NativeCallResult.Err(com.x2f.demo.core.escrow.NATIVE_ERR_NOT_BUILT, "v4") }
