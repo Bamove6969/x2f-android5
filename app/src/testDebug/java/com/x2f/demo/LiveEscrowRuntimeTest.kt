@@ -110,7 +110,12 @@ class LiveEscrowRuntimeTest {
     private val now = 1_764_547_200_000L // 2025-12-01T00:00:00.000Z
 
     /** The devices' clock: fixed unless a test moves it (the ruling poll is paced by it). */
-    @Volatile private var clock = now
+    private val clockMs = java.util.concurrent.atomic.AtomicLong(now)
+    /** Reads and absolute sets only; moves go through [advance] so the ticker and the test never lose a jump. */
+    private var clock: Long
+        get() = clockMs.get()
+        set(v) = clockMs.set(v)
+    private fun advance(ms: Long) { clockMs.addAndGet(ms) }
     private val iso = "2025-12-01T00:00:00.000Z"
     private val ledger = StagingLedger()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -542,7 +547,7 @@ class LiveEscrowRuntimeTest {
         assertEquals(buyerPayout, b.status.value.payoutToConfirm)
         // The real one: verified against modSigningPublic and this device's own escrow address.
         ruling = signedRuling(escrow, "seller", to, modKey)
-        clock += 1_000 // the next ruling poll is due
+        advance(1_000) // the next ruling poll is due
         until("seller saw the ruling") { s.status.value.rulingWinner == "seller" }
         until("buyer saw the ruling") { b.status.value.rulingWinner == "seller" }
         // Round 1 verified seller ruling that pays the buyer nothing: no payout prompt.
@@ -653,12 +658,12 @@ class LiveEscrowRuntimeTest {
         val b = buyer.restart()
         val seen = prompts(b)
         until("ready after restart") { b.status.value.escrowAddress != null }
-        clock += 1_000
+        advance(1_000)
         delay(600)
         assertEquals(emptyList<String>(), synchronized(seen) { seen.toList() })
         // A statement with another winner (even signed by the moderator) is never taken: the first winner is kept.
         ruling = signedRuling(escrow, "buyer", disputePayouts(SettlementKind.DISPUTE_BUYER), modKey)
-        clock += 1_000
+        advance(1_000)
         delay(600)
         assertEquals("seller", b.status.value.rulingWinner)
         assertEquals("seller", buyer.record()!!.rulingWinner)
@@ -1048,7 +1053,7 @@ class LiveEscrowRuntimeTest {
     private fun ticking() = scope.launch {
         while (true) {
             delay(20)
-            clock += 50
+            advance(50)
         }
     }
 
@@ -1138,7 +1143,7 @@ class LiveEscrowRuntimeTest {
         ticking()
         until("the statement was asked for") { settledReadsOf(ChatRole.SELLER) > 1 }
         assertEquals(EscrowRunPhase.READY, c.run.status.value.phase) // the grace runs; never settled on the API's word
-        clock += graceMs
+        advance(graceMs)
         until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
         assertFalse(c.run.status.value.retryable)
         until("kept") { seller.record()!!.failed == "escrow-failed" }
@@ -1153,7 +1158,7 @@ class LiveEscrowRuntimeTest {
         delay(500)
         assertEquals("not again before the hour", reads, settledReadsOf(ChatRole.SELLER))
         assertEquals(EscrowRunPhase.ERROR, again.status.value.phase)
-        clock += 60 * 60 * 1000L
+        advance(60 * 60 * 1000L)
         until("recovered") { again.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
         assertNull(again.status.value.error)
         val r = seller.record()!!
@@ -1171,7 +1176,7 @@ class LiveEscrowRuntimeTest {
         ticking()
         until("asked") { settledReadsOf(ChatRole.SELLER) > 1 }
         assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
-        clock += graceMs
+        advance(graceMs)
         until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
     }
 
@@ -1183,7 +1188,7 @@ class LiveEscrowRuntimeTest {
         ticking()
         until("asked") { settledReadsOf(ChatRole.SELLER) > 1 }
         assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
-        clock += graceMs
+        advance(graceMs)
         until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
     }
 
@@ -1195,7 +1200,7 @@ class LiveEscrowRuntimeTest {
         ticking()
         until("asked") { settledReadsOf(ChatRole.SELLER) > 1 }
         assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
-        clock += graceMs
+        advance(graceMs)
         until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
     }
 
@@ -1223,7 +1228,7 @@ class LiveEscrowRuntimeTest {
         val (seller, c) = closedByOthers()
         ticking()
         until("asked") { settledReadsOf(ChatRole.SELLER) > 0 }
-        clock += graceMs
+        advance(graceMs)
         until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
         until("kept") { seller.record()!!.settledRecheckFrom != null }
         val before = seller.record()!!
@@ -1232,7 +1237,7 @@ class LiveEscrowRuntimeTest {
         paidAt = iso
         settling = null
         val reads = settledReadsOf(ChatRole.SELLER)
-        clock += 60 * 60 * 1000L
+        advance(60 * 60 * 1000L)
         delay(400)
         assertEquals(reads, settledReadsOf(ChatRole.SELLER))
         assertEquals(before, seller.record())
@@ -1242,7 +1247,7 @@ class LiveEscrowRuntimeTest {
         settling = "buyer-cancel"
         paidAt = null
         settledStatement = settledFor(c)
-        clock += 7L * 24 * 60 * 60 * 1000
+        advance(7L * 24 * 60 * 60 * 1000)
         val opened = seller.engine.opens.get()
         val again = seller.restart()
         until("stopped") { again.status.value.error == "escrow-failed" }
@@ -1272,7 +1277,7 @@ class LiveEscrowRuntimeTest {
         assertTrue(storesOf(seller).any { it.startsWith("escrow_signals_v1_") })
         assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
         // A restart days later keeps the first sighting: the 30 days never start again.
-        clock += 3L * 24 * 60 * 60 * 1000
+        advance(3L * 24 * 60 * 60 * 1000)
         val again = seller.restart()
         ticking()
         until("settled after restart") { again.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
@@ -1304,7 +1309,7 @@ class LiveEscrowRuntimeTest {
         until("kept") { seller.record()!!.failed == "escrow-failed" }
         assertFalse(seller.record()!!.settledWithoutDevice)
         // An alarm is never forgotten, however long it stays.
-        clock += keepMs + 60_000
+        advance(keepMs + 60_000)
         delay(400)
         assertNotNull(seller.record())
         val again = seller.restart()
@@ -1337,7 +1342,7 @@ class LiveEscrowRuntimeTest {
         delay(400)
         assertNull("within the grace", s.status.value.error)
         assertFalse(seller.record()!!.intent!!.done)
-        clock += graceMs
+        advance(graceMs)
         until("escrow-failed") { s.status.value.error == "escrow-failed" }
         until("kept") { seller.record()!!.failed == "escrow-failed" }
         assertFalse(seller.record()!!.settledWithoutDevice)
@@ -1405,7 +1410,7 @@ class LiveEscrowRuntimeTest {
         until("the statement was asked for") { settledReadsOf(ChatRole.SELLER) > 1 }
         assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
         assertFalse(seller.record()!!.settledWithoutDevice)
-        clock += graceMs
+        advance(graceMs)
         until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
         assertFalse(seller.record()!!.settledWithoutDevice)
     }
@@ -1416,14 +1421,14 @@ class LiveEscrowRuntimeTest {
         val (seller, c) = closedByOthers()
         ticking()
         until("asked") { settledReadsOf(ChatRole.SELLER) > 0 }
-        clock += graceMs
+        advance(graceMs)
         until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
         until("kept") { seller.record()!!.settledRecheckFrom != null }
         delay(300)
         // The same run (no restart): a statement that would verify, served only once the window is over.
         val reads = settledReadsOf(ChatRole.SELLER)
         settledStatement = settledFor(c)
-        clock += 7L * 24 * 60 * 60 * 1000 + 60_000
+        advance(7L * 24 * 60 * 60 * 1000 + 60_000)
         delay(800)
         assertEquals("never read again", reads, settledReadsOf(ChatRole.SELLER))
         assertEquals(EscrowRunPhase.ERROR, c.run.status.value.phase)
@@ -1437,7 +1442,7 @@ class LiveEscrowRuntimeTest {
         val (_, c) = closedByOthers()
         ticking()
         until("asked") { settledReadsOf(ChatRole.SELLER) > 1 }
-        clock += graceMs - 5_000
+        advance(graceMs - 5_000)
         settledStatement = settledFor(c)
         until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE || c.run.status.value.error != null }
         assertEquals(EscrowRunPhase.SETTLED_WITHOUT_DEVICE, c.run.status.value.phase)
@@ -1476,7 +1481,7 @@ class LiveEscrowRuntimeTest {
         ticking()
         until("asked") { settledReadsOf(ChatRole.BUYER) > 1 }
         assertFalse(c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
-        clock += graceMs
+        advance(graceMs)
         until("escrow-failed") { c.run.status.value.error == "escrow-failed" }
     }
 
@@ -1511,7 +1516,7 @@ class LiveEscrowRuntimeTest {
         ticking()
         until("asked") { settledReadsOf(ChatRole.BUYER) > 1 }
         assertFalse(run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
-        clock += graceMs
+        advance(graceMs)
         until("escrow-failed") { run.status.value.error == "escrow-failed" }
     }
 
@@ -1661,7 +1666,7 @@ class LiveEscrowRuntimeTest {
         state = "cancelled"
         var s = seller.restart()
         until("closed seen") { seller.record()!!.closedSeenAt != null }
-        clock += keepMs + 60_000
+        advance(keepMs + 60_000)
         s = seller.restart()
         delay(800)
         assertNotNull("kept", seller.record())
