@@ -30,8 +30,12 @@ fun exactXmr(atomic: BigInteger): String {
 }
 
 /**
- * moneroUri.ts `moneroUri` as TradeFund's `safeUri`: null (nothing to fund with) for an address that is not base58
- * (it could smuggle URI parameters) or an amount that is not positive.
+ * moneroUri.ts `moneroUri` as TradeFund's `safeUri`: null (nothing to fund with) for an address with any character outside
+ * the base58 alphabet (it could smuggle URI parameters) or an amount that is not positive. This checks characters only,
+ * not the address. The address passed here is only ever the run's committed one: derived by this device's own wallet
+ * (make_multisig), confirmed by both peers, and checked by EscrowAddressCheck (standard address of the build's network,
+ * its length, prefix and base58 characters, and not one of the payout addresses) before the run reports it. Neither
+ * place verifies the base58 checksum.
  */
 fun moneroUriOrNull(address: String, amountAtomic: BigInteger): String? {
     if (!BASE58.matches(address) || amountAtomic.signum() <= 0) return null
@@ -45,11 +49,15 @@ data class VerifiedFunding(val address: String, val fundsAtomic: BigInteger, val
 
 /**
  * seams.ts `integrityFailed`: the trade must not be funded from this device. The run's own integrity codes; an API
- * escrow address other than the one this device derived; an API funding amount that is not a plain amount; and,
+ * escrow address other than the one this device derived; an API received or funding amount that is not a plain amount
+ * (parseTradeView refuses both on the web); and,
  * once the run knows its funding, an API poster or amount other than the device's. A seller run that has its address
  * but no funding (a plan this device refuses) fails too.
  */
 fun fundingIntegrityFailed(run: EscrowRunView?, trade: TradeViewDto): Boolean {
+    // The web's parseTradeView refuses a view whose `receivedAtomic` is not a plain amount (no screen, nothing to
+    // fund); here it is an integrity failure, so no address, link or QR code can show for it.
+    if (!PLAIN_ATOMIC.matches(trade.receivedAtomic)) return true
     run ?: return false
     if (run.error == "participants-mismatch" || run.error == "deal-mismatch") return true
     val theirs = trade.funding?.escrowAddress

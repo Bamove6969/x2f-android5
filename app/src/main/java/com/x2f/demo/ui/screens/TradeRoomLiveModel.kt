@@ -461,6 +461,7 @@ private fun busyLabelOf(a: LiveTradeAction): String = when (a) {
     LiveTradeAction.RELEASE -> "Signing on this device…"
     LiveTradeAction.CONFIRM_PAYOUT -> "Pinning your payout address on this device…"
     LiveTradeAction.CANCEL -> "Cancelling…"
+    LiveTradeAction.OPEN_DISPUTE -> "Opening the dispute…" // COPY-UNSIGNED
 }
 
 private fun errorTextOf(code: String): String = when (code) {
