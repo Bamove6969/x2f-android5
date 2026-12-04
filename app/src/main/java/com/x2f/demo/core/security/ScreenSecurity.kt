@@ -24,6 +24,10 @@ val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
     DemoRoute.LOGIN_BACKUP,
     DemoRoute.WALLETS,
     DemoRoute.TRADE_FUND,
+    // Live trade start: the new trade's code, the deal at the locked rate, the picked wallet's ending.
+    DemoRoute.LIVE_TRADE_START,
+    // Live quote: the picked wallet's ending, the amounts, any lien or owed fee.
+    DemoRoute.LIVE_QUOTE,
     DemoRoute.TRADE_ROOM,
     DemoRoute.REFUNDED,
     DemoRoute.SELF_DESTRUCT,

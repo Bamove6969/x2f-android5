@@ -112,6 +112,12 @@ data class LiveAuthUiState(
     val tradeTag: String? = null,
     /** The Terms version loaded for the sign-up screen ([LiveAuthViewModel.loadSignupTerms]). */
     val signupTerms: TermsOffer? = null,
+    /**
+     * How many sign-in or sign-up actions this process has begun (passkey, recovery code, sign-up). A
+     * session's account that was never resolved (Unknown) may later resolve to the same account by a
+     * refresh, but never across one of these: whoever signs in may be someone else (LiveSessionKey).
+     */
+    val signInAttempts: Int = 0,
 )
 
 /** The trader login-method rule (packages/accounts/src/loginRule.ts `enoughMethods`). */
@@ -187,6 +193,7 @@ class LiveAuthViewModel(
      * `X2F-Session-Key` on `finish`.
      */
     suspend fun signUp(tradeTag: String, loginName: String, termsTicked: Boolean, shownVersion: String?) = action {
+        beginSignIn()
         if (!termsTicked || shownVersion == null) return@action fail(LiveAuthErrors.TERMS_NOT_TICKED)
         if (!termsBundled(shownVersion)) return@action fail(LiveAuthErrors.TERMS_APP_OUTDATED)
         val tag = tradeTag.trim()
@@ -209,6 +216,7 @@ class LiveAuthViewModel(
 
     /** Passkey sign-in: discoverable (`start {}`) when [loginName] is blank. */
     suspend fun signInWithPasskey(loginName: String? = null) = action {
+        beginSignIn()
         when (val r = passkeys.login(loginName?.trim()?.takeIf { it.isNotEmpty() }, deviceLabel, sessionKey = sessionKey())) {
             is PasskeyFlowResult.Done -> loginResult(r.value)
             is PasskeyFlowResult.Ceremony -> ceremonyFailed(r.outcome)
@@ -218,6 +226,7 @@ class LiveAuthViewModel(
 
     /** `POST /v1/login/backup { loginName, kind: 'recovery-code', code, deviceLabel }`. */
     suspend fun signInWithRecoveryCode(loginName: String, code: String) = action {
+        beginSignIn()
         if (loginName.isBlank() || code.isBlank()) return@action fail(LiveAuthErrors.NAMES_MISSING)
         api.account.backupLogin(loginName.trim(), code.trim(), deviceLabel, sessionKey())
         afterSession()
@@ -385,6 +394,19 @@ class LiveAuthViewModel(
      * Serialises user actions, marks busy, and maps every failure to [LiveAuthUiState.error]. A tap
      * while another action runs is dropped; [wait] queues instead (the approval's session).
      */
+    /**
+     * A sign-in or sign-up begins: whoever finishes it may be another account than the one whose cookie
+     * was held. An unresolved session (Unknown: the session check failed with a network error, a 5xx, a
+     * 429 or a proof retry) is not signed in from here on (LoggedOut), and the attempt is counted, so the
+     * account it ends in never inherits the unresolved session's room or trade start (sameLiveSession).
+     */
+    private fun beginSignIn() = _state.update {
+        it.copy(
+            phase = if (it.phase == LiveAuthPhase.Unknown) LiveAuthPhase.LoggedOut else it.phase,
+            signInAttempts = it.signInAttempts + 1,
+        )
+    }
+
     private suspend fun action(wait: Boolean = false, block: suspend () -> Unit) {
         if (wait) actionLock.lock() else if (!actionLock.tryLock()) return
         _state.update { it.copy(busy = true, error = null) }

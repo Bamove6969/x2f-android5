@@ -14,6 +14,9 @@ import com.x2f.demo.core.security.SessionProofCodec
 import com.x2f.demo.core.state.LiveAuthErrors
 import com.x2f.demo.core.state.LiveAuthPhase
 import com.x2f.demo.core.state.LiveAuthViewModel
+import com.x2f.demo.core.state.LiveSessionKey
+import com.x2f.demo.core.state.liveAccountOf
+import com.x2f.demo.core.state.sameLiveSession
 import com.x2f.demo.core.state.LoginMethodRule
 import com.x2f.demo.core.state.TermsOffer
 import com.x2f.demo.model.DemoRoute
@@ -545,6 +548,77 @@ class LiveAuthViewModelTest {
         vm.recoveryCodeSaved()
         assertTrue(phase is LiveAuthPhase.SignedIn)
         assertEquals(1, req("POST /v1/account/recovery-code/reveal").size)
+    }
+
+    /** The session key MainActivity binds for this VM's state now (A's cookie held throughout). */
+    private fun sessionKey(of: LiveAuthViewModel = vm) =
+        of.state.value.let { LiveSessionKey(true, "https://staging.x2f.example", true, liveAccountOf(it.phase), it.signInAttempts) }
+
+    /** Every phase [of] passes through while [block] runs. */
+    private suspend fun phasesDuring(of: LiveAuthViewModel = vm, block: suspend () -> Unit): List<LiveAuthPhase> {
+        val seen = Collections.synchronizedList(mutableListOf<LiveAuthPhase>())
+        val watch = CoroutineScope(Dispatchers.Unconfined).launch { of.state.collect { seen += it.phase } }
+        block()
+        watch.cancel()
+        return seen.distinct()
+    }
+
+    @Test
+    fun unknownThenAPasskeySignInAsBob_isASessionChange_atItsStart() = runBlocking {
+        // The sign-in screen's session check fails (503): the phase stays Unknown with A's cookie held.
+        on("GET /v1/account/me", 503, """{"error":"unavailable"}""")
+        vm.refresh()
+        assertEquals(LiveAuthPhase.Unknown, phase)
+        val before = sessionKey()
+        // B signs in with a passkey.
+        startPasskeyRoutes()
+        on("POST /v1/login/webauthn/finish", 200, """{"status":"ok"}""")
+        answers.remove("GET /v1/account/me")
+        on("GET /v1/account/me", 200, me(full))
+        val phases = phasesDuring { vm.signInWithPasskey(null) }
+        assertEquals(LiveAuthPhase.LoggedOut, phases[1])
+        assertTrue(phase is LiveAuthPhase.SignedIn)
+        assertEquals(1, vm.state.value.signInAttempts)
+        // Even if the LoggedOut was never seen, Unknown → SignedIn(B) across a sign-in is a change.
+        assertFalse(sameLiveSession(before, sessionKey()))
+    }
+
+    @Test
+    fun unknownThenARecoveryCodeSignInAsBob_isASessionChange_atItsStart() = runBlocking {
+        on("GET /v1/account/me", 503, """{"error":"unavailable"}""")
+        vm.refresh()
+        assertEquals(LiveAuthPhase.Unknown, phase)
+        val before = sessionKey()
+        on("POST /v1/login/backup", 200, """{"status":"ok"}""")
+        answers.remove("GET /v1/account/me")
+        on("GET /v1/account/me", 200, me(full))
+        val phases = phasesDuring { vm.signInWithRecoveryCode("bob-login", "bob code") }
+        assertEquals(LiveAuthPhase.LoggedOut, phases[1])
+        assertTrue(phase is LiveAuthPhase.SignedIn)
+        assertFalse(sameLiveSession(before, sessionKey()))
+        // A refused attempt (blank) still begins one: from Unknown it is not signed in, never A's session.
+        val fresh = newVm()
+        assertEquals(LiveAuthPhase.Unknown, fresh.state.value.phase)
+        val fresh0 = sessionKey(fresh)
+        fresh.signInWithRecoveryCode("", "")
+        assertEquals(LiveAuthPhase.LoggedOut, fresh.state.value.phase)
+        assertFalse(sameLiveSession(fresh0, sessionKey(fresh)))
+    }
+
+    @Test
+    fun unknownThenARefreshIntoTheSameAccount_isNoChange() = runBlocking {
+        // SF1: no sign-in action, only the session check succeeding later: the same session.
+        on("GET /v1/account/me", 503, """{"error":"unavailable"}""")
+        vm.refresh()
+        assertEquals(LiveAuthPhase.Unknown, phase)
+        val before = sessionKey()
+        answers.remove("GET /v1/account/me")
+        on("GET /v1/account/me", 200, me(full))
+        val phases = phasesDuring { vm.refresh() }
+        assertFalse(LiveAuthPhase.LoggedOut in phases)
+        assertTrue(phase is LiveAuthPhase.SignedIn)
+        assertEquals(0, vm.state.value.signInAttempts)
+        assertTrue(sameLiveSession(before, sessionKey()))
     }
 
     @Test

@@ -2,9 +2,7 @@ package com.x2f.demo
 
 import com.x2f.demo.core.state.DEMO_ESCROW_ROUTES
 import com.x2f.demo.core.state.EscrowRouteGate
-import com.x2f.demo.core.state.StartTradeAction
 import com.x2f.demo.core.state.escrowRouteGateOf
-import com.x2f.demo.core.state.startTradeOf
 import com.x2f.demo.model.DemoRoute
 import com.x2f.demo.model.DemoSection
 import org.junit.Assert.assertEquals
@@ -14,12 +12,6 @@ import org.junit.Test
 
 /** Live API mode must never render a demo escrow screen (fixture deposit address, escrow state). */
 class LiveDemoEscrowGuardTest {
-
-    @Test
-    fun startTrade_isUnavailableInLiveMode() {
-        assertEquals(StartTradeAction.UnavailableInLiveMode, startTradeOf(liveMode = true))
-        assertEquals(StartTradeAction.DemoEscrow, startTradeOf(liveMode = false))
-    }
 
     @Test
     fun fundAndDepositRoutes_areBlockedInLiveMode() {

@@ -51,6 +51,12 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -169,11 +175,41 @@ import com.x2f.demo.core.state.TradeRoomPane
 import com.x2f.demo.core.state.hasTraderSession
 import com.x2f.demo.core.state.liveSecureRoute
 import com.x2f.demo.core.state.EscrowRouteGate
-import com.x2f.demo.core.state.StartTradeAction
 import com.x2f.demo.core.state.escrowRouteGateOf
-import com.x2f.demo.core.state.startTradeOf
 import com.x2f.demo.core.state.tradeRoomPaneOf
 import com.x2f.demo.ui.screens.LiveTradeRoomPlaceholder
+import com.x2f.demo.ui.screens.LiveTradeStartPlaceholder
+import com.x2f.demo.ui.screens.LiveTradeStartScreen
+import com.x2f.demo.ui.screens.LiveOffersScreen
+import com.x2f.demo.ui.screens.LiveQuoteScreen
+import com.x2f.demo.core.state.LiveOffersQuery
+import com.x2f.demo.core.state.LiveQuoteTarget
+import com.x2f.demo.core.state.LiveQuoteViewModel
+import com.x2f.demo.core.state.asLiveQuoteApi
+import com.x2f.demo.core.state.requoteCodeOf
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import com.x2f.demo.core.state.LiveTradeStartBack
+import com.x2f.demo.core.state.LiveTradeStartEntry
+import com.x2f.demo.core.state.LiveTradeStartPane
+import com.x2f.demo.core.state.LiveTradeStartState
+import com.x2f.demo.core.state.LiveSessionKey
+import com.x2f.demo.core.state.QuoteDraft
+import com.x2f.demo.core.state.liveQuoteActive
+import com.x2f.demo.core.state.liveQuoteTargetKept
+import com.x2f.demo.core.state.liveAccountOf
+import com.x2f.demo.core.state.LiveTradeStartViewModel
+import com.x2f.demo.core.state.TakeQuote
+import com.x2f.demo.core.state.backStackAfterHandoff
+import com.x2f.demo.core.state.backStackAfterRedirect
+import com.x2f.demo.core.state.liveRouteOf
+import com.x2f.demo.core.state.liveTradeStartBackOf
+import com.x2f.demo.core.state.liveTradeStartEntryOf
+import com.x2f.demo.core.state.liveTradeStartHandoffOf
+import com.x2f.demo.core.state.liveTradeStartPaneOf
+import com.x2f.demo.core.state.liveTradeStartRedirectOf
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
@@ -223,7 +259,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     var directoryQuery by remember { mutableStateOf("") }
     var directorySection by remember { mutableStateOf<DemoSection?>(null) }
 
-    val backStack = remember { mutableStateListOf(DemoRoute.BROWSE) }
+    // Saved across Activity recreation (uiMode, locale, font scale), so a recreation keeps the screen.
+    val backStack = rememberSaveable(saver = BACK_STACK_SAVER) { mutableStateListOf(DemoRoute.BROWSE) }
     val currentRoute = backStack.lastOrNull() ?: DemoRoute.BROWSE
 
     val foldSignals = rememberFoldSignals()
@@ -241,15 +278,48 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     val trades = remember { mutableStateListOf(*DemoFixtures.tradeHistory.toTypedArray()) }
     // Live API mode: the selected real trade (null: none) and the caller's trades from the API. The list
     // reloads on a tap, on a server URL change (after typing settles) and when the session comes or goes.
-    var liveTradeCode by remember { mutableStateOf<String?>(null) }
+    var liveTradeCode by rememberSaveable { mutableStateOf<String?>(null) }
     var liveTradesReload by remember { mutableIntStateOf(0) }
     val cookieRevision by appViewModel.cookies.revision.collectAsState()
     val signedIn = remember(cookieRevision, appState.serverUrl) { hasTraderSession(appViewModel.cookies, appState.serverUrl) }
-    LaunchedEffect(appState.liveMode, appState.serverUrl, signedIn) {
-        // Another server, another session or demo mode: the open room belongs to none of them.
-        liveTradeCode = null
-        appViewModel.liveTrade.releaseRoom()
+    // The live offers list's side, currency and method, and the live quote open now (LiveQuoteViewModel).
+    var liveOffersQuery by rememberSaveable(stateSaver = LIVE_OFFERS_QUERY_SAVER) { mutableStateOf(LiveOffersQuery()) }
+    var liveQuoteTarget by rememberSaveable(stateSaver = LIVE_QUOTE_TARGET_SAVER) { mutableStateOf<LiveQuoteTarget?>(null) }
+    // What was typed and picked on the quote, kept across a recreation and a trip to the room and back.
+    var liveQuoteDraft by rememberSaveable(stateSaver = QUOTE_DRAFT_SAVER) { mutableStateOf<QuoteDraft?>(null) }
+    // The target lives while the quote is in the back stack; its view model (price and site loops) only while
+    // the quote or its trade start is on top (liveQuoteActive), so nothing polls behind the room or My Trades.
+    val liveQuoteKept = liveQuoteTargetKept(backStack)
+    LaunchedEffect(liveQuoteKept) {
+        if (!liveQuoteKept) {
+            liveQuoteTarget = null
+            liveQuoteDraft = null
+        }
     }
+    val liveQuoteOn = liveQuoteActive(backStack, appState.liveMode)
+    val liveQuoteVm = remember(liveQuoteTarget, signedIn, appState.serverUrl, liveQuoteOn) {
+        liveQuoteTarget?.takeIf { liveQuoteOn }?.let { t ->
+            LiveQuoteViewModel(
+                api = appViewModel.endpoints.asLiveQuoteApi(),
+                adSide = t.adSide,
+                methodId = t.methodId,
+                currency = t.currency,
+                offerId = t.offerId,
+                signedIn = signedIn,
+                records = appViewModel.walletRecords,
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+                draft = liveQuoteDraft,
+            )
+        }
+    }
+    DisposableEffect(liveQuoteVm) { onDispose { liveQuoteVm?.close() } }
+    LaunchedEffect(liveQuoteVm) {
+        val vm = liveQuoteVm ?: return@LaunchedEffect
+        vm.state.collect { liveQuoteDraft = vm.draft(it) }
+    }
+    // The open live trade start (LiveTradeStartNav.kt). The graph (in the app ViewModel) holds it, so after an
+    // Activity recreation this binds the same flow again, mid-take or not.
+    var tradeStartVm by remember { mutableStateOf(appViewModel.liveTrade.tradeStart) }
     val liveTradesList by produceState<LiveTradesListState>(
         LiveTradesListState.Loading, appState.liveMode, liveTradesReload, appState.serverUrl, signedIn,
     ) {
@@ -288,10 +358,84 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
         popBack()
     }
 
+    fun replaceBackStack(next: List<DemoRoute>) {
+        backStack.clear()
+        backStack.addAll(next)
+    }
+
+    /**
+     * Trade on a live quote that names a take: a new start flow (one take per flow), then the take. A flow
+     * still busy is shown again instead (the graph keeps it; its take() refuses), never a second take.
+     */
+    fun openLiveTradeStart(quote: TakeQuote) {
+        val vm = appViewModel.liveTrade.openTradeStart()
+        tradeStartVm = vm
+        navigate(DemoRoute.LIVE_TRADE_START)
+        vm?.take(quote)
+    }
+
+    /** The start handed over to the room: the room shows [code]; the stack changes only if the start is on top. */
+    fun handOffToRoom(code: String) {
+        liveTradeCode = code
+        backStackAfterHandoff(backStack.toList())?.let(::replaceBackStack)
+        appViewModel.liveTrade.releaseTradeStart()
+        tradeStartVm = null
+    }
+
+    // The start's state drives the hand-off to the room (web useTake.tsx: navigate('/trade/:code') once
+    // recorded) and the redirects for who the person is (401 → log in), as the web's quote does.
+    val tradeStartState = (tradeStartVm?.state ?: NO_TRADE_START).collectAsState().value
+    LaunchedEffect(tradeStartState, appState.liveMode) {
+        val s = tradeStartState ?: return@LaunchedEffect
+        if (!appState.liveMode) return@LaunchedEffect
+        val code = liveTradeStartHandoffOf(s)
+        if (code != null) {
+            handOffToRoom(code)
+            return@LaunchedEffect
+        }
+        if (backStack.lastOrNull() != DemoRoute.LIVE_TRADE_START) return@LaunchedEffect
+        val target = liveTradeStartRedirectOf(s)?.let(::liveRouteOf) ?: return@LaunchedEffect
+        replaceBackStack(backStackAfterRedirect(backStack.toList(), target))
+    }
+
+    /** Back on the start screen: to the quote before any trade, held while the take is in flight, else My Trades. */
+    fun liveTradeStartBack() {
+        val s = tradeStartState
+        when (if (s == null) LiveTradeStartBack.ToQuote else liveTradeStartBackOf(s)) {
+            LiveTradeStartBack.Hold -> Unit
+            LiveTradeStartBack.ToQuote -> {
+                // A moved price, lien or owed fee: the quote reads them again and shows why (Quote.tsx onTakeRefused).
+                s?.let(::requoteCodeOf)?.let { liveQuoteVm?.takeRefused(it) }
+                appViewModel.liveTrade.releaseTradeStart()
+                tradeStartVm = null
+                popBack()
+            }
+            LiveTradeStartBack.ToMyTrades -> navigateRoot(DemoRoute.MY_TRADES)
+        }
+    }
+    val liveTradeStartPane = liveTradeStartPaneOf(appState.liveMode, tradeStartVm != null)
+    BackHandler(enabled = currentRoute == DemoRoute.LIVE_TRADE_START && liveTradeStartPane == LiveTradeStartPane.Flow) {
+        liveTradeStartBack()
+    }
+
     // Live sign-up / sign-in (core/state/LiveAuthViewModel.kt). A phase that shows a secret is drawn
     // only on its FLAG_SECURE route; a finished sign-in leaves the onboarding screens.
     val liveAuth = rememberLiveAuth(appViewModel.endpoints)
     val liveAuthState by liveAuth.state.collectAsState()
+    // The live session the open room and trade start belong to: the mode, the server, the session cookie and
+    // the account signed in here (liveAccountOf). A logout, a 401 or a login stage is a change, and so is the
+    // account after it; a refresh from Unknown into the same account is not (sameLiveSession), but a sign-in or
+    // sign-up begun from Unknown is (signInAttempts: whoever signs in may be someone else). On a change both
+    // are released (a busy start finishes the step it sent first) and hidden; an Activity recreation binds the
+    // same key and rebinds the same flow.
+    val liveSessionKey = LiveSessionKey(
+        appState.liveMode, appState.serverUrl, signedIn, liveAccountOf(liveAuthState.phase), liveAuthState.signInAttempts,
+    )
+    LaunchedEffect(liveSessionKey) {
+        val bound = appViewModel.liveTrade.rebind(liveSessionKey)
+        if (bound.dropTradeCode) liveTradeCode = null
+        tradeStartVm = bound.tradeStart
+    }
     // Re-checked on every route change too, so no route ever strands a secret phase off its secure screen.
     LaunchedEffect(liveAuthState.phase, appState.liveMode, currentRoute) {
         if (!appState.liveMode) return@LaunchedEffect
@@ -421,6 +565,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                         val selected = when (tab) {
                             BottomTab.BROWSE -> currentRoute == DemoRoute.BROWSE ||
                                 currentRoute == DemoRoute.OFFER_QUOTE ||
+                                currentRoute == DemoRoute.LIVE_TRADE_START ||
+                                currentRoute == DemoRoute.LIVE_QUOTE ||
                                 currentRoute == DemoRoute.TRADER_PROFILE ||
                                 currentRoute == DemoRoute.FLEX_OFFER_QUOTE
                             BottomTab.TRADES -> currentRoute == DemoRoute.MY_TRADES ||
@@ -517,7 +663,20 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                         showDetail = currentRoute == DemoRoute.OFFER_QUOTE,
                         signals = foldSignals,
                         list = {
-                            BrowseScreen(
+                            if (appState.liveMode) {
+                                // Live: the API's own offers for a side, currency and method; a tap opens the live quote.
+                                LiveOffersScreen(
+                                    query = liveOffersQuery,
+                                    onQuery = { liveOffersQuery = it },
+                                    loadMethods = { side, currency -> appViewModel.endpoints.market.methods(side, currency, "az") },
+                                    loadOffers = { q -> appViewModel.endpoints.offers.list(q.adSide, q.methodId!!, q.currency, sort = "best") },
+                                    onOpenOffer = { q, offerId ->
+                                        liveQuoteTarget = LiveQuoteTarget(q.adSide, q.methodId!!, q.currency, offerId)
+                                        liveQuoteDraft = null
+                                        navigate(DemoRoute.LIVE_QUOTE)
+                                    },
+                                )
+                            } else BrowseScreen(
                                 offers = appState.liveOffers,
                                 onSelectOffer = { offer ->
                                     selectedOffer = offer
@@ -526,10 +685,20 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             )
                         },
                         detail = {
+                            // The quote on screen names no take in live mode yet: Android's quote is built from the
+                            // legacy offer list (no method id, wallet pick or lien / owed-fee preview), so live
+                            // Trade opens the start only once a live quote hands over a TakeQuote.
+                            val liveQuote: TakeQuote? = null
+                            val entry = liveTradeStartEntryOf(appState.liveMode, signedIn, liveQuote)
                             OfferQuoteScreen(
                                 offer = selectedOffer,
-                                // Live mode: no live trade start on Android yet, never a demo trade from a real offer.
-                                onStartTrade = if (startTradeOf(appState.liveMode) != StartTradeAction.DemoEscrow) null else { fiatCad, xmr ->
+                                // Live mode never builds a demo trade from a real offer.
+                                onStartTrade = when (entry) {
+                                    // Signed out, Trade goes to log in first (web: /setup?returnTo=<the quote>).
+                                    LiveTradeStartEntry.LogIn -> { _, _ -> navigate(DemoRoute.LOGIN) }
+                                    LiveTradeStartEntry.NoLiveQuote -> null
+                                    is LiveTradeStartEntry.Open -> { _, _ -> openLiveTradeStart(entry.quote) }
+                                    LiveTradeStartEntry.DemoEscrow -> { fiatCad, xmr ->
                                     val created = DemoFixtures.initialTrade.copy(
                                         code = "X2F-${(1000..9999).random()}-Q",
                                         counterparty = selectedOffer.traderName,
@@ -544,12 +713,52 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                     activeTrade = created
                                     trades.add(0, created)
                                     navigate(DemoRoute.TRADE_FUND)
+                                    }
                                 },
                                 onOpenProfile = { navigate(DemoRoute.TRADER_PROFILE) },
                                 onBack = { popBack() },
                             )
                         },
                     )
+                    DemoRoute.LIVE_QUOTE -> {
+                        val vm = liveQuoteVm
+                        if (vm == null) {
+                            LiveTradeStartPlaceholder(onBack = { popBack() })
+                        } else {
+                            LiveQuoteScreen(
+                                vm = vm,
+                                signedIn = signedIn,
+                                onTrade = { tq ->
+                                    // The live quote is takeable once signed in, so signed out Trade goes to log in
+                                    // first (web: /setup?returnTo=<the quote>); signed in, only a TakeQuote opens the start.
+                                    if (!signedIn) {
+                                        navigate(DemoRoute.LOGIN)
+                                    } else when (val e = liveTradeStartEntryOf(appState.liveMode, signedIn, tq)) {
+                                        is LiveTradeStartEntry.Open -> openLiveTradeStart(e.quote)
+                                        LiveTradeStartEntry.LogIn, LiveTradeStartEntry.NoLiveQuote, LiveTradeStartEntry.DemoEscrow -> Unit
+                                    }
+                                },
+                                // Android has no live Add a wallet yet: the screen says to add one on the website.
+                                onAddWallet = null,
+                                onBack = { popBack() },
+                            )
+                        }
+                    }
+                    DemoRoute.LIVE_TRADE_START -> {
+                        val vm = tradeStartVm
+                        if (vm == null || liveTradeStartPane != LiveTradeStartPane.Flow) {
+                            LiveTradeStartPlaceholder(onBack = { popBack() })
+                        } else {
+                            LiveTradeStartScreen(
+                                state = tradeStartState ?: vm.state.value,
+                                onRetry = { vm.retry() },
+                                onRequote = { liveTradeStartBack() },
+                                onLogIn = { replaceBackStack(backStackAfterRedirect(backStack.toList(), DemoRoute.LOGIN)) },
+                                onOpenRoom = { code -> handOffToRoom(code) },
+                                onBack = { liveTradeStartBack() },
+                            )
+                        }
+                    }
                     DemoRoute.MY_OFFERS -> MyOffersScreen(
                         offers = myOffers,
                         onTogglePause = { offerId ->
@@ -1017,3 +1226,30 @@ private fun FilterChipPill(
 
 /** How long a server URL edit must settle before the live trades list reloads. */
 private const val LIVE_LIST_SETTLE_MS = 400L
+
+/** The trade-start state while no flow is open (collected unconditionally). */
+private val NO_TRADE_START: StateFlow<LiveTradeStartState?> = MutableStateFlow(null)
+
+/** The back stack as route names, for rememberSaveable. */
+private val BACK_STACK_SAVER = listSaver<SnapshotStateList<DemoRoute>, String>(
+    save = { stack -> stack.map { it.name } },
+    restore = { names -> mutableStateListOf(*names.mapNotNull { n -> DemoRoute.entries.firstOrNull { it.name == n } }.ifEmpty { listOf(DemoRoute.BROWSE) }.toTypedArray()) },
+)
+
+/** The live offers list's side, currency and method, for rememberSaveable. */
+private val LIVE_OFFERS_QUERY_SAVER = Saver<LiveOffersQuery, List<String>>(
+    save = { listOf(it.adSide, it.currency, it.methodId.orEmpty()) },
+    restore = { LiveOffersQuery(it[0], it[1], it[2].ifEmpty { null }) },
+)
+
+/** The open live quote (none is not saved, so it restores as none), for rememberSaveable. */
+private val LIVE_QUOTE_TARGET_SAVER = Saver<LiveQuoteTarget?, List<String>>(
+    save = { t -> t?.let { listOf(it.adSide, it.methodId, it.currency, it.offerId) } },
+    restore = { LiveQuoteTarget(it[0], it[1], it[2], it[3]) },
+)
+
+/** The live quote's typed amount, unit and picked wallet (and the offer they belong to), for rememberSaveable. */
+private val QUOTE_DRAFT_SAVER = Saver<QuoteDraft?, List<String>>(
+    save = { d -> d?.let { listOf(it.offerId, it.text, it.unit, it.picked.orEmpty()) } },
+    restore = { QuoteDraft(it[0], it[1], it[2], it[3].ifEmpty { null }) },
+)

@@ -8,8 +8,9 @@ import com.x2f.demo.model.DemoSection
  * hard-coded, real-looking Monero deposit address (DemoFixtures.initialTrade.escrowAddress) behind
  * "SEND EXACT AMOUNT" and a copy button: reached from a real offer, a user could send real XMR to it.
  *
- * Android has no live trade-start flow yet, so in live mode:
- *  - "Start trade" on a quote is unavailable (startTradeOf), never a demo trade built from a real offer;
+ * In live mode:
+ *  - Trade on a quote never builds a demo trade from a real offer: it opens the live trade start for a
+ *    takeable live quote, or shows the "isn't available" notice ([liveTradeStartEntryOf]);
  *  - every demo escrow route renders a non-actionable placeholder (escrowRouteGateOf), whichever way it
  *    was reached (a stale back stack, the screen directory, a mode switch while on the screen).
  * Demo mode is unchanged.
@@ -37,19 +38,6 @@ enum class EscrowRouteGate {
 /** The gate for [route] in [liveMode]: demo escrow routes are blocked in live mode, nothing else changes. */
 fun escrowRouteGateOf(route: DemoRoute, liveMode: Boolean): EscrowRouteGate =
     if (liveMode && route in DEMO_ESCROW_ROUTES) EscrowRouteGate.BlockedInLiveMode else EscrowRouteGate.Show
-
-/** What "Start trade" on an offer quote does. */
-enum class StartTradeAction {
-    /** Demo mode: build a fixture trade and open the demo Fund Escrow screen. */
-    DemoEscrow,
-
-    /** Live mode: no live trade-start flow on Android yet; show that, never a demo trade. */
-    UnavailableInLiveMode,
-}
-
-/** The "Start trade" action for [liveMode]. */
-fun startTradeOf(liveMode: Boolean): StartTradeAction =
-    if (liveMode) StartTradeAction.UnavailableInLiveMode else StartTradeAction.DemoEscrow
 
 /** Shown instead of the start button, and on blocked escrow routes, in live mode. */
 const val LIVE_TRADE_START_UNAVAILABLE_TITLE = "Trade start isn't available in this build yet"
