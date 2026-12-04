@@ -1,0 +1,115 @@
+package com.x2f.demo
+
+import com.x2f.demo.core.escrow.LocalEscrowStore
+import com.x2f.demo.core.escrow.LocalEscrowVault
+import com.x2f.demo.core.escrow.WalletEngineMode
+import com.x2f.demo.core.escrow.selectEscrowWalletEngine
+import com.x2f.demo.core.network.X2fApiEndpoints
+import com.x2f.demo.core.network.X2fSite
+import com.x2f.demo.core.network.X2fStreamSignal
+import com.x2f.demo.core.network.X2fStreamState
+import com.x2f.demo.core.state.DeviceLiveTradeEscrowSource
+import com.x2f.demo.core.state.FeeWallets
+import com.x2f.demo.core.state.LiveTradeEventSource
+import com.x2f.demo.core.state.LiveTradeViewModel
+import com.x2f.demo.core.state.TradeLocalMarks
+import com.x2f.demo.core.state.UnavailableLiveChatCodec
+import com.x2f.demo.core.state.WarnKind
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.Headers
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.Timeout
+
+/** Gaps 10 and 11 in the live room: the view model feeds every trade view to the self-destruct watch and holds the warnings. */
+class TradeRoomSmallGapsWiringTest {
+    @get:Rule val timeout: Timeout = Timeout.seconds(30)
+
+    private val code = "WXYZ-2345-6789-ABCD"
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    @Volatile private var funding = ""
+
+    @After fun tearDown() = scope.cancel()
+
+    private object Events : LiveTradeEventSource {
+        override val state: StateFlow<X2fStreamState> = MutableStateFlow(X2fStreamState.Idle)
+        override val signals: Flow<X2fStreamSignal> = emptyFlow()
+        override val resync: StateFlow<X2fStreamSignal.Resync?> = MutableStateFlow(null)
+    }
+
+    private class EscrowVault : LocalEscrowVault {
+        val values = java.util.concurrent.ConcurrentHashMap<String, String>()
+        override fun read(key: String): String? = values[key]
+        override fun contains(key: String): Boolean = values.containsKey(key)
+        override fun write(key: String, value: String) { values[key] = value }
+    }
+
+    private fun api(): X2fApiEndpoints {
+        val json = Headers.build { append(HttpHeaders.ContentType, "application/json") }
+        val engine = MockEngine { req ->
+            if (req.url.encodedPath == "/v1/trades/$code") {
+                respond(
+                    """{"code":"$code","role":"seller","poster":"seller","state":"released","counterparty":{"tradeTag":"sam"},
+                    "methodId":"zelle","amountAtomic":"1","fiatCents":"1","lockedRate":{"currency":"USD","centsPerXmr":"1"},
+                    "maxFiatCents":"1","receivedAtomic":"0","takenAt":"2026-10-30T00:00:00.000Z","closedAt":"2026-11-01T00:00:00.000Z",
+                    "deleteAt":"2026-12-01T00:00:00.000Z"$funding,"serverNow":"2026-12-04T00:00:00.000Z"}""",
+                    HttpStatusCode.OK, json,
+                )
+            } else {
+                respond("""{"error":"not-found"}""", HttpStatusCode.NotFound, json)
+            }
+        }
+        return X2fApiEndpoints(trader = X2fSite(baseUrlProvider = { "https://x2f.example" }), engine = engine)
+    }
+
+    private fun vm(marks: TradeLocalMarks?) = LiveTradeViewModel(
+        code, api(), Events, selectEscrowWalletEngine(WalletEngineMode.NATIVE_MONERO_JNI), DeviceLiveTradeEscrowSource(LocalEscrowStore(EscrowVault())),
+        UnavailableLiveChatCodec, "11".repeat(32), FeeWallets("fee", "payroll"), scope = scope, localMarks = marks,
+    )
+
+    @Test fun aRoomWhoseTradeSelfDestructedPurgesThisDevicesMarks() = runBlocking {
+        val vault = TradeLocalMarksTest.FakeMarksVault()
+        val marks = TradeLocalMarks(vault)
+        marks.setWarned(WarnKind.RELEASE, code)
+        val vm = vm(marks)
+        withTimeout(10_000) { while (vm.selfDestruct?.gone?.value != true) delay(10) }
+        assertFalse(vault.entries.keys.any { it.contains("warned") })
+        assertTrue(vm.releaseWarnings != null)
+    }
+
+    @Test fun aRoomWhoseIntegrityCheckFailedDeletesNothing() = runBlocking {
+        funding = ""","funding":{"sellerFundsAtomic":"not-a-number"}"""
+        val vault = TradeLocalMarksTest.FakeMarksVault()
+        val marks = TradeLocalMarks(vault)
+        marks.setWarned(WarnKind.RELEASE, code)
+        val vm = vm(marks)
+        withTimeout(10_000) { while (vm.state.value.trade == null) delay(10) }
+        delay(200)
+        assertFalse(vm.selfDestruct!!.gone.value)
+        assertTrue(vault.entries.keys.any { it.contains("warned") })
+    }
+
+    @Test fun aRoomWithoutMarksHasNeither() {
+        val vm = vm(null)
+        assertNull(vm.selfDestruct)
+        assertNull(vm.releaseWarnings)
+    }
+}
