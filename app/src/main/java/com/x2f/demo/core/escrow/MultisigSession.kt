@@ -8,7 +8,8 @@ package com.x2f.demo.core.escrow
  *
  * The settlement calls default to refusing with `unsupported`, so a session without them can never sign
  * anything (the native session implements them over JNI contract v3); the chain-proof reads of [MultisigChainProofs] are
- * optional, as they are in the web (`session.txKeyPays?`): a party whose session lacks them proves nothing.
+ * optional, as they are in the web (`session.txKeyPays?`): a party whose session lacks them proves nothing (the native
+ * session has them since JNI contract v4, all but the moderator's proveTx).
  */
 
 /**
