@@ -17,8 +17,10 @@ import java.math.BigInteger
 /*
  * The seller's funding card (web apps/web/src/screens/trade/TradeFund.tsx `TradeFund` and `SellerFundLapsed`,
  * FundFallback.tsx, SetupStatus.tsx `CancelTrade` / `IntegrityFailed`) as plain data, so it is unit tested without
- * Compose. The address, the `monero:` link and every amount to send come ONLY from [verifiedFunding] (the run's own
- * committed address and its funding from the verified attested terms); the API's `funding` is only compared.
+ * Compose. The address, the `monero:` link, the QR code and every amount they or "Copy amount" carry come ONLY from
+ * [verifiedFunding] (the run's own committed address and its funding from the verified attested terms); the API's
+ * `funding` is only compared. Two texts use the API's received figure, as on the web: the "Received X of Y" notice and,
+ * in address-only mode, "Send the rest: …" (display only, never in a link or the clipboard).
  *
  * Android is always the web's phone layout (`isPhoneDevice`): the "Open in <wallet>" hold is the main action and
  * the QR code and address are the fallback, shown at once when there is no link (address only), after the hold, or
@@ -60,7 +62,10 @@ data class SellerFundUi(
     /** The verified escrow address, ONLY while there is something to fund; null otherwise (never after funding). */
     val address: String?,
     val send: SellerFundSend?,
-    /** With [send] null and an [address]: the rest the API reports, for display only ("Send the rest: …"). */
+    /**
+     * With [send] null and an [address] (address only): "Send the rest: …" as text, worked out from the API's received
+     * figure as on the web (FundFallback `restAtomic`). Display only: no link, QR code or "Copy amount" ever carries it.
+     */
     val restXmr: String?,
     val walletName: String,
     val opened: Boolean,
@@ -125,7 +130,8 @@ fun sellerFundUiOf(s: LiveTradeUiState): SellerFundUi? {
     val funded = markNow || deviceSeesAll || apiSaysFunded(trade) || s.fundFundedMark
     val verified = verifiedFunding(run, trade)
     val settingUp = trade.state == "setup" || verified == null
-    val apiReceived = trade.receivedAtomic.toBigIntegerOrNull()?.takeIf { it.signum() >= 0 } ?: BigInteger.ZERO
+    // A plain amount here: anything else is an integrity failure above (no send, no address).
+    val apiReceived = BigInteger(trade.receivedAtomic)
     val apiFunds = trade.funding?.sellerFundsAtomic?.toBigIntegerOrNull()
     // What is shown as the total: the device's funding; before it has one, the API's, for display only (SellerQuote).
     val funds = verified?.fundsAtomic ?: deviceFunds ?: apiFunds
