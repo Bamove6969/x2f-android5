@@ -521,6 +521,8 @@ class LiveTradeViewModel(
     private val fundMarks: FundMarkStore = FundMarkStore(),
     /** The trade marks (TradeLocalMarks.kt): the self-destruct purge and the "once per trade" warnings; null: neither. */
     localMarks: TradeLocalMarks? = null,
+    /** The finished trade's rating (web TradeReview.tsx); null: no rating card in this room. */
+    reviewApi: TradeReviewApi? = null,
 ) : ViewModel() {
 
     private val code = tradeCode.trim()
@@ -589,6 +591,20 @@ class LiveTradeViewModel(
      * room's earlier (wallet-direct) path never runs.
      */
     private val runMode = escrowRuns != null
+
+    /**
+     * Gap 12 (web TradeReview.tsx): the rating under a released trade, and on a disputed one once the API says it may be
+     * rated. Fed every trade view (and the dispute outcome read) this room shows; null without [reviewApi].
+     */
+    val tradeReview: TradeReviewFlow? = reviewApi?.let { reviews ->
+        TradeReviewFlow(code, reviews, this.scope).also { flow ->
+            this.scope.launch {
+                state.map { s -> s.trade?.takeUnless { roomIntegrityFailed(s) }?.let { tradeReviewMountOf(it, s.disputeOutcome) } }
+                    .distinctUntilChanged()
+                    .collect { flow.mount(it) }
+            }
+        }
+    }
 
     /** Gap 10 (web SelfDestruct.tsx `useSelfDestruct`): fed every trade view this room shows; null without marks. */
     val selfDestruct: TradeSelfDestruct? = localMarks?.let { marks ->

@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import com.x2f.demo.core.state.DisputeOpenRules
+import com.x2f.demo.core.state.TradeReviewFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -633,6 +634,7 @@ fun TradeRoomScreen(
         },
         onFundStarted = viewModel::onFundStarted,
         onCancelTrade = viewModel::onCancelTrade,
+        review = if (broken) null else viewModel.tradeReview,
     )
 }
 
@@ -665,6 +667,8 @@ fun TradeRoomLiveContent(
     onFundStarted: () -> Unit = {},
     /** The seller's cancel on the funding card (walk-away or propose-cancel). */
     onCancelTrade: () -> Unit = {},
+    /** Gap 12 (web TradeReview.tsx): the finished trade's rating; null: none. */
+    review: TradeReviewFlow? = null,
 ) {
     val x2f = LocalX2fColors.current
     Column(
@@ -923,6 +927,9 @@ fun TradeRoomLiveContent(
                 }
             }
         }
+
+        // Web Released `reviewSlot` / DisputeRuling: the rating once the API says this side may rate.
+        review?.let { TradeReviewSection(it) }
 
         if (ui.showMarkPaid) {
             OutlinedButton(

@@ -198,6 +198,11 @@ import com.x2f.demo.core.state.asReviewApi
 import com.x2f.demo.core.state.asBlockedApi
 import com.x2f.demo.core.state.BlockedUsersViewModel
 import com.x2f.demo.ui.screens.LiveBlockedUsersScreen
+import com.x2f.demo.ui.screens.LiveProfileScreen
+import com.x2f.demo.ui.screens.LiveDisputeReviewScreen
+import com.x2f.demo.core.state.LiveProfileFlow
+import com.x2f.demo.core.state.DisputeReviewFlow
+import com.x2f.demo.core.state.asProfileApi
 import com.x2f.demo.core.state.refusalExtraOf
 import com.x2f.demo.core.state.liveTradeStartReturnsToQuote
 import androidx.compose.runtime.DisposableEffect
@@ -306,6 +311,9 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     var liveQuoteDraft by rememberSaveable(stateSaver = QUOTE_DRAFT_SAVER) { mutableStateOf<QuoteDraft?>(null) }
     // Each opening of Add a new address is a new form (AddWalletViewModel.open); a rotation keeps the one on screen.
     var addWalletSession by rememberSaveable { mutableStateOf(0) }
+    // Gap 12: the live profile opened from an offer card (null: my own), and the review of mine being disputed.
+    var liveProfileName by rememberSaveable { mutableStateOf<String?>(null) }
+    var liveReviewDisputeId by rememberSaveable { mutableStateOf<String?>(null) }
     // The target lives while the quote is in the back stack; its view model (price and site loops) only while
     // the quote or its trade start is on top (liveQuoteActive), so nothing polls behind the room or My Trades.
     val liveQuoteKept = liveQuoteTargetKept(backStack)
@@ -729,6 +737,10 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                         liveQuoteDraft = null
                                         navigate(DemoRoute.LIVE_QUOTE)
                                     },
+                                    onOpenProfile = { name ->
+                                        liveProfileName = name
+                                        navigate(DemoRoute.TRADER_PROFILE)
+                                    },
                                 )
                             } else BrowseScreen(
                                 offers = appState.liveOffers,
@@ -930,15 +942,55 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             }
                         },
                     )
-                    DemoRoute.TRADER_PROFILE -> TraderProfileScreen(
-                        offer = selectedOffer,
-                        onStartTrade = { navigate(DemoRoute.OFFER_QUOTE) },
-                        onBlockTrader = { navigate(DemoRoute.BLOCKED_USERS) },
-                        onBack = { popBack() },
-                    )
+                    DemoRoute.TRADER_PROFILE, DemoRoute.REVIEWS -> if (appState.liveMode) {
+                        // Web /u/:name (from an offer card) or /profile (my own, by my public Trade Tag): read anew each
+                        // time the screen opens, so a review disputed meanwhile shows "Under review".
+                        val myTag = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag
+                        val name = (if (currentRoute == DemoRoute.TRADER_PROFILE) liveProfileName else null) ?: myTag
+                        if (name == null) {
+                            LiveTradeStartPlaceholder(onBack = { popBack() })
+                        } else {
+                            val flow = remember(name, appState.serverUrl) {
+                                LiveProfileFlow(name, appViewModel.endpoints.asProfileApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+                            }
+                            DisposableEffect(flow) {
+                                flow.start()
+                                onDispose { flow.close() }
+                            }
+                            LiveProfileScreen(
+                                flow = flow,
+                                onDispute = { id ->
+                                    liveReviewDisputeId = id
+                                    navigate(DemoRoute.LIVE_REVIEW_DISPUTE)
+                                },
+                                onBack = { popBack() },
+                            )
+                        }
+                    } else if (currentRoute == DemoRoute.REVIEWS) {
+                        ReviewsScreen(::navigate, ::popBack)
+                    } else {
+                        TraderProfileScreen(
+                            offer = selectedOffer,
+                            onStartTrade = { navigate(DemoRoute.OFFER_QUOTE) },
+                            onBlockTrader = { navigate(DemoRoute.BLOCKED_USERS) },
+                            onBack = { popBack() },
+                        )
+                    }
+                    DemoRoute.LIVE_REVIEW_DISPUTE -> {
+                        // Web /profile/reviews/:id/dispute: my own review, found on my own profile.
+                        val myTag = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag
+                        val id = liveReviewDisputeId.orEmpty()
+                        val flow = remember(id, myTag, appState.serverUrl) {
+                            DisputeReviewFlow(id, myTag, appViewModel.endpoints.asProfileApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+                        }
+                        DisposableEffect(flow) {
+                            flow.start()
+                            onDispose { flow.close() }
+                        }
+                        LiveDisputeReviewScreen(flow = flow, onBack = { popBack() })
+                    }
                     DemoRoute.BADGE_SETTINGS -> BadgeSettingsScreen(::navigate, ::popBack)
                     DemoRoute.PROFILE_VISIBILITY -> ProfileVisibilityScreen(::navigate, ::popBack)
-                    DemoRoute.REVIEWS -> ReviewsScreen(::navigate, ::popBack)
                     DemoRoute.FEEDBACK -> FeedbackScreen(::navigate, ::popBack)
 
                     // 3. Escrow & Disputes (17)
