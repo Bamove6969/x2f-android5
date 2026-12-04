@@ -122,7 +122,10 @@ import java.util.Base64
  * core/escrow/SettledProof.kt), the landed proof of an own settle (its intent, a refused rebind's prior, the intent a
  * ruling replaced), the emptied-elsewhere alarm, and the keep rule (30 days from closedSeenAt, then every store goes
  * once the escrow reads empty in a block and settled). The buyer's growth rebind before paid (gap 2) is ported too.
- * Not ported: buyer-cancel and mutual-cancel taps, chat preparation.
+ * The buyer's cancel and the mutual cancel's accept (web act `buyer-cancel`, `propose-cancel-sign`) are taps like the
+ * release: checked against a fresh view (web `fresh`, [viewSupports]) and saved before anything leaves (`trade.cancel`
+ * for the buyer's cancel). Nothing is built for them before the policy allows it (a mutual cancel only once the trade
+ * settles as one). Not ported: chat preparation.
  */
 
 /** The API calls the escrow runtime makes. */
@@ -244,6 +247,18 @@ sealed interface EscrowRunAction {
 
     /** The buyer's "I've paid" with the total it confirmed. */
     data class Paid(val fiatCents: BigInteger) : EscrowRunAction
+
+    /**
+     * Web act `buyer-cancel`: the buyer's own cancel before "I've paid". The intent is saved before `trade.cancel`
+     * leaves, so a restart still builds the refund to the seller (the buyer builds it, the moderator co-signs).
+     */
+    data object BuyerCancel : EscrowRunAction
+
+    /**
+     * Web act `propose-cancel-sign`: accepting the seller's standing mutual-cancel proposal is saved on this device
+     * first (escrow first, then the API's `accept-cancel`); it is built only once the trade settles as a mutual cancel.
+     */
+    data object ProposeCancelSign : EscrowRunAction
 
     /** The buyer confirmed [address] (as the prompt showed it) is its own wallet. */
     data class ConfirmPayout(val address: String) : EscrowRunAction {
@@ -553,6 +568,42 @@ class TradeEscrowRun internal constructor(
         withContext(deps.ioDispatcher) { runStore.save(snap) }
         saved = snap
     }
+
+    /**
+     * Web act `save()` for a tap: [persist], and when that save fails, [undo] puts back the fields the tap set (only
+     * those nobody changed meanwhile) and the restored record is saved again behind it, a second failure ignored. Both
+     * happen before [saveLock] is let go, so no save queued behind the failed one (a signals seq, a tick) ever stores a
+     * tap whose message never left. Throws the first failure.
+     */
+    private suspend fun persistTap(undo: (EscrowRunRecord) -> EscrowRunRecord) {
+        val failure = saveLock.withLock {
+            if (forgotten) return@withLock null
+            val snap = current()
+            try {
+                withContext(deps.ioDispatcher) { runStore.save(snap) }
+                saved = snap
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val restored = mutate(undo)
+                try {
+                    withContext(deps.ioDispatcher) { runStore.save(restored) }
+                    saved = restored
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    // The restored record holds no tap; the next save stores it.
+                }
+                e
+            }
+        } ?: return
+        tapSaveFailedGate?.invoke()
+        throw failure
+    }
+
+    /** Tests only: runs once a tap's failed save has let go of [saveLock], before the tap throws (a queued save runs). */
+    @Volatile internal var tapSaveFailedGate: (suspend () -> Unit)? = null
 
     /**
      * The record as last stored. Web `doneUnsaved` (apps/web/src/escrow/runtime.ts on main: declared at L549, set
@@ -1840,18 +1891,21 @@ class TradeEscrowRun internal constructor(
                 loadView()
                 val v = view ?: throw EscrowRunRefused("not-loaded")
                 if (!viewSupports("release", v)) throw EscrowRunRefused("wrong-state")
-                val before = current()
-                mutate { it.copy(intent = IntentRecord("release", null, done = false, auto = false)) }
+                val before = current().intent
+                val tap = IntentRecord("release", null, done = false, auto = false)
+                mutate { it.copy(intent = tap) }
                 try {
-                    persist()
+                    // On a failed save only the intent this tap set goes back, before any queued save can store it.
+                    persistTap { r -> if (r.intent === tap) r.copy(intent = before) else r }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    mutate { before }
                     throw EscrowRunRefused("not-saved")
                 }
                 tickLocked()
             }
+            EscrowRunAction.BuyerCancel -> tickLock.withLock { cancelTap("buyer-cancel") }
+            EscrowRunAction.ProposeCancelSign -> tickLock.withLock { cancelTap("mutual-cancel") }
             is EscrowRunAction.Paid -> tickLock.withLock {
                 if (role != ChatRole.BUYER) throw EscrowRunRefused("not-buyer")
                 checkPin()
@@ -1895,7 +1949,9 @@ class TradeEscrowRun internal constructor(
                 if (r.releaseRebindRefused) throw EscrowRunRefused("amount-changed")
                 // Review M1: after any rebind, the party must also say it is committed to nothing.
                 if (r.releaseRebound && !partyUncommitted()) throw EscrowRunRefused("amount-changed")
-                mutate {
+                // Web act `save()`: the fields this tap sets, as they were right before it (restored on a failed save).
+                val prior = current()
+                val mine = mutate {
                     it.copy(
                         acceptedAtomic = it.acceptedAtomic ?: amount.toString(),
                         paidSeen = true,
@@ -1907,11 +1963,19 @@ class TradeEscrowRun internal constructor(
                     )
                 }
                 try {
-                    persist() // fixed before the signal leaves
+                    // Fixed before the signal leaves. On a failed save each field this tap set goes back to its value
+                    // before the tap, unless someone else changed it meanwhile, before any queued save can store it.
+                    persistTap { cur ->
+                        cur.copy(
+                            intent = if (cur.intent === mine.intent) prior.intent else cur.intent,
+                            paidSeen = if (cur.paidSeen == mine.paidSeen) prior.paidSeen else cur.paidSeen,
+                            acceptedAtomic = if (cur.acceptedAtomic == mine.acceptedAtomic) prior.acceptedAtomic else cur.acceptedAtomic,
+                            releaseBoundAtomic = if (cur.releaseBoundAtomic == mine.releaseBoundAtomic) prior.releaseBoundAtomic else cur.releaseBoundAtomic,
+                        )
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    mutate { r }
                     throw EscrowRunRefused("not-saved")
                 }
                 try {
@@ -1924,6 +1988,45 @@ class TradeEscrowRun internal constructor(
                 tickLocked()
             }
         }
+    }
+
+    /**
+     * Web act `buyer-cancel` / `propose-cancel-sign` (under [tickLock]). Refusals: `not-buyer` (only the buyer cancels
+     * alone), `escrow-not-running` (no party or, for the buyer's cancel, no signals yet: web "escrow not running" /
+     * "signals channel is not running yet"), `not-loaded` / `wrong-state` (the fresh view does not allow [kind]: web
+     * "the trade does not allow"), `not-saved` (the tap is undone), `signal-not-sent` (saved, `trade.cancel` did not
+     * leave: the saved tap still builds the refund, as on the web).
+     */
+    private suspend fun cancelTap(kind: String) {
+        val buyerCancel = kind == "buyer-cancel"
+        if (buyerCancel && role != ChatRole.BUYER) throw EscrowRunRefused("not-buyer")
+        if (channel == null) throw EscrowRunRefused("escrow-not-running")
+        loadView()
+        val v = view ?: throw EscrowRunRefused("not-loaded")
+        if (!viewSupports(kind, v)) throw EscrowRunRefused("wrong-state")
+        val s = if (buyerCancel) signals ?: throw EscrowRunRefused("escrow-not-running") else null
+        val before = current().intent
+        val tap = IntentRecord(kind, null, done = false, auto = false)
+        mutate { it.copy(intent = tap) }
+        try {
+            // The intent is saved before trade.cancel leaves: a restart still builds the refund. On a failed save only
+            // the intent this tap set goes back (an intent someone else set meanwhile is left alone).
+            persistTap { r -> if (r.intent === tap) r.copy(intent = before) else r }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw EscrowRunRefused("not-saved")
+        }
+        if (s != null) {
+            try {
+                s.send(SignalType.CANCEL)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw EscrowRunRefused("signal-not-sent")
+            }
+        }
+        tickLocked()
     }
 
     override fun toString(): String = "TradeEscrowRun($code, ${role.wire})"
