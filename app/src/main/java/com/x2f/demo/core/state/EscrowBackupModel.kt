@@ -64,6 +64,9 @@ interface EscrowBackupDeps {
     suspend fun getBackup(code: String): String?
     suspend fun restore(text: String): EscrowRestoreNote
     fun backupAll()
+
+    /** The trades whose backup failed for good (EscrowBackupUploader.failed). */
+    val failedTrades: StateFlow<Set<String>>
 }
 
 /**
@@ -104,6 +107,7 @@ class EscrowBackupService(
     override fun pin(fingerprint: String) = pinStore.set(fingerprint)
     override suspend fun getBackup(code: String): String? = api.get(code)?.armored
     override fun backupAll() = uploader.backUpEvery(codes())
+    override val failedTrades: StateFlow<Set<String>> get() = uploader.failed
 
     override suspend fun restore(text: String): EscrowRestoreNote {
         val content = try {
@@ -142,6 +146,9 @@ class EscrowBackupModel(private val deps: EscrowBackupDeps) {
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    /** The trades whose backup failed for good: the screen names them instead of "backed up". */
+    val failed: StateFlow<Set<String>> = deps.failedTrades
 
     suspend fun load() {
         _view.value = try {

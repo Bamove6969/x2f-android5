@@ -34,6 +34,7 @@ import com.x2f.demo.core.escrow.readBackup
 import com.x2f.demo.core.escrow.restoreInto
 import com.x2f.demo.core.escrow.restoredForRun
 import com.x2f.demo.core.escrow.storedBackupContent
+import com.x2f.demo.core.escrow.withoutWalletCache
 import com.x2f.demo.core.network.ApiErrorBody
 import com.x2f.demo.core.network.X2fApiError
 import com.x2f.demo.core.network.X2fApiException
@@ -69,6 +70,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.bouncycastle.bcpg.ArmoredOutputStream
 import org.bouncycastle.bcpg.HashAlgorithmTags
+import org.bouncycastle.bcpg.PublicSubkeyPacket
 import org.bouncycastle.bcpg.sig.KeyFlags
 import org.bouncycastle.crypto.generators.RSAKeyPairGenerator
 import org.bouncycastle.crypto.params.RSAKeyGenerationParameters
@@ -77,11 +79,14 @@ import org.bouncycastle.openpgp.PGPKeyRingGenerator
 import org.bouncycastle.openpgp.PGPLiteralData
 import org.bouncycastle.openpgp.PGPPublicKey
 import org.bouncycastle.openpgp.PGPPublicKeyEncryptedData
+import org.bouncycastle.openpgp.PGPPublicKeyRing
 import org.bouncycastle.openpgp.PGPSecretKeyRing
 import org.bouncycastle.openpgp.PGPSignature
+import org.bouncycastle.openpgp.PGPSignatureGenerator
 import org.bouncycastle.openpgp.PGPSignatureSubpacketGenerator
 import org.bouncycastle.openpgp.PGPUtil
 import org.bouncycastle.openpgp.bc.BcPGPObjectFactory
+import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator
 import org.bouncycastle.openpgp.operator.bc.BcPGPContentSignerBuilder
 import org.bouncycastle.openpgp.operator.bc.BcPGPDigestCalculatorProvider
 import org.bouncycastle.openpgp.operator.bc.BcPGPKeyPair
@@ -159,20 +164,32 @@ class EscrowBackupTest {
 
     // ── PGP ─────────────────────────────────────────────────────────
 
-    private class Ring(val secret: PGPSecretKeyRing, val publicArmored: String, val secretArmored: String) {
+    private class Ring(
+        val secret: PGPSecretKeyRing,
+        val publicRing: PGPPublicKeyRing,
+        val publicArmored: String,
+        val secretArmored: String,
+        val primary: BcPGPKeyPair,
+    ) {
         val fingerprint: String = secret.publicKey.fingerprint.joinToString("") { "%02x".format(it) }
+        val subkey: PGPPublicKey get() = publicRing.publicKeys.asSequence().first { it.keyID != publicRing.publicKey.keyID }
     }
 
     private companion object {
-        fun ring(created: Date = Date(), expiresSeconds: Long = 0, encryptFlag: Boolean = true): Ring {
+        fun ring(created: Date = Date(), expiresSeconds: Long = 0, encryptFlag: Boolean = true, subExpiresSeconds: Long = 0, subFlags: Boolean = true): Ring {
             val kpg = RSAKeyPairGenerator().apply { init(RSAKeyGenerationParameters(BigInteger.valueOf(0x10001), SecureRandom(), 2048, 12)) }
             val primary = BcPGPKeyPair(PGPPublicKey.RSA_GENERAL, kpg.generateKeyPair(), created)
             val sub = BcPGPKeyPair(PGPPublicKey.RSA_GENERAL, kpg.generateKeyPair(), created)
             val primaryAttrs = PGPSignatureSubpacketGenerator().apply {
+                setSignatureCreationTime(false, created)
                 setKeyFlags(false, KeyFlags.SIGN_DATA or KeyFlags.CERTIFY_OTHER)
                 if (expiresSeconds > 0) setKeyExpirationTime(false, expiresSeconds)
             }
-            val subAttrs = PGPSignatureSubpacketGenerator().apply { setKeyFlags(false, if (encryptFlag) KeyFlags.ENCRYPT_COMMS or KeyFlags.ENCRYPT_STORAGE else KeyFlags.SIGN_DATA) }
+            val subAttrs = PGPSignatureSubpacketGenerator().apply {
+                setSignatureCreationTime(false, created)
+                if (subFlags) setKeyFlags(false, if (encryptFlag) KeyFlags.ENCRYPT_COMMS or KeyFlags.ENCRYPT_STORAGE else KeyFlags.SIGN_DATA)
+                if (subExpiresSeconds > 0) setKeyExpirationTime(false, subExpiresSeconds)
+            }
             val sha1 = BcPGPDigestCalculatorProvider().get(HashAlgorithmTags.SHA1)
             val gen = PGPKeyRingGenerator(
                 PGPSignature.POSITIVE_CERTIFICATION, primary, "backup test <t@example.org>", sha1, primaryAttrs.generate(), null,
@@ -181,7 +198,18 @@ class EscrowBackupTest {
             gen.addSubKey(sub, subAttrs.generate(), null)
             fun armor(write: (java.io.OutputStream) -> Unit): String = ByteArrayOutputStream().also { o -> ArmoredOutputStream(o).use(write) }.toString("US-ASCII")
             val secret = gen.generateSecretKeyRing()
-            return Ring(secret, armor { gen.generatePublicKeyRing().encode(it) }, armor { secret.encode(it) })
+            val pub = gen.generatePublicKeyRing()
+            return Ring(secret, pub, armored(pub), armor { secret.encode(it) }, primary)
+        }
+
+        fun armored(r: PGPPublicKeyRing): String = ByteArrayOutputStream().also { o -> ArmoredOutputStream(o).use { r.encode(it) } }.toString("US-ASCII")
+
+        /** A revocation of [target] (the primary itself, or one of its subkeys) made by [by]'s primary. */
+        fun revocation(by: Ring, owner: PGPPublicKey, target: PGPPublicKey): PGPSignature {
+            val g = PGPSignatureGenerator(BcPGPContentSignerBuilder(by.primary.publicKey.algorithm, HashAlgorithmTags.SHA256), by.primary.publicKey)
+            val subkey = target.keyID != owner.keyID
+            g.init(if (subkey) PGPSignature.SUBKEY_REVOCATION else PGPSignature.KEY_REVOCATION, by.primary.privateKey)
+            return if (subkey) g.generateCertification(owner, target) else g.generateCertification(target)
         }
 
         val key: Ring by lazy { ring() }
@@ -231,11 +259,86 @@ class EscrowBackupTest {
         assertNotNull(makeBackup(c, expired.publicArmored, expired.fingerprint, now = System.currentTimeMillis() - 5 * 43_200_000L))
     }
 
+    /** The one key the backup was encrypted to. */
+    private fun recipient(armored: String): Long {
+        val list = BcPGPObjectFactory(PGPUtil.getDecoderStream(armored.byteInputStream())).nextObject() as PGPEncryptedDataList
+        assertEquals("one recipient only", 1, list.size())
+        return (list.encryptedDataObjects.next() as PGPPublicKeyEncryptedData).keyID
+    }
+
+    @Test
+    fun aSubkeyThePrimaryNeverSignedIsNeverEncryptedTo() {
+        // Security review B1: the server appends its own encryption subkey (bound by ITS primary) to the user's ring.
+        val c = content()
+        val victim = ring()
+        val attacker = ring()
+        val forged = PGPPublicKeyRing.insertPublicKey(victim.publicRing, attacker.subkey)
+        assertEquals(victim.subkey.keyID, recipient(makeBackup(c, armored(forged), victim.fingerprint)))
+        // A user whose own key cannot encrypt: the appended subkey makes it no more usable.
+        val signOnly = ring(encryptFlag = false)
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(PGPPublicKeyRing.insertPublicKey(signOnly.publicRing, attacker.subkey)), signOnly.fingerprint) })
+        // A subkey with no signature at all.
+        val bare = PGPPublicKey(PublicSubkeyPacket(PGPPublicKey.RSA_GENERAL, Date(), attacker.subkey.publicKeyPacket.key), BcKeyFingerprintCalculator())
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(PGPPublicKeyRing.insertPublicKey(signOnly.publicRing, bare)), signOnly.fingerprint) })
+        // The user's own encryption subkey, but its binding replaced by one the attacker's primary made.
+        val rebound = victim.subkey.signatures.asSequence().fold(victim.subkey) { k, sig -> PGPPublicKey.removeCertification(k, sig as PGPSignature) ?: k }
+        val g = PGPSignatureGenerator(BcPGPContentSignerBuilder(attacker.primary.publicKey.algorithm, HashAlgorithmTags.SHA256), attacker.primary.publicKey)
+        g.init(PGPSignature.SUBKEY_BINDING, attacker.primary.privateKey)
+        g.setHashedSubpackets(PGPSignatureSubpacketGenerator().apply { setKeyFlags(false, KeyFlags.ENCRYPT_COMMS or KeyFlags.ENCRYPT_STORAGE) }.generate())
+        val fakeBinding = PGPPublicKey.addCertification(rebound, g.generateCertification(victim.publicRing.publicKey, rebound))
+        val signOnlyWithFake = PGPPublicKeyRing.insertPublicKey(signOnly.publicRing, fakeBinding)
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(signOnlyWithFake), signOnly.fingerprint) })
+    }
+
+    @Test
+    fun anExpiredOrRevokedSubkeyIsNeverEncryptedTo() {
+        val c = content()
+        val day = 86_400_000L
+        val subExpired = ring(created = Date(System.currentTimeMillis() - 3 * day), subExpiresSeconds = 86_400)
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, subExpired.publicArmored, subExpired.fingerprint) })
+        assertEquals(subExpired.subkey.keyID, recipient(makeBackup(c, subExpired.publicArmored, subExpired.fingerprint, now = System.currentTimeMillis() - 5 * day / 2)))
+
+        val k = ring()
+        val revokedSub = PGPPublicKey.addCertification(k.subkey, revocation(k, k.publicRing.publicKey, k.subkey))
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(PGPPublicKeyRing.insertPublicKey(k.publicRing, revokedSub)), k.fingerprint) })
+        val revokedPrimary = PGPPublicKey.addCertification(k.publicRing.publicKey, revocation(k, k.publicRing.publicKey, k.publicRing.publicKey))
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(PGPPublicKeyRing.insertPublicKey(k.publicRing, revokedPrimary)), k.fingerprint) })
+        // A revocation the key's own primary did not make revokes nothing (the server cannot stop backups this way either).
+        val attacker = ring()
+        val fakeSubRevocation = PGPPublicKey.addCertification(k.subkey, revocation(attacker, k.publicRing.publicKey, k.subkey))
+        assertEquals(k.subkey.keyID, recipient(makeBackup(c, armored(PGPPublicKeyRing.insertPublicKey(k.publicRing, fakeSubRevocation)), k.fingerprint)))
+    }
+
+    @Test
+    fun aPrimaryWithNoValidSelfSignatureIsBadKey() {
+        val c = content()
+        val k = ring()
+        // Every user ID certification stripped: nothing the primary signed vouches for the ring.
+        val p = k.publicRing.publicKey
+        val stripped = p.userIDs.asSequence().toList().fold(p) { acc, id -> PGPPublicKey.removeCertification(acc, id) ?: acc }
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(PGPPublicKeyRing.insertPublicKey(k.publicRing, stripped)), k.fingerprint) })
+        // A user ID certification another key made in the primary's place vouches for nothing either.
+        val attacker = ring()
+        val id = p.userIDs.next()
+        val g = PGPSignatureGenerator(BcPGPContentSignerBuilder(attacker.primary.publicKey.algorithm, HashAlgorithmTags.SHA256), attacker.primary.publicKey)
+        g.init(PGPSignature.POSITIVE_CERTIFICATION, attacker.primary.privateKey)
+        val forgedSelf = PGPPublicKey.addCertification(stripped, id, g.generateCertification(id, stripped))
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(PGPPublicKeyRing.insertPublicKey(k.publicRing, forgedSelf)), k.fingerprint) })
+    }
+
+    @Test
+    fun aSubkeyBindingWithNoKeyFlagsIsNotForEncryption() {
+        // Stricter than openpgp.js (which reads no flags as any use): only a binding that says "encrypt" counts.
+        val noFlags = ring(subFlags = false)
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(content(), noFlags.publicArmored, noFlags.fingerprint) })
+    }
+
     @Test
     fun aBackupAboveTheApisLimitIsTooLarge() {
         val big = com.x2f.demo.core.security.canonicalJson(JsonObject(Json.parseToJsonElement(party).jsonObject.toMutableMap().also { m ->
             val s = m.getValue("session").jsonObject
-            m["session"] = JsonObject(s + ("cache" to JsonPrimitive("A".repeat(BACKUP_MAX_BYTES))))
+            // The keys go in a backup (the cache never does): a party whose keys alone pass the API's limit.
+            m["session"] = JsonObject(s + ("keys" to JsonPrimitive("A".repeat(BACKUP_MAX_BYTES))))
         }))
         val v = device().also { it.write(PartyStateStore.KEY_PREFIX + escrowChannel, PartyState.fromWire(big, escrowChannel).toWire()) }
         assertEquals(EscrowBackupException.TOO_LARGE, backupCode { makeBackup(content(v), key.publicArmored, key.fingerprint) })
@@ -269,6 +372,8 @@ class EscrowBackupTest {
         bad(edited { it["confirmed"] = JsonPrimitive(Json.encodeToString(ConfirmedTradeRecord.serializer(), confirmed(role = "buyer"))) })
         bad(edited { it["party"] = JsonPrimitive(party.replace("\"seq\":", "\"seq\":\"")) })
         bad(edited { it["signals"] = JsonPrimitive(SignalsState.new("ZZZZ-ZZZZ-ZZZZ-ZZZZ").toWire()) })
+        // A party without its wallet password restores nothing that opens (web makeBackup refuses it too).
+        bad(edited { it["walletPassword"] = kotlinx.serialization.json.JsonNull })
         // Optional parts may be absent (no party yet, no native wallet).
         val none = edited { it["party"] = kotlinx.serialization.json.JsonNull; it["walletPassword"] = kotlinx.serialization.json.JsonNull }
         assertNull(readBackup(none).party)
@@ -310,7 +415,7 @@ class EscrowBackupTest {
         assertEquals(RestoreResult.RESTORED, restoreInto(fresh, NativeWalletPasswords(fresh), c))
         assertEquals("the confirmed trade is written last", LocalEscrowStore.CONFIRMED_KEY_PREFIX + code, fresh.writes.last())
         assertEquals(password, fresh.values[NATIVE_WALLET_PASSWORD_KEY])
-        assertEquals(party, fresh.values[PartyStateStore.KEY_PREFIX + escrowChannel])
+        assertEquals(withoutWalletCache(party, code), fresh.values[PartyStateStore.KEY_PREFIX + escrowChannel])
         val rec = EscrowRunStore(fresh).load(code, "seller")!!
         assertTrue(rec.restored)
         assertEquals(runRecord().copy(restored = true), rec)
@@ -318,6 +423,60 @@ class EscrowBackupTest {
         val writes = fresh.writes.size
         assertEquals(RestoreResult.EXISTS, restoreInto(fresh, NativeWalletPasswords(fresh), c))
         assertEquals(writes, fresh.writes.size)
+    }
+
+    private fun session(partyWire: String) = Json.parseToJsonElement(partyWire).jsonObject.getValue("session").jsonObject
+
+    @Test
+    fun aBackupCarriesTheWalletsKeysButNeverItsCache() {
+        // R26 (web store.ts withoutWalletCache): a cache can hold multisig nonces this device already used.
+        val cache = "Q0FDSEVDQUNIRQ=="
+        fun withCache(c: String) = PartyState.fromWire(party, escrowChannel).also { it.session = it.session.copy(cache = c) }.toWire()
+        val v = device().also { it.write(PartyStateStore.KEY_PREFIX + escrowChannel, withCache(cache)) }
+        val c = content(v)
+        assertEquals("", session(c.party!!).getValue("cache").jsonPrimitive.content)
+        assertEquals("the keys stay", session(party).getValue("keys"), session(c.party!!).getValue("keys"))
+        assertFalse(decrypt(makeBackup(c, key.publicArmored, key.fingerprint), key).contains(cache))
+        // Nor in the digest: a save that only changed the cache is no new backup.
+        val other = content(device().also { it.write(PartyStateStore.KEY_PREFIX + escrowChannel, withCache("T1RIRVI=")) })
+        assertEquals(EscrowBackupUploader.digest("aa".repeat(20), "K", c), EscrowBackupUploader.digest("aa".repeat(20), "K", other))
+        // A backup made before the cache was left out: restored with its keys only.
+        val old = EscrowBackupContent(c.code, c.role, c.run, c.confirmed, c.local, withCache(cache), c.signals, c.walletPassword)
+        val fresh = Vault()
+        assertEquals(RestoreResult.RESTORED, restoreInto(fresh, NativeWalletPasswords(fresh), old))
+        assertEquals("", session(fresh.values.getValue(PartyStateStore.KEY_PREFIX + escrowChannel)).getValue("cache").jsonPrimitive.content)
+    }
+
+    @Test
+    fun aBackupWithoutAPartyReplacesTheTradesStaleEntries() {
+        val stale = Vault()
+        stale.write(PartyStateStore.KEY_PREFIX + escrowChannel, party)
+        stale.write(LocalEscrowStore.KEY_PREFIX + code, "{\"stale\":true}")
+        stale.write(SignalsStateStore.KEY_PREFIX + signalsChannel, SignalsState.new(signalsChannel).copy(seq = 99).toWire())
+        val noParty = content(device(withParty = false))
+        assertEquals(RestoreResult.RESTORED, restoreInto(stale, NativeWalletPasswords(stale), noParty))
+        assertFalse("a party the backup does not hold is gone", stale.values.containsKey(PartyStateStore.KEY_PREFIX + escrowChannel))
+        assertFalse(stale.values.containsKey(LocalEscrowStore.KEY_PREFIX + code))
+        assertEquals("the backup's signals", 7L, SignalsStateStore(stale).load(signalsChannel).seq)
+        assertEquals("its password is adopted where none is", password, stale.values[NATIVE_WALLET_PASSWORD_KEY])
+        // A device that runs other trades keeps its own password; with no wallet to open, the restore goes on.
+        val other = Vault().also { it.write(NATIVE_WALLET_PASSWORD_KEY, "cd".repeat(32)) }
+        assertEquals(RestoreResult.RESTORED, restoreInto(other, NativeWalletPasswords(other), noParty))
+        assertEquals("cd".repeat(32), other.values[NATIVE_WALLET_PASSWORD_KEY])
+        // A stale entry that will not go stops the restore before the trade is written.
+        val stuck = object : SignalsVault by Vault() {
+            val inner = Vault().also { it.write(PartyStateStore.KEY_PREFIX + escrowChannel, party) }
+            override fun read(key: String) = inner.read(key)
+            override fun contains(key: String) = inner.contains(key)
+            override fun write(key: String, value: String) = inner.write(key, value)
+            override fun erase(key: String): Boolean = true
+        }
+        try {
+            restoreInto(stuck, null, noParty)
+            fail()
+        } catch (_: IllegalStateException) {
+        }
+        assertFalse(stuck.inner.values.containsKey(LocalEscrowStore.CONFIRMED_KEY_PREFIX + code))
     }
 
     @Test
@@ -375,7 +534,7 @@ class EscrowBackupTest {
         assertFalse(out.chatPrepared)
         assertFalse(EscrowRunStore(v).load(code, "seller")!!.chatPrepared)
         assertFalse(EscrowRunStore(v).load(code, "seller")!!.restored)
-        assertEquals(freshRoundAfterRestore(party, escrowChannel), v.values[PartyStateStore.KEY_PREFIX + escrowChannel])
+        assertEquals(freshRoundAfterRestore(withoutWalletCache(party, code), escrowChannel), v.values[PartyStateStore.KEY_PREFIX + escrowChannel])
         assertEquals(7 + RESTORE_SEQ_GAP, SignalsStateStore(v).load(signalsChannel).seq)
         val keys = v.writes.takeLast(3)
         assertEquals("the restored mark is cleared last", EscrowRunStore.KEY_PREFIX + code, keys.last())
@@ -497,7 +656,8 @@ class EscrowBackupTest {
         advanceTimeBy(3)
         runCurrent()
         assertEquals("the second retry waits twice as long", 2, api.puts.size)
-        // A refusal the same content would hit again is not retried.
+        assertEquals("retried failures are not final", emptySet<String>(), up.failed.value)
+        // A refusal the same content would hit again is not retried, and the trade is shown as failed.
         api.fail = status(403)
         up.schedule(code)
         runCurrent()
@@ -505,6 +665,12 @@ class EscrowBackupTest {
         advanceTimeBy(BACKUP_RETRY_MAX_MS * 2)
         runCurrent()
         assertEquals(2, api.puts.size)
+        assertEquals(setOf(code), up.failed.value)
+        // The next save that goes up clears it.
+        up.schedule(code)
+        runCurrent()
+        assertEquals(3, api.puts.size)
+        assertEquals(emptySet<String>(), up.failed.value)
     }
 
     @Test
@@ -606,6 +772,7 @@ class EscrowBackupTest {
         override fun backupAll() {
             backups++
         }
+        override val failedTrades = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
     }
 
     @Test

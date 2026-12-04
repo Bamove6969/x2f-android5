@@ -52,6 +52,7 @@ object EscrowBackupCopy {
     const val USE_KEY = "Use this key" // COPY-UNSIGNED
     const val STOPPED = "Backups stopped: the PGP key they went to is no longer on your account. Choose a key to back up to." // COPY-UNSIGNED
     fun pinned(end: String) = "Trades in progress are backed up to your PGP key ending $end." // COPY-UNSIGNED
+    fun failed(codes: List<String>) = "Backup failed for ${if (codes.size == 1) "trade" else "trades"} ${codes.joinToString(", ")}: it is not backed up. X2F tries again the next time the trade changes." // COPY-UNSIGNED
     fun confirmKey(fingerprint: String) = "Back up to your PGP key $fingerprint?" // COPY-UNSIGNED
     const val RESTORE_TITLE = "Restore a trade on this device" // COPY-UNSIGNED
     const val RESTORE_INTRO = "Lost the device a trade was running on? Get its backup, decrypt it with your PGP key, then paste the text below." // COPY-UNSIGNED
@@ -89,6 +90,7 @@ fun EscrowBackupScreen(model: EscrowBackupModel, onBack: () -> Unit, modifier: M
     val armored by model.armored.collectAsState()
     val note by model.note.collectAsState()
     val busy by model.busy.collectAsState()
+    val failed by model.failed.collectAsState()
     val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
@@ -125,7 +127,11 @@ fun EscrowBackupScreen(model: EscrowBackupModel, onBack: () -> Unit, modifier: M
                             X2fSecondaryButton(EscrowBackupCopy.USE_KEY, onClick = { model.usePinned(key) })
                         }
                     }
-                    is EscrowBackupView.Pinned -> Text(EscrowBackupCopy.pinned(fingerprintEnd(v.fingerprint)), color = x2f.ink)
+                    is EscrowBackupView.Pinned -> {
+                        Text(EscrowBackupCopy.pinned(fingerprintEnd(v.fingerprint)), color = x2f.ink)
+                        // A trade whose backup failed for good is named, never covered by "backed up".
+                        if (failed.isNotEmpty()) Text(EscrowBackupCopy.failed(failed.sorted()), color = x2f.danger)
+                    }
                 }
             }
         }

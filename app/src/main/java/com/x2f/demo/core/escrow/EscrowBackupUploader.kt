@@ -9,6 +9,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -83,6 +87,14 @@ class EscrowBackupUploader(
     private val lastVersion = HashMap<String, Long>()
     private val retry = HashMap<String, Pair<Long, Int>>() // code -> (delay, generation)
     @Volatile private var keys: Pair<Long, List<BackupKey>>? = null
+    private val _failed = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * The trades whose last backup failed for good ([isDeterministicBackupFailure]: refused by the API, a key that
+     * cannot encrypt, content that is not whole): nothing is retried until the trade's next save, so the settings
+     * screen says so instead of "backed up". A later run that ends without such a failure clears it.
+     */
+    val failed: StateFlow<Set<String>> = _failed.asStateFlow()
 
     /**
      * Backs up [code] again soon. [unlessUnchanged]: skip it when the content and pinned key are what last went up
@@ -141,6 +153,11 @@ class EscrowBackupUploader(
     private fun afterRun(code: String, failed: Outcome) {
         val gen: Int
         val wait: Long
+        when (failed) {
+            Outcome.FINAL -> _failed.update { it + code }
+            Outcome.OK -> _failed.update { it - code }
+            Outcome.RETRY -> Unit
+        }
         synchronized(lock) {
             val prev = retry[code]
             // Done, or a failure the same content would hit again: nothing retried until the next save.

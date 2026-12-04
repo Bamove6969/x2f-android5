@@ -24,6 +24,7 @@ import org.bouncycastle.openpgp.PGPPublicKeyRing
 import org.bouncycastle.openpgp.PGPSignature
 import org.bouncycastle.openpgp.PGPUtil
 import org.bouncycastle.openpgp.bc.BcPGPObjectFactory
+import org.bouncycastle.openpgp.operator.bc.BcPGPContentVerifierBuilderProvider
 import org.bouncycastle.openpgp.operator.bc.BcPGPDataEncryptorBuilder
 import org.bouncycastle.openpgp.operator.bc.BcPublicKeyKeyEncryptionMethodGenerator
 import java.io.ByteArrayInputStream
@@ -184,27 +185,78 @@ private fun readPublicRing(armored: String): PGPPublicKeyRing {
 }
 
 /**
- * The key of [ring] to encrypt to (openpgp.js getEncryptionKey, in spirit): the primary key must be neither revoked
- * nor expired; then the newest subkey (else the primary) that is encryption-capable, not revoked, not expired, and
- * flagged for encryption when its binding carries key flags. Null when none.
+ * The key of [ring] to encrypt to (openpgp.js getEncryptionKey): only what the primary key itself signed counts.
+ * The API serves the ring, so anything in it the primary did not sign (a subkey appended by the server, a binding
+ * or a flag in an unverified signature, a revocation nobody checked) is ignored, never trusted (security review B1).
+ *  - The primary needs a self-signature that verifies (a user ID certification or a direct-key signature) and no
+ *    verified key revocation; its expiry and key flags come from its newest verified self-signature.
+ *  - A subkey counts only with a binding signature by the primary that verifies over it, and no verified subkey
+ *    revocation; its expiry and key flags come from its newest verified binding, which must flag it for encryption.
+ * The newest such subkey is used, else the primary when its own self-signature flags it for encryption. Null when
+ * none: no backup (fail closed).
  */
 private fun encryptionKey(ring: PGPPublicKeyRing, now: Long): PGPPublicKey? {
     val primary = ring.publicKey
-    if (!usable(primary, now)) return null
-    val keys = ring.publicKeys.asSequence().toList()
-    return keys.filter { it !== primary }.sortedByDescending { it.creationTime.time }.plus(primary)
-        .firstOrNull { it.isEncryptionKey && usable(it, now) && flaggedForEncryption(it) }
+    val self = newestSelfSignature(primary, now) ?: return null
+    if (revoked(primary, now) { it.signatureType == PGPSignature.KEY_REVOCATION && verifies(it, primary) { it.verifyCertification(primary) } }) return null
+    if (expired(primary, self, now)) return null
+    val subkeys = ring.publicKeys.asSequence().filter { it !== primary && it.keyID != primary.keyID }.toList()
+    val sub = subkeys.mapNotNull { k ->
+        if (!k.isEncryptionKey) return@mapNotNull null
+        val binding = k.signatures.asSequence().map { it as PGPSignature }
+            .filter { it.signatureType == PGPSignature.SUBKEY_BINDING && current(it, now) && verifies(it, primary) { s -> s.verifyCertification(primary, k) } }
+            .maxByOrNull { it.creationTime.time } ?: return@mapNotNull null
+        if (revoked(k, now) { it.signatureType == PGPSignature.SUBKEY_REVOCATION && verifies(it, primary) { s -> s.verifyCertification(primary, k) } }) return@mapNotNull null
+        if (expired(k, binding, now) || !flagsEncrypt(binding, absentMeans = false)) return@mapNotNull null
+        k
+    }.maxByOrNull { it.creationTime.time }
+    if (sub != null) return sub
+    return primary.takeIf { it.isEncryptionKey && flagsEncrypt(self, absentMeans = true) }
 }
 
-private fun usable(k: PGPPublicKey, now: Long): Boolean {
-    if (k.hasRevocation()) return false
-    val valid = k.validSeconds
-    return valid <= 0 || k.creationTime.time + valid * 1000 > now
+/** The primary's newest self-signature that verifies: a user ID certification, or a direct-key signature. */
+private fun newestSelfSignature(primary: PGPPublicKey, now: Long): PGPSignature? {
+    val certs = primary.userIDs.asSequence().flatMap { id ->
+        primary.getSignaturesForID(id)?.asSequence()?.map { it as PGPSignature }.orEmpty()
+            .filter { it.isCertification && it.signatureType != PGPSignature.CERTIFICATION_REVOCATION && current(it, now) && verifies(it, primary) { s -> s.verifyCertification(id, primary) } }
+    }
+    val direct = primary.getSignaturesOfType(PGPSignature.DIRECT_KEY).asSequence().map { it as PGPSignature }
+        .filter { current(it, now) && verifies(it, primary) { s -> s.verifyCertification(primary) } }
+    return (certs + direct).maxByOrNull { it.creationTime.time }
 }
 
-private fun flaggedForEncryption(k: PGPPublicKey): Boolean {
-    val flags = k.signatures.asSequence().mapNotNull { (it as PGPSignature).hashedSubPackets?.keyFlags?.takeIf { f -> f != 0 } }.toList()
-    return flags.isEmpty() || flags.any { it and (KeyFlags.ENCRYPT_COMMS or KeyFlags.ENCRYPT_STORAGE) != 0 }
+/** Made by [signer] (issuer key ID) and verifies under it; anything that throws is not verified. */
+private fun verifies(sig: PGPSignature, signer: PGPPublicKey, check: (PGPSignature) -> Boolean): Boolean = try {
+    sig.keyID == signer.keyID && run {
+        sig.init(BcPGPContentVerifierBuilderProvider(), signer)
+        check(sig)
+    }
+} catch (_: Exception) {
+    false
+}
+
+/** Made by now and not expired itself (its own signature expiration, hashed). */
+private fun current(sig: PGPSignature, now: Long): Boolean {
+    val made = sig.creationTime.time
+    if (made > now) return false
+    val life = sig.hashedSubPackets?.signatureExpirationTime ?: 0L
+    return life <= 0L || made + life * 1000 > now
+}
+
+private fun revoked(k: PGPPublicKey, now: Long, verified: (PGPSignature) -> Boolean): Boolean =
+    k.signatures.asSequence().map { it as PGPSignature }.any { it.creationTime.time <= now && verified(it) }
+
+/** The key expiry the verified [sig] gives [k] (hashed key expiration time, seconds after the key's creation). */
+private fun expired(k: PGPPublicKey, sig: PGPSignature, now: Long): Boolean {
+    val life = sig.hashedSubPackets?.keyExpirationTime ?: 0L
+    return life > 0L && k.creationTime.time + life * 1000 <= now
+}
+
+/** The verified [sig]'s hashed key flags allow encryption; with no key flags, [absentMeans]. */
+private fun flagsEncrypt(sig: PGPSignature, absentMeans: Boolean): Boolean {
+    val flags = sig.hashedSubPackets?.keyFlags ?: 0
+    if (flags == 0) return absentMeans
+    return flags and (KeyFlags.ENCRYPT_COMMS or KeyFlags.ENCRYPT_STORAGE) != 0
 }
 
 private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
@@ -214,6 +266,9 @@ private fun wholeContent(c: EscrowBackupContent): Boolean {
     val code = normalizeTradeCode(c.code) ?: return false
     if (code != c.code || (c.role != "buyer" && c.role != "seller")) return false
     if (c.walletPassword != null && !PASSWORD.matches(c.walletPassword)) return false
+    // Web makeBackup refuses a backup without the wallet password: a party's saved wallet opens only with it (the
+    // native wallets are sealed under the device's one password), so a party without it restores nothing usable.
+    if (c.party != null && c.walletPassword == null) return false
     val mem = MemoryBackupVault()
     mem.write(BackupKeys.run(code), c.run)
     mem.write(BackupKeys.confirmed(code), c.confirmed)
@@ -328,19 +383,35 @@ enum class RestoreResult { RESTORED, EXISTS, PASSWORD_DIFFERS }
 
 /**
  * Stores a read backup on this device, as the worker's restoreInto: never over a trade this device already holds
- * (`exists`: its confirmed trade is the one entry a resumable trade always has). The wallet password: adopted when
- * this device has none yet, kept when it is the same; another one already here is [RestoreResult.PASSWORD_DIFFERS]
- * and nothing is written (the saved wallet would never open under it; fail closed). The confirmed trade is written
- * last, so a restore cut short is never a trade the runtime opens, and a retry writes it whole.
+ * (`exists`: its confirmed trade is the one entry a resumable trade always has). The wallet password of a backup
+ * with a party: adopted when this device has none yet, kept when it is the same; another one already here is
+ * [RestoreResult.PASSWORD_DIFFERS] and nothing is written (the saved wallet would never open under it; fail
+ * closed). Entries of the trade the backup does not hold are erased, the party is stored with its keys only
+ * ([withoutWalletCache]), and the confirmed trade is written last, so a restore cut short is never a trade the
+ * runtime opens, and a retry writes it whole.
  */
 fun restoreInto(vault: SignalsVault, passwords: NativeWalletPasswords?, content: EscrowBackupContent): RestoreResult {
     val c = readBackup("$BACKUP_HEADER\n${content.body()}\n") // whole, or bad-backup
     val code = c.code
     if (vault.contains(BackupKeys.confirmed(code))) return RestoreResult.EXISTS
-    if (c.walletPassword != null && c.party != null) {
-        if (passwords == null || !passwords.adopt(c.walletPassword)) return RestoreResult.PASSWORD_DIFFERS
+    // A backup with a party always carries its wallet password (readBackup: whole). It is adopted, or the restore
+    // refused: the party's wallet opens only under it. One without a party has no wallet to open; its password is
+    // adopted only when this device has none yet, and never refuses the restore.
+    if (c.party != null) {
+        if (passwords == null || !passwords.adopt(c.walletPassword!!)) return RestoreResult.PASSWORD_DIFFERS
+    } else if (c.walletPassword != null && passwords != null) {
+        passwords.adopt(c.walletPassword)
     }
-    c.party?.let { vault.write(BackupKeys.party(code), it) }
+    // Stale entries of this trade the backup does not hold (a forget or an earlier restore cut short) go first, so
+    // the restored run never resumes a party, signals or local record that is not the backup's.
+    for ((key, part) in listOf(BackupKeys.party(code) to c.party, BackupKeys.signals(code) to c.signals, BackupKeys.local(code) to c.local)) {
+        if (part == null && vault.contains(key)) {
+            vault.erase(key)
+            check(!vault.contains(key)) { "a stale entry of the trade was kept" }
+        }
+    }
+    // The keys only, never the cache (a backup made before the cache was left out still carries one: dropped here).
+    c.party?.let { vault.write(BackupKeys.party(code), withoutWalletCache(it, code)) }
     c.signals?.let { vault.write(BackupKeys.signals(code), it) }
     c.local?.let { vault.write(BackupKeys.local(code), it) }
     // The run record as the backup holds it (readBackup checked it with the store's own parser), marked restored.
@@ -366,10 +437,26 @@ fun storedBackupContent(vault: SignalsVault, passwordVault: NativeWalletPassword
         run = run,
         confirmed = confirmed,
         local = vault.read(BackupKeys.local(c)),
-        party = vault.read(BackupKeys.party(c)),
+        party = vault.read(BackupKeys.party(c))?.let { withoutWalletCache(it, c) },
         signals = vault.read(BackupKeys.signals(c)),
         walletPassword = passwordVault?.read(NATIVE_WALLET_PASSWORD_KEY),
     )
+}
+
+/**
+ * Web store.ts withoutWalletCache: the party state with its wallet's cache left out, the keys only. Every copy that
+ * leaves this device carries this, never the cache: a cache can hold multisig nonces this device already used (R26).
+ * A wallet opened from its keys scans the chain again (NativeMoneroWalletEngine.resumeMultisigSession, wallet2
+ * `load` with no cache) and holds no nonce from before; its key images come back with the fresh export/import round
+ * that `restored` asks for. A party state that does not read is returned as it is (the backup's own check then
+ * refuses it as `bad-backup`, so it never goes up).
+ */
+fun withoutWalletCache(partyWire: String, code: String): String = try {
+    val st = PartyState.fromWire(partyWire, ChatProtocolV2.channelFor(code, "escrow"))
+    st.session = st.session.copy(cache = "")
+    st.toWire()
+} catch (_: Exception) {
+    partyWire
 }
 
 /** A vault in memory: the stores' parsers run over it to check a backup's parts. */
