@@ -516,6 +516,18 @@ class ApiLiveChatSessionSource(
         return systemCalled
     }
 
+    /**
+     * web engine.ts `grant` (design build task 6): reads the chat as a sync does, then this trader's signed grant of
+     * TK to the ATTESTED moderator ([ChatPrivateLanes.makeChatGrant], over the participants the attestation names,
+     * never the API's). Throws [LiveChatUnavailableException] `not-ready` while there is no session (no key yet).
+     */
+    suspend fun grant(chat: String, disputeAt: String): JsonObject {
+        val status = refresh(chat)
+        val s = session(chat)
+        if (status.problem != null || s == null) throw LiveChatUnavailableException(GRANT_NOT_READY)
+        return ChatPrivateLanes.makeChatGrant(s.channel, s.role, s.tk, disputeAt, s.identity, s.participants)
+    }
+
     override fun toString(): String = "ApiLiveChatSessionSource(configured=$configured)"
 
     companion object {
@@ -570,6 +582,8 @@ class LiveTradeChatCodec(
     override suspend fun privateMode(chat: String): Boolean = codec.privateMode(chat)
 
     override suspend fun resynced(chat: String, highestOwnSeq: Long?, highestOwnLaneSeq: Long?) = codec.resynced(chat, highestOwnSeq, highestOwnLaneSeq)
+
+    override suspend fun grant(chat: String, disputeAt: String): JsonObject = sessions.grant(chat, disputeAt)
 
     override fun toString(): String = "LiveTradeChatCodec($sessions)"
 
