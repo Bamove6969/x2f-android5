@@ -38,6 +38,7 @@ import com.x2f.demo.core.state.EscrowRunAction
 import com.x2f.demo.core.state.EscrowRunRecord
 import com.x2f.demo.core.state.EscrowRunStore
 import com.x2f.demo.core.state.IntentRecord
+import com.x2f.demo.core.state.ReleasePriorRecord
 import com.x2f.demo.core.state.EscrowRunPhase
 import com.x2f.demo.core.state.EscrowRunRefused
 import com.x2f.demo.core.state.EscrowRuntimeDeps
@@ -73,6 +74,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -100,6 +102,10 @@ class LiveEscrowRuntimeTest {
     private val take = 1_000_000_000_000L
     private val rate = BigInteger("15000")
     private val maxFiat = fiatCentsOf(BigInteger.valueOf(take), rate)
+    /** The deal's (attested) fiat cap: [maxFiat] unless a test lets the trade grow. */
+    @Volatile private var dealMaxFiat = maxFiat
+    /** The trade amount the API view shows. */
+    @Volatile private var viewAmount = take
     private val now = 1_764_547_200_000L // 2025-12-01T00:00:00.000Z
 
     /** The devices' clock: fixed unless a test moves it (the ruling poll is paced by it). */
@@ -198,7 +204,7 @@ class LiveEscrowRuntimeTest {
                                 "takeAmountAtomic" to JsonPrimitive(take.toString()),
                                 "currency" to JsonPrimitive("USD"),
                                 "centsPerXmr" to JsonPrimitive(rate.toString()),
-                                "maxFiatCents" to JsonPrimitive(maxFiat.toString()),
+                                "maxFiatCents" to JsonPrimitive(dealMaxFiat.toString()),
                                 "methodId" to JsonPrimitive("sepa"),
                                 "instructionsSha256" to JsonPrimitive(goldenInstructionsSha),
                             ),
@@ -213,9 +219,9 @@ class LiveEscrowRuntimeTest {
     }
 
     private fun view(role: ChatRole): String = """{"code":"$code","role":"${role.wire}","poster":"seller","state":"$state",
-        "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"$viewMethod","amountAtomic":"$take",
+        "counterparty":{"tradeTag":"sam","displayName":"Sam"},"methodId":"$viewMethod","amountAtomic":"$viewAmount",
         ${instructionsJson?.let { "\"paymentInstructions\":$it," } ?: ""}${securedAt?.let { "\"securedAt\":\"$it\"," } ?: ""}
-        "fiatCents":"$maxFiat","lockedRate":{"currency":"USD","centsPerXmr":"$rate"},"maxFiatCents":"$maxFiat",
+        "fiatCents":"$maxFiat","lockedRate":{"currency":"USD","centsPerXmr":"$rate"},"maxFiatCents":"$dealMaxFiat",
         "receivedAtomic":"0","releasable":$releasable,"takenAt":"$iso","payWindowMin":60,
         ${paidAt?.let { "\"paidAt\":\"$it\"," } ?: ""}${settling?.let { "\"settling\":\"$it\"," } ?: ""}${if (settledExpected) "\"settledStatementExpected\":true," else ""}"serverNow":"$iso"}"""
 
@@ -284,7 +290,7 @@ class LiveEscrowRuntimeTest {
         val own = if (role == ChatRole.BUYER) buyerPayout else sellerRefund
         val confirmed = ConfirmedTradeRecord(
             code = code, role = role.wire, ownAddress = own,
-            deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), maxFiat.toString()),
+            deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), dealMaxFiat.toString()),
         )
         /** Called as each transport of this device opens (after it opened). */
         @Volatile var onOpen: ((String) -> Unit)? = null
@@ -1502,6 +1508,113 @@ class LiveEscrowRuntimeTest {
         assertFalse(run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
         clock += graceMs
         until("escrow-failed") { run.status.value.error == "escrow-failed" }
+    }
+
+    // ── gap 2: the buyer's growth rebind before paid (web mayRebindUp, attestation-flow.test.ts) ──
+
+    private val grown = 2 * take
+
+    /** A secured trade that may grow to [grown]; the buyer's standing co-sign of a release at [take] is with its party. */
+    private suspend fun standingCosign(): Triple<Device, Device, TradeEscrowRun> {
+        dealMaxFiat = fiatCentsOf(BigInteger.valueOf(grown), rate)
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        fund()
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        until("the release at the take amount is bound and handed over") {
+            val r = buyer.record()
+            r?.releaseBoundAtomic == take.toString() && r.intent?.kind == "release" && r.intent.outcome != null
+        }
+        return Triple(buyer, seller, b)
+    }
+
+    /** More coins come in and the API shows the grown amount. */
+    private fun grow(to: Long = grown) {
+        ledger.fund(BigInteger.valueOf(escrowPlan(to, "seller").first - funds))
+        ledger.mine(12)
+        viewAmount = to
+    }
+
+    @Test
+    fun growthBeforePaidMovesTheBuyersBoundUpAndThePriorIsDroppedOnceThePartyTookTheNewRelease() = runBlocking {
+        val (buyer, _, b) = standingCosign()
+        grow()
+        until("rebound") { buyer.record()!!.releaseBoundAtomic == grown.toString() }
+        val r = buyer.record()!!
+        assertTrue(r.releaseRebound)
+        assertFalse(r.releaseRebindRefused)
+        until("the party took the rebound release (prior dropped)") { buyer.record()!!.releasePrior == null }
+        until("the grown amount shows") { b.status.value.amountAtomic == BigInteger.valueOf(grown) }
+        assertNull(b.status.value.refusal)
+        // "I've paid" at the grown amount is taken; at the old one it is refused.
+        val old = runCatching { b.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
+        assertTrue("old total refused: $old", old is EscrowRunRefused)
+        b.act(EscrowRunAction.Paid(fiatCentsOf(BigInteger.valueOf(grown), rate)))
+        assertEquals(grown.toString(), buyer.record()!!.acceptedAtomic)
+    }
+
+    @Test
+    fun theRebindIsUpwardOnlyALowerAmountIsRefusedAndTheBoundKept() = runBlocking {
+        val (buyer, _, b) = standingCosign()
+        grow()
+        until("rebound") { buyer.record()!!.releaseBoundAtomic == grown.toString() }
+        until("prior dropped") { buyer.record()!!.releasePrior == null }
+        viewAmount = take + take / 2 // the API lowers it: within range, but below the bound
+        until("refused") { b.status.value.refusal == "amount-changed" }
+        delay(300)
+        assertEquals(grown.toString(), buyer.record()!!.releaseBoundAtomic)
+        assertNull(buyer.record()!!.releasePrior)
+    }
+
+    @Test
+    fun noRebindOnceTheBuyerKnowsOfPaid() = runBlocking {
+        val (buyer, _, b) = standingCosign()
+        paidAt = iso // the API shows paid (not this device's tap): the trade no longer grows on this device
+        delay(300)
+        grow()
+        until("refused") { b.status.value.refusal != null }
+        delay(400)
+        val r = buyer.record()!!
+        assertEquals(take.toString(), r.releaseBoundAtomic)
+        assertNull(r.releasePrior)
+        assertFalse(r.releaseRebound)
+    }
+
+    @Test
+    fun noRebindOutsideSecured() = runBlocking {
+        val (buyer, _, b) = standingCosign()
+        state = "settling"
+        settling = "release"
+        grow()
+        delay(800)
+        val r = buyer.record()!!
+        assertEquals(take.toString(), r.releaseBoundAtomic)
+        assertNull(r.releasePrior)
+        assertFalse(r.releaseRebound)
+        assertNotEquals(BigInteger.valueOf(grown), b.status.value.amountAtomic)
+    }
+
+    @Test
+    fun aRebindThePartyRefusedShowsNoSumTakesNoTapAndSaysTheAmountChanged() = runBlocking {
+        val (buyer, _, _) = standingCosign()
+        buyer.runtime.closeAll()
+        // As saved after the party refused the rebound release ("already signed" for the earlier one).
+        val r = buyer.record()!!
+        EscrowRunStore(buyer.vault).save(
+            r.copy(
+                releasePrior = ReleasePriorRecord(take.toString(), r.intent!!.outcome!!),
+                releaseBoundAtomic = grown.toString(),
+                releaseRebound = true,
+                releaseRebindRefused = true,
+            ),
+        )
+        val b = buyer.restart()
+        until("refused") { b.status.value.refusal == "amount-changed" }
+        assertNull(b.status.value.amountAtomic)
+        val tap = runCatching { b.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
+        assertEquals("amount-changed", (tap as? EscrowRunRefused)?.reason)
+        assertNull(buyer.record()!!.acceptedAtomic)
     }
 
     // ── the after-refund pay form's target (web loadAfterRefund, review p4t22 M2) ──
