@@ -87,6 +87,7 @@ class LiveQuoteFlowTest {
         const val W2 = "1f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d"
         const val W3 = "2f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d"
         val ADDRESS = "4" + "A".repeat(94)
+        const val NOW = 1_764_547_200_000L
     }
 
     private fun b(v: Long): BigInteger = BigInteger.valueOf(v)
@@ -290,6 +291,16 @@ class LiveQuoteFlowTest {
         override suspend fun wallets() = wallets.also { calls += "wallets" }
         override suspend fun preview(offerId: String, amountAtomic: String, walletId: String): LienPreviewDto =
             preview(walletId).also { calls += "preview $amountAtomic $walletId" }
+        var onBlock: suspend (String) -> Unit = {}
+        var onBlockNote: suspend (String, String) -> Unit = { _, _ -> }
+        override suspend fun block(tradeTag: String) {
+            calls += "block $tradeTag"
+            onBlock(tradeTag)
+        }
+        override suspend fun blockNote(tradeTag: String, text: String) {
+            calls += "note $tradeTag $text"
+            onBlockNote(tradeTag, text)
+        }
     }
 
     /** Records answering every check with [check] (a fake WalletRecords). */
@@ -307,7 +318,9 @@ class LiveQuoteFlowTest {
         refreshMs: Long = 3_600_000,
         siteRefreshMs: Long = 3_600_000,
         draft: QuoteDraft? = null,
-    ) = LiveQuoteViewModel(api, adSide, "ZELLE", "USD", OFFER, signedIn, records, scope, refreshMs, siteRefreshMs, draft)
+        pendingTakes: com.x2f.demo.core.state.PendingTakes = com.x2f.demo.core.state.NoPendingTakes,
+        now: () -> Long = { NOW },
+    ) = LiveQuoteViewModel(api, adSide, "ZELLE", "USD", OFFER, signedIn, records, scope, refreshMs, siteRefreshMs, draft, pendingTakes, now)
 
     private fun awaitTrue(what: String, ok: () -> Boolean) = runBlocking {
         try {
@@ -930,7 +943,232 @@ class LiveQuoteFlowTest {
         assertEquals("fiat", badUnit.state.value.unit)
     }
 
+    // --- the pending take (pendingTake.ts, Quote.tsx resumeHref / resume effect) -------------------
+
+    /** An in-memory vault (the Keystore's place) shared by every quote that uses it, as across process death. */
+    private class MemTakeVault : com.x2f.demo.core.state.PendingTakeVault {
+        val map = java.util.concurrent.ConcurrentHashMap<String, String>()
+        override fun read(key: String): String? = map[key]
+        override fun write(key: String, value: String) { map[key] = value }
+        override fun remove(key: String) { map.remove(key) }
+    }
+
+    private fun takes(v: MemTakeVault) = com.x2f.demo.core.state.VaultPendingTakes(v, Dispatchers.Unconfined)
+
+    /** Sends a signed-out quote for [text] away (Trade signed out) and answers the draft it hands on. */
+    private fun sentAway(vault: MemTakeVault, text: String = "412.50", api: FakeApi = FakeApi()): QuoteDraft {
+        val out = CompletableDeferred<QuoteDraft>()
+        val vm = vm(api, signedIn = false, pendingTakes = takes(vault))
+        vm.setText(text)
+        vm.sendAway { out.complete(it) }
+        return runBlocking { withTimeout(5_000) { out.await() } }
+    }
+
+    @Test
+    fun pending_tradeSignedOut_recordsTheOfferAndAmount_andTheDraftCarriesTheNonce_notTheSameQuote() {
+        val vault = MemTakeVault()
+        val d = sentAway(vault)
+        assertEquals(OFFER, d.offerId)
+        assertEquals("412.50", d.text)
+        assertEquals(32, d.resume!!.length)
+        val stored = vault.map[com.x2f.demo.core.state.PENDING_TAKE_KEY]!!
+        assertTrue(stored.contains("\"offerId\":\"$OFFER\""))
+        assertTrue(stored.contains("\"nonce\":\"${d.resume}\""))
+        assertTrue(stored.contains("\"expiresAt\":${NOW + com.x2f.demo.core.state.PENDING_TAKE_MS}"))
+        // No address, no wallet in the marker.
+        assertFalse(stored.contains(ADDRESS))
+        assertFalse(stored.contains(W1))
+    }
+
+    @Test
+    fun pending_backSignedIn_withOneUsableWallet_reShowsTheQuote_picksIt_andNeverTakes() {
+        val vault = MemTakeVault()
+        val d = sentAway(vault)
+        val api = FakeApi()
+        api.wallets = listOf(wallet(W2), wallet(W1, usable = false))
+        // A fresh view model from the saved draft, as after a log in (or process death on the way).
+        val vm = vm(api, draft = d, pendingTakes = takes(vault))
+        awaitTrue("back") { vm.state.value.back }
+        assertEquals(W2, vm.state.value.picked)
+        assertTrue(vm.view().backLine)
+        assertNull(vm.state.value.resume)
+        assertNull(vm.draft().resume)
+        assertNull("the marker counts once", vault.map[com.x2f.demo.core.state.PENDING_TAKE_KEY])
+        // Nothing is taken: the quote only offers Trade again, at the price now.
+        assertTrue(api.calls.none { it.startsWith("take") })
+        awaitTrue("take quote") { vm.view().takeQuote != null }
+        assertEquals(W2, vm.view().takeQuote!!.walletId)
+    }
+
+    @Test
+    fun pending_resume_reChecksTheWalletsAgainstThisDevicesRecords_aSwappedOneIsNeverPicked() {
+        val vault = MemTakeVault()
+        val d = sentAway(vault)
+        val api = FakeApi()
+        api.wallets = listOf(wallet(W1, isDefault = true), wallet(W2))
+        // W1 names another address than the one typed here (a swap or a look-alike): dropped before the pick.
+        val vm = vm(api, draft = d, pendingTakes = takes(vault), records = recordsOf(RecordCheck { id, _ -> id != W1 }))
+        awaitTrue("back") { vm.state.value.back }
+        assertEquals(W2, vm.state.value.picked)
+        assertTrue(vm.view().addressSwapped)
+        assertTrue(vm.view().usable.none { it.id == W1 })
+    }
+
+    @Test
+    fun pending_resume_withTwoUsableWallets_picksNothingForThem() {
+        val vault = MemTakeVault()
+        val d = sentAway(vault)
+        val vm = vm(FakeApi(), draft = d, pendingTakes = takes(vault))
+        awaitTrue("back") { vm.state.value.back }
+        assertNull(vm.state.value.picked)
+    }
+
+    @Test
+    fun pending_aChangedAmount_orAnotherNonce_isAPlainQuote_andTheMarkerIsStillCleared() {
+        val vault = MemTakeVault()
+        val d = sentAway(vault)
+        val vm = vm(FakeApi(), draft = d.copy(text = "412.51"), pendingTakes = takes(vault))
+        awaitTrue("read") { vault.map.isEmpty() }
+        awaitTrue("wallets") { vm.state.value.wallets is QuoteLoad.Ready }
+        assertFalse(vm.state.value.back)
+        val vault2 = MemTakeVault()
+        val d2 = sentAway(vault2)
+        val crafted = vm(FakeApi(), draft = d2.copy(resume = "0".repeat(32)), pendingTakes = takes(vault2))
+        awaitTrue("read") { vault2.map.isEmpty() }
+        assertFalse(crafted.state.value.back)
+    }
+
+    @Test
+    fun pending_afterThirtyMinutes_isAPlainQuote() {
+        val vault = MemTakeVault()
+        val d = sentAway(vault)
+        val vm = vm(FakeApi(), draft = d, pendingTakes = takes(vault), now = { NOW + com.x2f.demo.core.state.PENDING_TAKE_MS })
+        awaitTrue("read") { vault.map.isEmpty() }
+        assertFalse(vm.state.value.back)
+    }
+
+    @Test
+    fun pending_isReadOnlySignedIn_andOnlyOnceTheWalletsAndTheQuoteStand() {
+        val vault = MemTakeVault()
+        val d = sentAway(vault)
+        // Still signed out (back without logging in): the marker waits.
+        val out = vm(FakeApi(), signedIn = false, draft = d, pendingTakes = takes(vault))
+        awaitTrue("market") { out.state.value.market is QuoteLoad.Ready && out.state.value.offer is QuoteLoad.Ready }
+        assertNotNull(vault.map[com.x2f.demo.core.state.PENDING_TAKE_KEY])
+        assertEquals(d.resume, out.draft().resume)
+        // The wallets cannot be read: nothing is read either.
+        val api = FakeApi()
+        api.wallets = listOf(wallet(W1).copy(address = null))
+        val failed = vm(api, draft = d, pendingTakes = takes(vault))
+        awaitTrue("wallets") { failed.state.value.wallets is QuoteLoad.Failed }
+        assertNotNull(vault.map[com.x2f.demo.core.state.PENDING_TAKE_KEY])
+        assertFalse(failed.state.value.back)
+        // The price is down (no quote): nothing is read.
+        val down = FakeApi()
+        down.price = { throw IllegalStateException("503") }
+        down.offers = emptyList()
+        val gone = vm(down, draft = d, pendingTakes = takes(vault))
+        awaitTrue("wallets") { gone.state.value.wallets is QuoteLoad.Ready && gone.state.value.offer is QuoteLoad.Ready }
+        assertNotNull(vault.map[com.x2f.demo.core.state.PENDING_TAKE_KEY])
+    }
+
+    @Test
+    fun pending_aRefusalHidesTheBackLine() {
+        val vault = MemTakeVault()
+        val vm = vm(FakeApi(), draft = sentAway(vault), pendingTakes = takes(vault))
+        awaitTrue("back") { vm.state.value.back }
+        vm.takeRefused("price-changed")
+        assertFalse(vm.view().backLine)
+    }
+
+    // --- Block <poster> (BlockAction.tsx, Quote.tsx blockedPoster) ---------------------------------
+
+    @Test
+    fun block_asksFirst_thenBlocks_andTradeStaysOffForThisOffer_acrossARecreation() {
+        val api = FakeApi()
+        val vm = vm(api)
+        vm.setText("412.50")
+        awaitTrue("take quote") { vm.view().takeQuote != null }
+        vm.block("")
+        assertTrue("never without the question", api.calls.none { it.startsWith("block") })
+        vm.askBlock()
+        vm.block("  ")
+        awaitTrue("done") { vm.state.value.block is com.x2f.demo.core.state.BlockUi.Done }
+        assertEquals(com.x2f.demo.core.state.BlockUi.Done(noteFailed = false), vm.state.value.block)
+        assertTrue(api.calls.contains("block satoshi_ghost"))
+        assertTrue("a blank note is not sent", api.calls.none { it.startsWith("note") })
+        assertTrue(vm.state.value.blockedPoster)
+        assertFalse(vm.view().canTrade)
+        assertNull(vm.view().takeQuote)
+        val again = vm(FakeApi(), draft = vm.draft())
+        again.setText("412.50")
+        awaitTrue("quote") { again.view().ok != null && again.view().pickedWallet != null }
+        assertFalse(again.view().canTrade)
+    }
+
+    @Test
+    fun block_aFailedNote_stillBlocks_andSaysTheNoteWasNotSaved() {
+        val api = FakeApi()
+        api.onBlockNote = { _, _ -> throw IllegalStateException("500") }
+        val vm = vm(api)
+        awaitTrue("offer") { vm.view().offer != null }
+        vm.askBlock()
+        vm.block("scammer")
+        awaitTrue("done") { vm.state.value.block is com.x2f.demo.core.state.BlockUi.Done }
+        assertEquals(com.x2f.demo.core.state.BlockUi.Done(noteFailed = true), vm.state.value.block)
+        assertTrue(api.calls.contains("note satoshi_ghost scammer"))
+        assertTrue(vm.state.value.blockedPoster)
+    }
+
+    @Test
+    fun block_aRefusal_orAFailure_leavesTheOfferTakeable() {
+        for ((status, want) in listOf(404 to com.x2f.demo.core.state.BlockUi.Refused, 400 to com.x2f.demo.core.state.BlockUi.Refused, 500 to com.x2f.demo.core.state.BlockUi.Failed)) {
+            val api = FakeApi()
+            api.onBlock = { throw AddWalletTest.refusal(status, "x") }
+            val vm = vm(api)
+            awaitTrue("offer") { vm.view().offer != null }
+            vm.askBlock()
+            vm.block("")
+            awaitTrue("answer") { vm.state.value.block == want }
+            assertFalse(vm.state.value.blockedPoster)
+        }
+        assertFalse(com.x2f.demo.core.state.blockRefused(IllegalStateException("network")))
+    }
+
+    @Test
+    fun block_isOfferedOnlyToASignedInTraderForSomeoneElsesOffer() {
+        assertTrue(com.x2f.demo.core.state.blockOffered(true, "me", "satoshi_ghost"))
+        assertFalse(com.x2f.demo.core.state.blockOffered(false, "me", "satoshi_ghost"))
+        assertFalse(com.x2f.demo.core.state.blockOffered(true, null, "satoshi_ghost"))
+        assertFalse(com.x2f.demo.core.state.blockOffered(true, "satoshi_ghost", "satoshi_ghost"))
+    }
+
+    @Test
+    fun block_endpoints_postTheTradeTag_andPutTheNote() = runBlocking {
+        val api = api().asLiveQuoteApi()
+        api.block("satoshi_ghost")
+        api.blockNote("satoshi_ghost", "why")
+        api.blockNote("satoshi_ghost", " ")
+        assertTrue(requests.contains("POST /v1/account/blocks?"))
+        assertTrue(requests.contains("PUT /v1/account/blocks/satoshi_ghost/note?"))
+        assertTrue(bodies.contains("""{"tradeTag":"satoshi_ghost"}"""))
+        assertTrue(bodies.contains("""{"note":"why"}"""))
+        assertTrue(bodies.contains("""{"note":null}"""))
+    }
+
+    @Test
+    fun signIn_returnsToTheQuoteItLeft_elseBrowse() {
+        val r = com.x2f.demo.model.DemoRoute.entries
+        val quote = com.x2f.demo.model.DemoRoute.LIVE_QUOTE
+        val browse = com.x2f.demo.model.DemoRoute.BROWSE
+        val login = com.x2f.demo.model.DemoRoute.LOGIN
+        assertEquals(listOf(browse, quote), com.x2f.demo.core.state.backStackAfterSignIn(listOf(browse, quote, login, com.x2f.demo.model.DemoRoute.RECOVERY_CODE)))
+        assertEquals(listOf(browse), com.x2f.demo.core.state.backStackAfterSignIn(listOf(com.x2f.demo.model.DemoRoute.LANDING, login)))
+        assertTrue(r.isNotEmpty())
+    }
+
     private val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    private val bodies: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
     private fun api(
         price: Pair<HttpStatusCode, String> = HttpStatusCode.OK to """{"currency":"USD","centsPerXmr":"33000","exponent":2,"at":"2026-12-01T00:00:00.000Z","usdCentsPerXmr":"33000"}""",
@@ -939,6 +1177,7 @@ class LiveQuoteFlowTest {
         trader = X2fSite(baseUrlProvider = { "https://x2f.example" }),
         engine = MockEngine { req ->
             requests += "${req.method.value} ${req.url.encodedPath}?${req.url.encodedQuery}"
+            (req.body as? io.ktor.http.content.TextContent)?.let { bodies += it.text }
             val (status, body) = when (req.url.encodedPath) {
                 "/v1/price" -> price
                 "/v1/methods" -> HttpStatusCode.OK to """{"live":[{"id":"ZELLE","name":"Zelle","giftCard":false}],"all":[]}"""
@@ -946,6 +1185,8 @@ class LiveQuoteFlowTest {
                 "/v1/account/liens/preview" -> HttpStatusCode.OK to """{"lienRecoveryAtomic":"0","feeOwedAtomic":"5"}"""
                 "/v1/offers" -> HttpStatusCode.OK to """[{"id":"$OFFER","poster":{"tradeTag":"satoshi_ghost","completedTrades":3,"online":true,"lastSeenAt":null,"typicalMinutes":null,"positivePct":null,"badges":[],"stage":"graduated"},"currency":"USD","rate":"33000","pricing":{"mode":"market","marginBps":0},"amountUnit":"fiat","minAtomic":null,"maxAtomic":null,"minFiatCents":"5000","maxFiatCents":"150000","minTrades":null,"tiers":[],"methods":[{"methodId":"ZELLE","adjustBps":0}]}]"""
                 "/v1/offers/$OFFER/take" -> take
+                "/v1/account/blocks" -> HttpStatusCode.Created to """{"ok":true}"""
+                "/v1/account/blocks/satoshi_ghost/note" -> HttpStatusCode.OK to """{"note":null}"""
                 else -> HttpStatusCode.NotFound to """{"error":"not-found"}"""
             }
             respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))

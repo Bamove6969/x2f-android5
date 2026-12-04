@@ -91,7 +91,7 @@ fun marketOf(dto: PriceDto, currency: String): MarketNow {
     val usd = dto.usdCentsPerXmr?.let { u -> u.takeIf { FIGURE.matches(it) }?.let(::BigInteger) ?: throw IllegalArgumentException("price.usdCentsPerXmr") }
     // api.ts: `Date.parse(at)` must read a time (the route sends an ISO instant).
     require(runCatching { OffsetDateTime.parse(dto.at) }.isSuccess) { "price.at" }
-    return MarketNow(cents, dto.exponent, usd)
+    return MarketNow(cents, dto.exponent, usd, dto.at)
 }
 
 /** 503 `price-unavailable` is no price now (the feed is down), not a failure (api.ts `fetchMarket`). */
@@ -251,10 +251,12 @@ data class TradeGate(
     /** The figure accepted with the tap: 0 none, null while unknown (Trade waits, fails closed). */
     val lienAccepted: BigInteger?,
     val feeOwedAccepted: BigInteger?,
+    /** The person blocked the poster from this quote (Task 37): the offer is gone for them. */
+    val blockedPoster: Boolean = false,
 )
 
 fun canTrade(g: TradeGate): Boolean =
-    !g.tradingPaused && g.ok != null && (!g.giftCard || g.giftTermsOk) &&
+    !g.tradingPaused && g.ok != null && !g.blockedPoster && (!g.giftCard || g.giftTermsOk) &&
         (g.signedIn == false || (g.signedIn == true && g.pickedWallet != null && g.lienAccepted != null && g.feeOwedAccepted != null))
 
 /**

@@ -143,7 +143,13 @@ data class QuoteOffer(
 )
 
 /** `GET /v1/price`: the market price in minor units, the currency's ISO 4217 exponent, and the same XMR in US cents. */
-data class MarketNow(val centsPerXmr: BigInteger, val exponent: Int, val usdCentsPerXmr: BigInteger?)
+data class MarketNow(
+    val centsPerXmr: BigInteger,
+    val exponent: Int,
+    val usdCentsPerXmr: BigInteger?,
+    /** The feed's ISO time (the bands card's "updated HH:MM UTC"); null when not known. */
+    val at: String? = null,
+)
 
 /** quoteModel.ts `Quote`. Every variant past [PriceUnavailable] and [OpensAt] carries the rate it priced at. */
 sealed interface Quote {

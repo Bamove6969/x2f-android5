@@ -39,6 +39,12 @@ interface LiveQuoteApi {
     suspend fun site(): JsonElement
     suspend fun wallets(): List<WalletDto>
     suspend fun preview(offerId: String, amountAtomic: String, walletId: String): LienPreviewDto
+
+    /** `POST /v1/account/blocks` (blockApi.ts `blockTrader`). */
+    suspend fun block(tradeTag: String)
+
+    /** `PUT /v1/account/blocks/:tradeTag/note` (blockApi.ts `setBlockNote`). */
+    suspend fun blockNote(tradeTag: String, text: String)
 }
 
 fun X2fApiEndpoints.asLiveQuoteApi(): LiveQuoteApi {
@@ -50,6 +56,8 @@ fun X2fApiEndpoints.asLiveQuoteApi(): LiveQuoteApi {
         override suspend fun site() = api.market.site()
         override suspend fun wallets() = api.wallets.list()
         override suspend fun preview(offerId: String, amountAtomic: String, walletId: String) = api.liens.preview(offerId, amountAtomic, walletId)
+        override suspend fun block(tradeTag: String) = api.blocks.block(tradeTag)
+        override suspend fun blockNote(tradeTag: String, text: String) = api.blocks.setNote(tradeTag, text)
     }
 }
 
@@ -59,8 +67,20 @@ const val PRICE_REFRESH_MS = 60_000L
 /** How often the site state is read again (web api/site.ts SITE_POLL_MS: the shell's re-read). */
 const val SITE_REFRESH_MS = 60_000L
 
-/** What the person had typed and picked on a quote, kept across an Activity recreation (rememberSaveable). */
-data class QuoteDraft(val offerId: String, val text: String, val unit: String, val picked: String?)
+/**
+ * What the person had typed and picked on a quote, kept across an Activity recreation and process death
+ * (rememberSaveable): the web's quote URL (`amount`, `unit`, `wallet`, `resume`). [resume] is the pending
+ * take's nonce (PendingTake.kt), kept until the quote has read it once; [blockedPoster] is quoteKept.ts's.
+ * No address is ever in it.
+ */
+data class QuoteDraft(
+    val offerId: String,
+    val text: String,
+    val unit: String,
+    val picked: String?,
+    val resume: String? = null,
+    val blockedPoster: Boolean = false,
+)
 
 /** One read (Quote.tsx `Load`). */
 sealed interface QuoteLoad<out T> {
@@ -98,6 +118,13 @@ data class LiveQuoteState(
     val previewNonce: Int = 0,
     /** The last take's refusal as words (shown on the quote when it comes back), or null. */
     val refusal: String? = null,
+    /** Back from log in or Add a wallet with a matching pending take (quoteKept.ts `back`): "You're back". */
+    val back: Boolean = false,
+    /** The pending take's nonce while it is unread, or the one just recorded when sending the person away. */
+    val resume: String? = null,
+    /** The person blocked the poster here (quoteKept.ts `blockedPoster`): Trade stays off. */
+    val blockedPoster: Boolean = false,
+    val block: BlockUi = BlockUi.Idle,
 )
 
 /** Everything the screen shows, worked out from [LiveQuoteState] (pure: Quote.tsx's render). */
@@ -122,6 +149,8 @@ data class LiveQuoteView(
     val gate: TradeGate,
     val canTrade: Boolean,
     val takeQuote: TakeQuote?,
+    /** Quote.tsx: "You're back. Check the total, then tap Trade." while back and no refusal is shown. */
+    val backLine: Boolean,
 )
 
 fun liveQuoteViewOf(s: LiveQuoteState, adSide: String, methodId: String, signedIn: Boolean): LiveQuoteView {
@@ -150,6 +179,7 @@ fun liveQuoteViewOf(s: LiveQuoteState, adSide: String, methodId: String, signedI
         pickedWallet = picked,
         lienAccepted = lienAccepted,
         feeOwedAccepted = feeAccepted,
+        blockedPoster = s.blockedPoster,
     )
     return LiveQuoteView(
         copy = copy,
@@ -171,8 +201,23 @@ fun liveQuoteViewOf(s: LiveQuoteState, adSide: String, methodId: String, signedI
         gate = gate,
         canTrade = canTrade(gate),
         takeQuote = offer?.let { takeQuoteOf(it, gate) },
+        backLine = s.back && s.refusal == null,
     )
 }
+
+/** YOU'RE BACK (Quote.tsx). */
+const val QUOTE_BACK_LINE = "You're back. Check the total, then tap Trade."
+
+/**
+ * Quote.tsx's resume effect: a pending nonce is read only once the person is signed in, the wallets are
+ * read (and checked against this device's records: a swapped or look-alike one is already dropped) and the
+ * quote stands (the offer and the price are read).
+ */
+fun resumeReady(hasNonce: Boolean, signedIn: Boolean, s: LiveQuoteState, v: LiveQuoteView): Boolean =
+    hasNonce && signedIn && s.wallets is QuoteLoad.Ready && v.quote != null
+
+/** The wallet a matched resume picks: the one usable (listed, checked) wallet when there is exactly one. */
+fun resumePick(v: LiveQuoteView): String? = v.usable.singleOrNull()?.id
 
 /**
  * The quote for one offer ([offerId] on [adSide] ads, taken with [methodId] in [currency]). [signedIn] is
@@ -193,6 +238,8 @@ class LiveQuoteViewModel(
     private val refreshMs: Long = PRICE_REFRESH_MS,
     private val siteRefreshMs: Long = SITE_REFRESH_MS,
     draft: QuoteDraft? = null,
+    private val pendingTakes: PendingTakes = NoPendingTakes,
+    private val now: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
     private val scope: CoroutineScope = scope ?: viewModelScope
@@ -200,18 +247,33 @@ class LiveQuoteViewModel(
     private val _state = MutableStateFlow(
         LiveQuoteState(unit = quoteCopyOf(adSide).defaultUnit).let { s ->
             val d = draft?.takeIf { it.offerId == offerId } ?: return@let s
-            s.copy(text = d.text, unit = d.unit.takeIf { it == UNIT_FIAT || it == UNIT_XMR } ?: s.unit, picked = d.picked)
+            s.copy(
+                text = d.text,
+                unit = d.unit.takeIf { it == UNIT_FIAT || it == UNIT_XMR } ?: s.unit,
+                picked = d.picked,
+                resume = d.resume,
+                blockedPoster = d.blockedPoster,
+            )
         },
     )
     val state: StateFlow<LiveQuoteState> = _state.asStateFlow()
 
     /** What to keep across a recreation now. */
-    fun draft(s: LiveQuoteState = _state.value): QuoteDraft = QuoteDraft(offerId, s.text, s.unit, s.picked)
+    fun draft(s: LiveQuoteState = _state.value): QuoteDraft = QuoteDraft(offerId, s.text, s.unit, s.picked, s.resume, s.blockedPoster)
 
     private var previewJob: Job? = null
 
+    /** The nonce this quote was opened with (its draft's), read at most once ([tryResume]). */
+    private val resumeNonce: String? = _state.value.resume
+
+    /** The resume was read (or this quote sent the person away): never read again. */
+    private var resumed = false
+
     init {
-        this.scope.launch { _state.update { it.copy(offer = read { findOffer() }) } }
+        this.scope.launch {
+            _state.update { it.copy(offer = read { findOffer() }) }
+            tryResume()
+        }
         this.scope.launch { _state.update { it.copy(method = read { quoteMethodOf(api.methods(adSide, currency), methodId) }) } }
         this.scope.launch {
             // Read at start and every SITE_REFRESH_MS (the web shell's re-read). Until an answer: nothing is
@@ -275,6 +337,7 @@ class LiveQuoteViewModel(
             }
         }
         previewIfNeeded()
+        tryResume()
     }
 
     /**
@@ -308,6 +371,101 @@ class LiveQuoteViewModel(
         }
         _state.update { it.copy(market = QuoteLoad.Ready(m)) }
         previewIfNeeded()
+        tryResume()
+    }
+
+    /**
+     * Back from log in or Add a wallet with this quote's nonce (Quote.tsx's resume effect): read once, when
+     * [resumeReady]; the nonce leaves the draft at once, and the marker is cleared whether or not it matches
+     * (PendingTakes.claim). A match only re-shows the quote ("You're back") and picks the one usable wallet:
+     * nothing is ever taken without a fresh tap.
+     */
+    private fun tryResume() {
+        if (resumed) return
+        val nonce = resumeNonce ?: return
+        val s = _state.value
+        if (!resumeReady(true, signedIn, s, view(s))) return
+        resumed = true
+        val pending = PendingTake(offerId, s.unit, s.text)
+        _state.update { it.copy(resume = null) }
+        scope.launch {
+            val matched = try {
+                pendingTakes.claim(pending, nonce, now())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!matched) return@launch
+            _state.update { st -> st.copy(back = true, picked = resumePick(view(st)) ?: st.picked) }
+            previewIfNeeded()
+        }
+    }
+
+    /**
+     * Trade signed out, a 401 from the take, or Add a wallet with no usable wallet (Quote.tsx `resumeHref`):
+     * records the pending take for this offer and amount, and hands [onSent] the draft carrying its nonce
+     * (null nonce when it could not be stored: the quote then comes back filled in, waiting for a tap). This
+     * quote never reads the nonce it recorded itself.
+     */
+    fun sendAway(onSent: (QuoteDraft) -> Unit) {
+        resumed = true
+        val s = _state.value
+        val pending = PendingTake(offerId, s.unit, s.text)
+        scope.launch {
+            val n = try {
+                pendingTakes.remember(pending, now())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            _state.update { it.copy(resume = n) }
+            onSent(draft())
+        }
+    }
+
+    /** "Block <name>": asks first (BlockAction.tsx). */
+    fun askBlock() {
+        _state.update { if (it.block is BlockUi.Busy || it.block is BlockUi.Done) it else it.copy(block = BlockUi.Asking) }
+    }
+
+    /** Cancel on the question; never while the block is in flight (review I1). */
+    fun cancelBlock() {
+        _state.update { if (it.block is BlockUi.Busy) it else it.copy(block = BlockUi.Idle) }
+    }
+
+    /**
+     * Blocks the poster, then saves [note] when it is not blank. Once the block lands Trade stays off for
+     * this offer (blockedPoster), even if only the note failed.
+     */
+    fun block(note: String) {
+        val tag = view().offer?.posterTag ?: return
+        val s = _state.value
+        if (!signedIn || s.block !is BlockUi.Asking) return
+        _state.update { it.copy(block = BlockUi.Busy) }
+        scope.launch {
+            val next = try {
+                api.block(tag)
+                var noteFailed = false
+                if (note.isNotBlank()) {
+                    noteFailed = try {
+                        api.blockNote(tag, note.take(BLOCK_NOTE_MAX))
+                        false
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        true
+                    }
+                }
+                BlockUi.Done(noteFailed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (blockRefused(e)) BlockUi.Refused else BlockUi.Failed
+            }
+            _state.update { it.copy(block = next, blockedPoster = it.blockedPoster || next is BlockUi.Done) }
+        }
     }
 
     /** Asks the price again now (Quote.tsx `refreshMarket`). */
