@@ -92,6 +92,30 @@ class EscrowAddressCheckTest {
     }
 
     @Test
+    fun theEscrowMustBeAPrimaryAddressOfTheBuildsNetwork() = runBlocking {
+        val stagenet = com.x2f.demo.core.escrow.MoneroNetwork.STAGENET
+        val mainnet = com.x2f.demo.core.escrow.MoneroNetwork.MAINNET
+        val stagenetEscrow = "5" + "J".repeat(94)
+        val r = EscrowAddressCheck.check(derived(stagenetEscrow), attestation(), confirmed(), stagenet)
+        assertEquals(stagenetEscrow, r.escrowAddress)
+        // A mainnet escrow on a stagenet build, and the reverse: refused.
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { EscrowAddressCheck.check(derived(escrow), attestation(), confirmed(), stagenet) }
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { EscrowAddressCheck.check(derived(stagenetEscrow), attestation(), confirmed(), mainnet) }
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { EscrowAddressCheck.check(derived(stagenetEscrow), attestation(), confirmed()) }
+        // Still never a subaddress or an integrated address of the build's own network.
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { EscrowAddressCheck.check(derived("7" + "J".repeat(94)), attestation(), confirmed(), stagenet) }
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { EscrowAddressCheck.check(derived("5" + "J".repeat(105)), attestation(), confirmed(), stagenet) }
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { EscrowAddressCheck.check(derived("5" + "0".repeat(94)), attestation(), confirmed(), stagenet) }
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { EscrowAddressCheck.check(derived("8" + "J".repeat(94)), attestation(), confirmed(), mainnet) }
+        // commit checks on the network it is given, and writes only then.
+        val store = LocalEscrowStore(FakeVault())
+        refused(EscrowAddressException.BAD_ESCROW_ADDRESS) { runBlocking { EscrowAddressCheck.commit(store, derived(escrow), attestation(), confirmed(), stagenet) } }
+        assertEquals(null, store.read(code))
+        assertEquals(stagenetEscrow, EscrowAddressCheck.commit(store, derived(stagenetEscrow), attestation(), confirmed(), stagenet).escrowAddress)
+        assertEquals(stagenetEscrow, store.read(code)!!.escrowAddress)
+    }
+
+    @Test
     fun everyRefusal() {
         refused(EscrowAddressException.NOT_A_TRADE) { EscrowAddressCheck.check(derived(), attestation(t = null), confirmed()) }
         refused(EscrowAddressException.NOT_A_TRADE) { EscrowAddressCheck.check(derived(), attestation(context = AttestationContext.CHAT), confirmed()) }

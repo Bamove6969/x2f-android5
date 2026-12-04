@@ -4,6 +4,7 @@ import com.x2f.demo.core.crypto.AttestationContext
 import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.crypto.ChatRole
 import com.x2f.demo.core.crypto.VerifiedAttestation
+import com.x2f.demo.core.crypto.MoneroAddressPrefixes
 import com.x2f.demo.core.crypto.isValidMoneroAddress
 
 /**
@@ -25,7 +26,7 @@ class EscrowAddressException(val code: String) : Exception(code) {
         const val WRONG_ROLE = "wrong-role"
         /** The confirmed own address is not the attested one (buyer payout / seller refund). */
         const val OWN_ADDRESS_MISMATCH = "own-address-mismatch"
-        /** Not a standard (primary) Monero address, as a 2-of-3 multisig wallet's is. */
+        /** Not a standard (primary) Monero address of the build's network, as a 2-of-3 multisig wallet's is. */
         const val BAD_ESCROW_ADDRESS = "bad-escrow-address"
         /** The escrow address is one of the attested payout, refund or lien addresses. */
         const val ESCROW_IS_PAYOUT = "escrow-is-payout"
@@ -37,8 +38,17 @@ class EscrowAddressException(val code: String) : Exception(code) {
 object EscrowAddressCheck {
     private const val STANDARD_ADDRESS_LEN = 95
 
-    /** The record to write for [derived], or throws [EscrowAddressException] with the first refusal. */
-    fun check(derived: DerivedEscrowAddress, attestation: VerifiedAttestation, confirmed: ConfirmedTradeRecord): LocalEscrowRecord {
+    /**
+     * The record to write for [derived], or throws [EscrowAddressException] with the first refusal. The escrow
+     * address must be a standard (primary) address of [network], the network the build's wallets are made for: a
+     * subaddress, an integrated address or an address of another network is [EscrowAddressException.BAD_ESCROW_ADDRESS].
+     */
+    fun check(
+        derived: DerivedEscrowAddress,
+        attestation: VerifiedAttestation,
+        confirmed: ConfirmedTradeRecord,
+        network: MoneroNetwork = MoneroNetwork.MAINNET,
+    ): LocalEscrowRecord {
         fun refuse(code: String): Nothing = throw EscrowAddressException(code)
         val terms = attestation.terms
         if (attestation.context != AttestationContext.TRADE || terms == null) refuse(EscrowAddressException.NOT_A_TRADE)
@@ -49,14 +59,15 @@ object EscrowAddressCheck {
         val attestedOwn = if (role == ChatRole.BUYER) terms.buyerPayout else terms.sellerRefund
         if (confirmed.ownAddress != attestedOwn) refuse(EscrowAddressException.OWN_ADDRESS_MISMATCH)
         val address = derived.address
-        if (address.length != STANDARD_ADDRESS_LEN || address[0] != '4' || !isValidMoneroAddress(address)) refuse(EscrowAddressException.BAD_ESCROW_ADDRESS)
+        val primary = MoneroAddressPrefixes.of(network).standard
+        if (address.length != STANDARD_ADDRESS_LEN || address[0] != primary || !isValidMoneroAddress(address, network)) refuse(EscrowAddressException.BAD_ESCROW_ADDRESS)
         val payouts = listOfNotNull(terms.buyerPayout, terms.sellerRefund, terms.lienRecovery?.address, terms.sellerLienRecovery?.address, confirmed.ownAddress)
         if (address in payouts) refuse(EscrowAddressException.ESCROW_IS_PAYOUT)
         return LocalEscrowRecord(code = confirmed.code, role = role.wire, escrowAddress = address, ownAddress = confirmed.ownAddress)
     }
 
     /**
-     * [check], then write the record, once: an existing record for the trade with the same role, escrow and
+     * [check] (on [network]), then write the record, once: an existing record for the trade with the same role, escrow and
      * own address is kept as it is (its paid / ruling marks included); one with any other is refused
      * ([EscrowAddressException.ESCROW_DIFFERS]) and nothing is written. Store failures throw
      * [LocalEscrowException].
@@ -66,8 +77,9 @@ object EscrowAddressCheck {
         derived: DerivedEscrowAddress,
         attestation: VerifiedAttestation,
         confirmed: ConfirmedTradeRecord,
+        network: MoneroNetwork = MoneroNetwork.MAINNET,
     ): LocalEscrowRecord {
-        val record = check(derived, attestation, confirmed)
+        val record = check(derived, attestation, confirmed, network)
         // The read and the write happen under the store's lock: of two commits, one writes and the other
         // sees its record (never an overwrite).
         val existing = store.putIfAbsent(record) ?: return record

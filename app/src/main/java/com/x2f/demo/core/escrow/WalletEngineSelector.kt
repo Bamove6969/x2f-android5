@@ -26,8 +26,11 @@ fun selectEscrowWalletEngine(
     nativeWalletPasswords: NativeWalletPasswords? = null,
     /** The monerod native settlement uses; null (no daemon configured yet) refuses settlement with `unsupported`. */
     nativeDaemonUri: String? = null,
-    /** PEM CA bundle for an https [nativeDaemonUri] (native OpenSSL has no CA store on Android). */
-    nativeDaemonCaFile: String? = null,
+    /**
+     * The PEM CA bundle for an https [nativeDaemonUri] (native OpenSSL has no CA store on Android), asked for on the
+     * wallet lane when a wallet first connects ([MemoCaFile]); null: none is passed.
+     */
+    nativeDaemonCaFile: (() -> String?)? = null,
     /** The network the native wallets are made for (wallet2 network_type, address tags). */
     nativeNetwork: MoneroNetwork = MoneroNetwork.MAINNET,
 ): EscrowWalletEngine = when (mode) {
@@ -45,7 +48,8 @@ fun selectEscrowWalletEngine(
 
 /**
  * The live trade room's wallet engine: native wallet2 on the build's [daemon] (X2F's node proxy and network, web
- * workerConfig). [caFile] is asked only for an https daemon (the platform CAs for OpenSSL, [SystemCaBundle]).
+ * workerConfig). [caFile] is asked only for an https daemon (the platform CAs for OpenSSL, [SystemCaBundle]), and only
+ * when a wallet first connects, on the wallet lane ([MemoCaFile]: kept once made, made again after a failure).
  * Without a [daemon] the wallets are still made (setup needs no daemon) but every settlement call refuses with
  * `unsupported` before any native call; the escrow party does not run then anyway ([com.x2f.demo.core.state.LiveTradeConfig.escrowRunnable]).
  */
@@ -59,6 +63,8 @@ fun selectLiveEscrowWalletEngine(
     nativeBridge = bridge,
     nativeWalletPasswords = passwords,
     nativeDaemonUri = daemon?.uri,
-    nativeDaemonCaFile = if (daemon != null && daemon.uri.startsWith("https://")) caFile() else null,
+    // Not made here (this runs on whatever thread first asks for the engine, often the main one): the first
+    // connect makes it on the wallet lane, keeps it once made, and makes it again after a failure.
+    nativeDaemonCaFile = if (daemon != null && daemon.uri.startsWith("https://")) MemoCaFile(caFile) else null,
     nativeNetwork = daemon?.network ?: MoneroNetwork.MAINNET,
 )

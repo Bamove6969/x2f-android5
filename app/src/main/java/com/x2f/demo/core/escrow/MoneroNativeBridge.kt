@@ -54,6 +54,7 @@ sealed interface NativeCallResult {
  * | [outgoingTransfers] | `count`, then `txHash`, `height` (`""` in the pool), `spentAtomic`, `feeAtomic` (`""` when unknown) per tx (v4) |
  * | [txKey] | `txKeyHex` (v4, wallet2 `get_tx_key`: main key + additional keys, `""` when this wallet stores none) |
  * | [checkTxKey] | `inPool` (`0`/`1`), `feeAtomic`, then `received` per address in order (v4, wallet2 `check_tx_key_helper` over the daemon's copy of the tx) |
+ * | [daemonInfo] | `nettype` (`mainnet` / `stagenet` / `testnet` / `fakechain`), `mainnet`, `testnet`, `stagenet` (`0`/`1`) (v5, monerod `/get_info`) |
  *
  * Contract v2: the first argument of the multisig calls (`tradeCode` in the v1 names) is the id of a wallet
  * opened with [walletCreate] or [walletOpen]; the native side holds that wallet and its password in memory until
@@ -201,6 +202,15 @@ interface MoneroNativeBridge {
      * when it cannot be read, `BAD_ARGUMENT` for a key, address or additional-key count that does not fit.
      */
     fun checkTxKey(walletId: String, txHash: String, txKeyHex: String, addresses: List<String>): NativeCallResult = v4Missing()
+
+    // ── contract v5: the daemon's network ([NativeMultisigSession] connect) ───────────────────────────────
+    // The default refuses, so a session on a bridge written against v4 never connects (fail closed).
+
+    /**
+     * monerod `/get_info` through the connected wallet (the node proxy allows it): the daemon's network, read at
+     * connect and checked against the wallet's. `DAEMON_UNAVAILABLE` when no daemon is connected or it gives no OK answer.
+     */
+    fun daemonInfo(walletId: String): NativeCallResult = v5Missing()
 }
 
 private fun v2Missing(): NativeCallResult =
@@ -211,6 +221,9 @@ private fun v3Missing(): NativeCallResult =
 
 private fun v4Missing(): NativeCallResult =
     NativeCallResult.Err(NATIVE_ERR_NOT_BUILT, "bridge implements JNI contract v3 or older (no tx-key proofs)")
+
+private fun v5Missing(): NativeCallResult =
+    NativeCallResult.Err(NATIVE_ERR_NOT_BUILT, "bridge implements JNI contract v4 or older (no daemon network read)")
 
 /** Network fee bound X2F applies to every escrow tx (`MAX_NETWORK_FEE`, 0.01 XMR). */
 const val MAX_NETWORK_FEE_ATOMIC = 10_000_000_000L
@@ -408,9 +421,10 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
 
     /**
      * Must equal `X2F_MONERO_CONTRACT_VERSION` in `x2f_monero_jni.cpp`. v2 added the multisig session calls, v3 the
-     * settlement calls (and real describe / sign), v4 the tx-key proof reads (outgoing, get_tx_key, check_tx_key).
+     * settlement calls (and real describe / sign), v4 the tx-key proof reads (outgoing, get_tx_key, check_tx_key), v5
+     * the daemon network read (get_info) every connect checks.
      */
-    const val CONTRACT_VERSION = 4
+    const val CONTRACT_VERSION = 5
 
     private val state: NativeLoadState by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { load() }
 
@@ -505,6 +519,8 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
 
     override fun checkTxKey(walletId: String, txHash: String, txKeyHex: String, addresses: List<String>): NativeCallResult =
         call { nativeCheckTxKey(walletId, txHash, txKeyHex, addresses.toTypedArray()) }
+
+    override fun daemonInfo(walletId: String): NativeCallResult = call { nativeDaemonInfo(walletId) }
 
     private fun load(): NativeLoadState = try {
         System.loadLibrary(LIBRARY_NAME)
@@ -625,6 +641,9 @@ object JniMoneroNativeBridge : MoneroNativeBridge {
 
     @JvmStatic
     private external fun nativeCheckTxKey(walletId: String, txHash: String, txKeyHex: String, addresses: Array<String>): Array<String?>?
+
+    @JvmStatic
+    private external fun nativeDaemonInfo(walletId: String): Array<String?>?
 
     @JvmStatic
     private external fun nativeSignMultisigTxHex(

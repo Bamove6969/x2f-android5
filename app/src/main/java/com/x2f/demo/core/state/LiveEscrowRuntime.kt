@@ -22,6 +22,7 @@ import com.x2f.demo.core.escrow.EscrowWalletEngine
 import com.x2f.demo.core.escrow.Funds
 import com.x2f.demo.core.escrow.LocalEscrowException
 import com.x2f.demo.core.escrow.LocalEscrowStore
+import com.x2f.demo.core.escrow.MoneroNetwork
 import com.x2f.demo.core.escrow.Outcome
 import com.x2f.demo.core.escrow.PaidPayload
 import com.x2f.demo.core.escrow.PartyError
@@ -272,6 +273,8 @@ class EscrowRuntimeDeps(
     val transports: EscrowTransportFactory,
     val modSigningPublicHex: String,
     val feeWallets: FeeWallets,
+    /** The network the build's wallets are made for (`-Px2f.moneroNetwork`): the derived escrow address must be its primary address. */
+    val network: MoneroNetwork,
     val pollMs: Long = 5_000,
     val rulingPollMs: Long = 30_000,
     val partyResendMs: Long = 3_000,
@@ -295,6 +298,9 @@ class EscrowRuntimeDeps(
  * ([TradeEscrowStarter]). Runs live in children of [scope].
  */
 class LiveEscrowRuntime(private val deps: EscrowRuntimeDeps, private val scope: CoroutineScope) : EscrowRunSource {
+    /** The network the runs check escrow addresses against ([EscrowRuntimeDeps.network]). */
+    val network: MoneroNetwork get() = deps.network
+
     private val lock = Mutex()
 
     /**
@@ -729,7 +735,7 @@ class TradeEscrowRun internal constructor(
     private suspend fun commitAddress(address: DerivedEscrowAddress) {
         val a = attested ?: return
         try {
-            EscrowAddressCheck.commit(deps.localStore, address, a, confirmed)
+            EscrowAddressCheck.commit(deps.localStore, address, a, confirmed, deps.network)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

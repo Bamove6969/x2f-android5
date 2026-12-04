@@ -23,6 +23,30 @@ Output APK: `app/build/outputs/apk/debug/app-debug.apk` (`minSdk 26`, `targetSdk
 
 > **Note:** This is an offline interactive UI/UX demo running on local fixture data (no live server, wallet, or credential calls).
 
+### Live escrow build properties
+
+The live trade room's escrow (the 2-of-3 party, as the web's escrow worker) runs only in a build given all of these
+`-P` properties, the Android side of the web's `VITE_*` worker config. Each is checked when Gradle configures the
+build (a value off its pattern fails the build) and again by the app. Every missing or refused value fails closed:
+without the moderation key or X2F's wallets no live room opens ("Unconfigured build"); without a relay, node proxy
+or network the room opens but no escrow party runs, and every live trade's escrow shows "Escrow stopped / The escrow
+can't be set up on this device" (the web's `RUNTIME_FAILED`) with "I've paid", Release and the payout confirmation
+refused.
+
+| Property | Web | Value |
+| --- | --- | --- |
+| `x2f.modSigningPublic` | `VITE_MOD_SIGNING_PUBLIC` | The moderation Ed25519 public key, 64 lower-case hex. |
+| `x2f.feeWallet`, `x2f.payrollWallet` | `VITE_FEE_WALLET`, `VITE_PAYROLL_WALLET` | X2F's fee and payroll wallets. |
+| `x2f.relayUrl` | `VITE_RELAY_URL` | The escrow relay: `wss://host[:port][/path]` only. |
+| `x2f.nodeProxyUrl` | `VITE_NODE_PROXY_URL` | X2F's node proxy (`apps/node-proxy`), the only Monero daemon the escrow wallets use: a bare origin, `https://host[:port]`, or `http://` only to `localhost` or a `127.x.x.x` literal (local testing). No path, query, user info or `.onion`. With https, the wallets verify it against the device's system CAs (never user-installed ones). |
+| `x2f.moneroNetwork` | `VITE_MONERO_NETWORK` | `mainnet` or `stagenet` (the web's `regtest` is refused). The wallets are made for it, addresses are checked against its prefixes (mainnet `4`/`8`, stagenet `5`/`7`), and at every connect the daemon must report the same network (`get_info`), or nothing is read from or sent to it. |
+
+```bash
+ANDROID_HOME=/path/to/android-sdk gradle assembleDebug -Px2f.nativeMonero=true \
+  -Px2f.modSigningPublic=<64 hex> -Px2f.feeWallet=<address> -Px2f.payrollWallet=<address> \
+  -Px2f.relayUrl=wss://relay.example -Px2f.nodeProxyUrl=https://node.example -Px2f.moneroNetwork=stagenet
+```
+
 ## Live sign-up and sign-in (staging)
 
 Turn on live mode in **Settings** and set the server URL. Then **Sign in** (`LOGIN`) and **Create account** (`SETUP_USERNAME`) talk to that server

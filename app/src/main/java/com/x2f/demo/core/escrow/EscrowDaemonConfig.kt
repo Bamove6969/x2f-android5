@@ -33,12 +33,22 @@ class EscrowDaemonConfig private constructor(
         /** The web's VITE_MONERO_NETWORK values an app build runs on. */
         private val NETWORKS = mapOf("mainnet" to MoneroNetwork.MAINNET, "stagenet" to MoneroNetwork.STAGENET)
 
+        /** The network [value] names exactly (`mainnet` or `stagenet`), or null. */
+        fun networkOf(value: String): MoneroNetwork? = NETWORKS[value]
+
+        /**
+         * The build's network (`-Px2f.moneroNetwork`) for address entry outside the escrow party (the payout wallet
+         * form); mainnet when the build names none. The escrow party itself never defaults: it needs [parse].
+         */
+        fun buildNetwork(value: String = com.x2f.demo.BuildConfig.X2F_MONERO_NETWORK): MoneroNetwork =
+            networkOf(value.trim()) ?: MoneroNetwork.MAINNET
+
         /**
          * The config for [nodeProxyUrl] and [network] (build values), or null when either is missing or refused.
          * Both are taken exactly as given: a value with spaces, another case or a path is refused, not repaired.
          */
         fun parse(nodeProxyUrl: String, network: String): EscrowDaemonConfig? {
-            val net = NETWORKS[network] ?: return null
+            val net = networkOf(network) ?: return null
             if (!isDaemonAddress(nodeProxyUrl)) return null
             return EscrowDaemonConfig(nodeProxyUrl, net)
         }

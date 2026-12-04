@@ -46,6 +46,8 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         var threshold: Int = 0,
         var signers: List<String> = emptyList(),
         var connected: Boolean = false,
+        /** The network code the wallet was created or opened with. */
+        val net: Int = 0,
         var exports: Int = 0,
         val importedFrom: MutableSet<String> = mutableSetOf(),
         val signedSets: MutableSet<String> = mutableSetOf(),
@@ -124,7 +126,7 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         createdNetworks += networkType
         if (walletId.isEmpty() || networkType !in setOf(0, 2, 3) || password.isEmpty() || walletId in wallets) return@call err(NATIVE_ERR_BAD_ARGUMENT)
         val seed = nextSeeds.removeFirstOrNull() ?: h("seed", (counter++).toString())
-        wallets[walletId] = Wallet(seed, sha256(password))
+        wallets[walletId] = Wallet(seed, sha256(password), net = networkType)
         afterOpen?.invoke()
         openAnswer ?: if (offContractOpenAnswer) ok("extra") else ok()
     }
@@ -140,7 +142,7 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         }
         val parts = String(cacheData, Charsets.UTF_8).split('|')
         if (parts.size != 5 || parts[0] != "fakecache") return@call err(NATIVE_ERR_BAD_SAVED_SESSION, "failed to deserialize cache")
-        val w = Wallet(keysData.copyOfRange(32, 64), sha256(password))
+        val w = Wallet(keysData.copyOfRange(32, 64), sha256(password), net = networkType)
         w.multisig = parts[1] == "1"
         w.rounds = parts[2].toIntOrNull() ?: return@call err(NATIVE_ERR_BAD_SAVED_SESSION)
         w.threshold = parts[3].toIntOrNull() ?: return@call err(NATIVE_ERR_BAD_SAVED_SESSION)
@@ -290,6 +292,25 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
 
     override fun walletConnect(walletId: String, daemonAddress: String, caFile: String?): NativeCallResult = call("connect") {
         withWallet(walletId) { w -> w.connected = true; daemons += daemonAddress; caFiles += caFile; ok() }
+    }
+
+    /**
+     * The daemon's `get_info` network: `nettype`, `mainnet`, `testnet`, `stagenet`. Null (default): the connected
+     * wallet's own network (0 mainnet, 2 stagenet, 3 regtest as monerod --regtest's `fakechain`).
+     */
+    @Volatile
+    var daemonNetwork: List<String>? = null
+
+    override fun daemonInfo(walletId: String): NativeCallResult = call("daemonInfo") {
+        withWallet(walletId) { w ->
+            if (!w.connected) return@withWallet err(NATIVE_ERR_DAEMON_UNAVAILABLE, "no daemon connected")
+            val f = daemonNetwork ?: when (w.net) {
+                0 -> listOf("mainnet", "1", "0", "0")
+                2 -> listOf("stagenet", "0", "0", "1")
+                else -> listOf("fakechain", "0", "0", "0")
+            }
+            NativeCallResult.Ok(f)
+        }
     }
 
     /** Runs inside the native refresh (on the wallet thread), e.g. to block it as a hung daemon would. */

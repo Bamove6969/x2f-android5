@@ -189,8 +189,14 @@ internal fun escrowErrorText(code: String, retryable: Boolean): String = when (c
     "participants-mismatch" -> "The moderator's attestation did not verify on this device. Nothing was signed."
     "deal-mismatch" -> "The trade does not match what you confirmed. Nothing was signed."
     "bad-record" -> "This device's escrow record for the trade cannot be read. Nothing was signed. Contact support."
+    // Web SetupStatus.tsx errorSentence; the not-retryable one is also every trade's status in a build whose escrow
+    // config was refused (RUNTIME_FAILED, EscrowNotConfiguredRuns).
+    "escrow-failed" -> if (retryable) "Escrow setup stopped. Check your connection and try again." else ESCROW_CANNOT_RUN_TEXT
     else -> if (retryable) "The escrow stopped. Reopen the trade to try again." else "The escrow stopped for good. Contact support."
 }
+
+/** Web SetupStatus.tsx errorSentence for a not-retryable `escrow-failed`. */
+internal const val ESCROW_CANNOT_RUN_TEXT = "The escrow can't be set up on this device."
 
 internal fun escrowRefusalText(code: String): String = when (code) {
     "payout-not-confirmed" -> "Confirm your payout wallet first: nothing pays you until you do."
@@ -299,7 +305,7 @@ internal const val PAYOUT_NOT_CONFIRMED_TEXT = "Confirm your payout wallet on th
 /** Web SetupStatus.tsx `errorSentence` + PaidFlowSheet.tsx `stoppedText`. */
 internal fun payStoppedText(error: String?, retryable: Boolean): String {
     val sentence = when (error) {
-        "escrow-failed" -> if (retryable) "Escrow setup stopped. Check your connection and try again." else "The escrow can't be set up on this device."
+        "escrow-failed" -> if (retryable) "Escrow setup stopped. Check your connection and try again." else ESCROW_CANNOT_RUN_TEXT
         else -> null
     }
     return "${sentence ?: "The escrow stopped on this device."} Don't send any money until it runs again."
