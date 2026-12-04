@@ -46,6 +46,7 @@ class TradeRoomSmallGapsWiringTest {
     private val code = "WXYZ-2345-6789-ABCD"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     @Volatile private var funding = ""
+    @Volatile private var received = "0"
 
     @After fun tearDown() = scope.cancel()
 
@@ -69,7 +70,7 @@ class TradeRoomSmallGapsWiringTest {
                 respond(
                     """{"code":"$code","role":"seller","poster":"seller","state":"released","counterparty":{"tradeTag":"sam"},
                     "methodId":"zelle","amountAtomic":"1","fiatCents":"1","lockedRate":{"currency":"USD","centsPerXmr":"1"},
-                    "maxFiatCents":"1","receivedAtomic":"0","takenAt":"2026-10-30T00:00:00.000Z","closedAt":"2026-11-01T00:00:00.000Z",
+                    "maxFiatCents":"1","receivedAtomic":"$received","takenAt":"2026-10-30T00:00:00.000Z","closedAt":"2026-11-01T00:00:00.000Z",
                     "deleteAt":"2026-12-01T00:00:00.000Z"$funding,"serverNow":"2026-12-04T00:00:00.000Z"}""",
                     HttpStatusCode.OK, json,
                 )
@@ -96,7 +97,7 @@ class TradeRoomSmallGapsWiringTest {
     }
 
     @Test fun aRoomWhoseIntegrityCheckFailedDeletesNothing() = runBlocking {
-        funding = ""","funding":{"sellerFundsAtomic":"not-a-number"}"""
+        received = "not-a-number" // seams.ts integrityFailed (SellerFunding.kt fundingIntegrityFailed)
         val vault = TradeLocalMarksTest.FakeMarksVault()
         val marks = TradeLocalMarks(vault)
         marks.setWarned(WarnKind.RELEASE, code)

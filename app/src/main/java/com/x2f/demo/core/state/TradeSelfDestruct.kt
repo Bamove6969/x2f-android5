@@ -48,20 +48,11 @@ fun formatUtcDate(iso: String): String? {
     return "${d.dayOfMonth} ${MONTHS[d.monthValue - 1]} ${d.year}"
 }
 
-/**
- * Web seams.ts `integrityFailed`, the parts this room holds: the escrow run refused the participants or the deal, the
- * view's escrow address is not the one this device's party derived, or the amount to fund is not a plain amount.
- */
+/** Web seams.ts `integrityFailed` for the room (SellerFunding.kt [fundingIntegrityFailed]): no purge in a broken room. */
 fun roomIntegrityFailed(s: LiveTradeUiState): Boolean {
-    val run = s.escrowRun
-    if (run?.error == "participants-mismatch" || run?.error == "deal-mismatch") return true
-    val funding = s.trade?.funding ?: return false
-    val theirs = funding.escrowAddress
-    if (theirs != null && run?.escrowAddress != null && theirs != run.escrowAddress) return true
-    return !PLAIN_AMOUNT.matches(funding.sellerFundsAtomic)
+    val t = s.trade ?: return s.escrowRun?.error.let { it == "participants-mismatch" || it == "deal-mismatch" }
+    return fundingIntegrityFailed(s.escrowRun, t)
 }
-
-private val PLAIN_AMOUNT = Regex("^[0-9]{1,30}$")
 
 /**
  * Web `useSelfDestruct` for one room: [onView] with every trade view it shows. Remembers the date, and once it has

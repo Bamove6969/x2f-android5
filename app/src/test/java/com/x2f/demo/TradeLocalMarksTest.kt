@@ -257,6 +257,35 @@ class TradeLocalMarksTest {
         assertTrue(marks.purgeTradeLocally(code))
     }
 
+    private class PartyVault(val forgets: Boolean = true) : com.x2f.demo.core.escrow.SignalsVault {
+        val values = LinkedHashMap<String, String>()
+        override fun read(key: String): String? = values[key]
+        override fun contains(key: String): Boolean = values.containsKey(key)
+        override fun write(key: String, value: String) { values[key] = value }
+        override fun erase(key: String): Boolean = forgets.also { if (it) values.remove(key) }
+    }
+
+    @Test fun thePurgeDropsThisTradesFundingMarksAndNothingElseOfTheParty() = runBlocking {
+        val party = PartyVault()
+        val fund = com.x2f.demo.core.state.FundMarkStore(party)
+        fund.set(code, com.x2f.demo.core.state.FundMark.OPENED)
+        fund.set(code, com.x2f.demo.core.state.FundMark.FUNDED)
+        fund.set(other, com.x2f.demo.core.state.FundMark.OPENED)
+        party.values["escrow_run_v1_$norm"] = "escrow"
+        marks.registerLocalPurge("fund", com.x2f.demo.core.state.fundMarksDeleter(party))
+        assertTrue(marks.purgeTradeLocally(code))
+        assertEquals(setOf("x2f.fund.opened.$other", "escrow_run_v1_$norm"), party.values.keys)
+    }
+
+    @Test fun aFundingMarkThatCannotBeErasedFailsThePurge() = runBlocking {
+        val party = PartyVault(forgets = false)
+        com.x2f.demo.core.state.FundMarkStore(party).set(code, com.x2f.demo.core.state.FundMark.OPENED)
+        marks.rememberDeleteAt(code, "2026-12-01T00:00:00.000Z")
+        marks.registerLocalPurge("fund", com.x2f.demo.core.state.fundMarksDeleter(party))
+        assertFalse(marks.purgeTradeLocally(code))
+        assertEquals("2026-12-01T00:00:00.000Z", marks.deleteAtOf(code))
+    }
+
     // ── localPurge.ts: the start-up purge ────────────────────────────
 
     private class Confirm(val now: Long?, val answers: Map<String, ServerTradeAnswer>) : LocalPurgeConfirm {

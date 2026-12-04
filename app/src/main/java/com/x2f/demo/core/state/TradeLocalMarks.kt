@@ -1,5 +1,6 @@
 package com.x2f.demo.core.state
 
+import com.x2f.demo.core.escrow.SignalsVault
 import com.x2f.demo.core.network.TradeViewDto
 import com.x2f.demo.core.network.X2fApiEndpoints
 import com.x2f.demo.core.network.X2fApiException
@@ -343,6 +344,18 @@ class TradeLocalMarks(private val vault: LocalMarksVault) {
             if (appeal != null && appeal > nowMs) return false
             return at >= closed + TRADE_KEEP_DAYS * DAY_MS
         }
+    }
+}
+
+/**
+ * Web localPurge.ts drops `x2f.fund.<mark>.<code>` (fund.ts) with its other per-trade keys; here the funding marks live in
+ * the party vault ([FundMarkStore]), so this deleter erases exactly those two keys of [code] (a normalised trade code),
+ * and throws when one of them is kept (the purge is then not done).
+ */
+fun fundMarksDeleter(vault: SignalsVault): suspend (String) -> Unit = { code ->
+    for (m in FundMark.entries) {
+        val k = "${FundMarkStore.KEY_PREFIX}${m.key}.$code"
+        if (vault.contains(k) && (!vault.erase(k) || vault.contains(k))) throw IllegalStateException("a funding mark was kept")
     }
 }
 

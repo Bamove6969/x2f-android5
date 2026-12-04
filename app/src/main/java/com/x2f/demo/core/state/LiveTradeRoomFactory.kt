@@ -245,6 +245,8 @@ class LiveTradeGraph(
     private val storeRetryMs: Long = STORE_RETRY_FIRST_MS,
     /** Runs in the store loop after it decided to end (tests hold it open there). */
     private val onStoreLoopExit: suspend () -> Unit = {},
+    /** The seller's funding marks, one store for every room (KeystoreVault through the party vault in production). */
+    private val fundMarks: FundMarkStore = FundMarkStore(),
     /** The trade marks and their local purge (TradeLocalMarks.kt); null: none (no self-destruct purge, no warnings kept). */
     val localMarks: TradeLocalMarks? = null,
 ) {
@@ -462,6 +464,7 @@ class LiveTradeGraph(
             payoutPins = payoutPins,
             scope = scope,
             escrowRuns = runSource,
+            fundMarks = fundMarks,
             localMarks = localMarks,
         )
     }
@@ -588,6 +591,8 @@ class LiveTradeGraph(
             val failed = if (runtime == null && partyVault != null) FailedEscrowRuns(localStore) else null
             // Web main.tsx `runConfirmedLocalPurge`: the trades whose self-destruct date passed while the app was closed.
             val marks = marksVault?.let(::TradeLocalMarks)?.also { m ->
+                // The web's purge drops the funding marks (`x2f.fund.*`) with its other per-trade keys.
+                partyVault?.let { v -> m.registerLocalPurge("fund", fundMarksDeleter(v)) }
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     try {
                         m.runConfirmedLocalPurge(api.asLocalPurgeConfirm())
@@ -613,6 +618,7 @@ class LiveTradeGraph(
                 escrowRuns = runtime,
                 runSource = runtime ?: failed,
                 confirmedStore = localStore,
+                fundMarks = FundMarkStore(partyVault),
                 onClose = {
                     stream.stop()
                     streamClient?.close()
