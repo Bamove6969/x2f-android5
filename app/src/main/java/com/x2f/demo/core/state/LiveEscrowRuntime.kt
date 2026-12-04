@@ -559,8 +559,11 @@ class TradeEscrowRun internal constructor(
      * The record as last stored. Web `doneUnsaved` (apps/web/src/escrow/runtime.ts on main: declared at L549, set
      * around the saves that make an intent `done` in settle() L1405-L1407 and afterClose() L1788/L1871, read by
      * refresh() L1483 `if (i?.done && !this.doneUnsaved) return this.set('done')`).
-     * Android keeps the stored snapshot instead of a flag, so the same rule covers every path: [refresh] shows DONE or
-     * SETTLED_WITHOUT_DEVICE only once the record that says so is stored, never from memory before its save.
+     * Android keeps the stored snapshot instead of a flag: [refresh] shows DONE only once the record holding that same
+     * done intent is stored, never from memory before its save.
+     *
+     * Deliberately stricter than the web (not a web rule): [refresh] also shows SETTLED_WITHOUT_DEVICE only once the
+     * record that says so is stored. The web's refresh() reads `settledWithoutDevice` from memory unguarded.
      */
     @Volatile private var saved: EscrowRunRecord? = null
 
@@ -833,7 +836,8 @@ class TradeEscrowRun internal constructor(
             if (!SettledProof.rechecking(current().settledRecheckFrom, deps.now())) return fail("escrow-failed") // final
             if (v.state !in CLOSED) return
         }
-        if (!alarm && role == ChatRole.SELLER && (v.state in CLOSED || v.state == "disputed")) loadAfterRefund()
+        // Web tick: before any early return but the open view's recheck above, so also while a closed trade is rechecked.
+        if (role == ChatRole.SELLER && (v.state in CLOSED || v.state == "disputed")) loadAfterRefund()
         val f = try {
             c.funds()
         } catch (e: CancellationException) {
@@ -1213,14 +1217,18 @@ class TradeEscrowRun internal constructor(
         saveLock.withLock {
             forgotten = true
             try {
-                // The confirmed trade first (#44 review): a forget cut short never leaves a trade that opens with no run.
-                // A vault that cannot remove it keeps the whole trade: nothing else of it goes either.
-                if (!deps.localStore.forget(code)) return@withLock
-                withContext(deps.ioDispatcher) {
-                    deps.vault.erase(EscrowRunStore.KEY_PREFIX + code)
-                    deps.vault.erase(PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow"))
-                    deps.vault.erase(SignalsStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "signals"))
+                // The confirmed trade goes last but for the run record (#55 review): a forget cut short (a vault that
+                // refuses or throws) keeps both, so the trade still opens, its run resumes from the same record
+                // (closedSeenAt, settled), and the keep rule forgets again; erasing what is already gone is harmless.
+                // The run record outlives the confirmed trade so a confirmed trade never opens without it (that run
+                // would make and register a fresh identity); only a failure of that very last erase leaves it behind,
+                // unreachable (no confirmed trade opens it).
+                val gone = withContext(deps.ioDispatcher) {
+                    deps.vault.erase(PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow")) &&
+                        deps.vault.erase(SignalsStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "signals"))
                 }
+                if (!gone || !deps.localStore.forget(code)) return@withLock // the escrow record, then the confirmed trade
+                withContext(deps.ioDispatcher) { deps.vault.erase(EscrowRunStore.KEY_PREFIX + code) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1789,7 +1797,7 @@ class TradeEscrowRun internal constructor(
             )
         }
         val s = saved
-        if (i?.done == true && s?.intent?.done == true && derived != null) set(EscrowRunPhase.DONE)
+        if (i?.done == true && s?.intent == i && derived != null) set(EscrowRunPhase.DONE)
         else if (r.settledWithoutDevice && s?.settledWithoutDevice == true && derived != null) set(EscrowRunPhase.SETTLED_WITHOUT_DEVICE)
         else if (derived != null && _status.value.phase == EscrowRunPhase.SIGNING && synchronized(inflight) { inflight.isEmpty() }) set(EscrowRunPhase.READY)
     }

@@ -95,9 +95,18 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
      * The result completes as the web's promise settles (a step later, possibly); after [stop] it fails with
      * `stopped`.
      */
-    suspend fun settle(o: Outcome): Deferred<String?> = mutex.withLock {
-        if (stopped) CompletableDeferred<String?>().also { it.completeExceptionally(PartyError(PartyError.STOPPED)) } else party.settle(o)
+    suspend fun settle(o: Outcome): Deferred<String?> {
+        settleGate?.invoke(o)
+        return mutex.withLock {
+            if (stopped) CompletableDeferred<String?>().also { it.completeExceptionally(PartyError(PartyError.STOPPED)) } else party.settle(o)
+        }
     }
+
+    /**
+     * Tests only (null in the app): awaited at the start of [settle], before its step is queued, so a test can hold a
+     * hand-off between the runtime's checks and the party (a commit that races it).
+     */
+    @Volatile internal var settleGate: (suspend (Outcome) -> Unit)? = null
 
     /**
      * party.ts funds(): answers after the relay ended too (the wallet stays open until [stop]: review M1);
