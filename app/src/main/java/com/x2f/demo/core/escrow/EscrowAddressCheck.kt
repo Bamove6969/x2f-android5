@@ -5,6 +5,7 @@ import com.x2f.demo.core.crypto.ChatProtocolV2
 import com.x2f.demo.core.crypto.ChatRole
 import com.x2f.demo.core.crypto.VerifiedAttestation
 import com.x2f.demo.core.crypto.MoneroAddressPrefixes
+import com.x2f.demo.core.crypto.isChecksummedMoneroStandardAddress
 import com.x2f.demo.core.crypto.isValidMoneroAddress
 
 /**
@@ -40,8 +41,9 @@ object EscrowAddressCheck {
 
     /**
      * The record to write for [derived], or throws [EscrowAddressException] with the first refusal. The escrow
-     * address must be a standard (primary) address of [network], the network the build's wallets are made for: a
-     * subaddress, an integrated address or an address of another network is [EscrowAddressException.BAD_ESCROW_ADDRESS].
+     * address must be a standard (primary) address of [network], the network the build's wallets are made for, whose
+     * Base58 payload carries that network's standard tag and a valid Keccak-256 checksum: a subaddress, an integrated
+     * address, an address of another network or one with a typo is [EscrowAddressException.BAD_ESCROW_ADDRESS].
      */
     fun check(
         derived: DerivedEscrowAddress,
@@ -60,7 +62,13 @@ object EscrowAddressCheck {
         if (confirmed.ownAddress != attestedOwn) refuse(EscrowAddressException.OWN_ADDRESS_MISMATCH)
         val address = derived.address
         val primary = MoneroAddressPrefixes.of(network).standard
-        if (address.length != STANDARD_ADDRESS_LEN || address[0] != primary || !isValidMoneroAddress(address, network)) refuse(EscrowAddressException.BAD_ESCROW_ADDRESS)
+        // Beyond the web (party.ts only requires the three parties to agree on the address): the address must also
+        // decode to the build network's standard tag with a valid Keccak checksum (fail closed).
+        if (address.length != STANDARD_ADDRESS_LEN || address[0] != primary || !isValidMoneroAddress(address, network) ||
+            !isChecksummedMoneroStandardAddress(address, network)
+        ) {
+            refuse(EscrowAddressException.BAD_ESCROW_ADDRESS)
+        }
         val payouts = listOfNotNull(terms.buyerPayout, terms.sellerRefund, terms.lienRecovery?.address, terms.sellerLienRecovery?.address, confirmed.ownAddress)
         if (address in payouts) refuse(EscrowAddressException.ESCROW_IS_PAYOUT)
         return LocalEscrowRecord(code = confirmed.code, role = role.wire, escrowAddress = address, ownAddress = confirmed.ownAddress)

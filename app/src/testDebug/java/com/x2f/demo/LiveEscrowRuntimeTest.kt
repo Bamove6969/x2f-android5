@@ -365,7 +365,8 @@ class LiveEscrowRuntimeTest {
 
         /** The daemon is unreachable: every incoming() read (so funds()) fails with daemon-unavailable. */
         @Volatile var daemonDown = false
-        private fun wrap(s: MultisigSession): MultisigSession {
+        private fun wrap(staging: MultisigSession): MultisigSession {
+            val s = withRealAddress(staging)
             opens.incrementAndGet()
             maxLive.accumulateAndGet(live.incrementAndGet(), ::maxOf)
             val closed = java.util.concurrent.atomic.AtomicBoolean()
@@ -393,13 +394,19 @@ class LiveEscrowRuntimeTest {
         override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = wrap(inner.resumeMultisigSession(saved))
     }
 
+    /** [withRealAddress] for every session of [inner] (the moderator's engine, which counts nothing). */
+    private class RealAddresses(val inner: StagingEscrowWalletEngine) : EscrowWalletEngine by inner {
+        override suspend fun createMultisigSession(): MultisigSession = withRealAddress(inner.createMultisigSession())
+        override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = withRealAddress(inner.resumeMultisigSession(saved))
+    }
+
     /** The moderator's own party (its service is a fake here): sets up, and builds the ruling's set. */
     private inner class Moderator {
         var stored: String? = null
         var address: String? = null
         val channel = EscrowPartyChannel.forParty(relay.open(ChatProtocolV2.channelFor(code, "escrow"), ChatRole.MOD), 40) { send, close ->
             EscrowParty(
-                ChatRole.MOD, ChatProtocolV2.channelFor(code, "escrow"), modId, participants(), StagingEscrowWalletEngine(ledger = ledger),
+                ChatRole.MOD, ChatProtocolV2.channelFor(code, "escrow"), modId, participants(), RealAddresses(StagingEscrowWalletEngine(ledger = ledger)),
                 object : PartyStore {
                     override suspend fun load() = stored
                     override suspend fun save(wire: String) { stored = wire }
@@ -2231,4 +2238,22 @@ class LiveEscrowRuntimeTest {
     init {
         assertNotNull(modKey)
     }
+}
+
+/**
+ * The staging session with its address as a real checksummed mainnet standard address. The staging fake's address
+ * ("4" + base58 of a hash, pinned byte for byte by tools/party-vectors) has no valid Keccak checksum, and
+ * EscrowAddressCheck refuses it; every party here maps it the same way, so the three still agree. The ledger is one
+ * shared chain whatever the address, so funding is unchanged.
+ */
+private fun withRealAddress(s: MultisigSession): MultisigSession =
+    object : MultisigSession by s, com.x2f.demo.core.escrow.MultisigChainProofs by (s as com.x2f.demo.core.escrow.MultisigChainProofs) {
+        override suspend fun address(): String = realAddressFor(s.address())
+    }
+
+/** Tag 18, a spend and a view key hashed from [staging], and the Keccak checksum: a valid mainnet standard address. */
+internal fun realAddressFor(staging: String): String {
+    fun h(domain: String) = MessageDigest.getInstance("SHA-256").digest("$domain|$staging".toByteArray())
+    val body = byteArrayOf(18) + h("x2f:test:spend") + h("x2f:test:view")
+    return com.x2f.demo.core.escrow.MoneroBase58.encode(body + com.x2f.demo.core.crypto.moneroAddressChecksum(body))
 }

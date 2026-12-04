@@ -89,6 +89,30 @@ private fun subaddressTag(network: MoneroNetwork): Int = when (network) {
     MoneroNetwork.STAGENET -> 36
 }
 
+/** The standard (primary) address network tag (`cryptonote_config.h` `CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX`). */
+internal fun standardAddressTag(network: MoneroNetwork): Int = when (network) {
+    MoneroNetwork.MAINNET, MoneroNetwork.REGTEST -> 18
+    MoneroNetwork.STAGENET -> 24
+}
+
+/** The first 4 bytes of Keccak-256 (Monero's `cn_fast_hash`) over [body]: a decoded address's checksum. */
+internal fun moneroAddressChecksum(body: ByteArray): ByteArray {
+    val hash = ByteArray(32)
+    KeccakDigest(256).apply { update(body, 0, body.size) }.doFinal(hash, 0)
+    return hash.copyOf(MONERO_CHECKSUM_LEN)
+}
+
+/**
+ * A 95-character address decoded: its Base58 payload is 69 bytes, its network tag (byte 0) is [tag], and its last 4
+ * bytes are the first 4 of Keccak-256 over the rest. A one-character typo that keeps the prefix fails here.
+ */
+private fun isChecksummedWithTag(address: String, tag: Int): Boolean {
+    val raw = MoneroBase58.decode(address) ?: return false
+    if (raw.size != MONERO_DECODED_ADDRESS_LEN || (raw[0].toInt() and 0xff) != tag) return false
+    val body = MONERO_DECODED_ADDRESS_LEN - MONERO_CHECKSUM_LEN
+    return MessageDigest.isEqual(moneroAddressChecksum(raw.copyOf(body)), raw.copyOfRange(body, MONERO_DECODED_ADDRESS_LEN))
+}
+
 /**
  * A subaddress of [network], decoded: [isValidMoneroAddress]'s structural checks, then the Base58 payload's
  * network tag must be [network]'s subaddress tag (mainnet 42, stagenet 36) and its last 4 bytes the first 4 of
@@ -96,12 +120,17 @@ private fun subaddressTag(network: MoneroNetwork): Int = when (network) {
  */
 fun isChecksummedMoneroSubaddress(address: String, network: MoneroNetwork = MoneroNetwork.MAINNET): Boolean {
     if (address.length != MONERO_STANDARD_OR_SUBADDRESS_LEN || !isValidMoneroAddress(address, network)) return false
-    val raw = MoneroBase58.decode(address) ?: return false
-    if (raw.size != MONERO_DECODED_ADDRESS_LEN || (raw[0].toInt() and 0xff) != subaddressTag(network)) return false
-    val body = MONERO_DECODED_ADDRESS_LEN - MONERO_CHECKSUM_LEN
-    val hash = ByteArray(32)
-    KeccakDigest(256).apply { update(raw, 0, body) }.doFinal(hash, 0)
-    return MessageDigest.isEqual(hash.copyOf(MONERO_CHECKSUM_LEN), raw.copyOfRange(body, MONERO_DECODED_ADDRESS_LEN))
+    return isChecksummedWithTag(address, subaddressTag(network))
+}
+
+/**
+ * A standard (primary) address of [network], decoded, as a 2-of-3 multisig wallet's address is: [isValidMoneroAddress]'s
+ * structural checks, then the network tag must be [network]'s standard tag (mainnet and regtest 18, stagenet 24) and
+ * the checksum must hold. A subaddress, an integrated address or another network's address is refused.
+ */
+fun isChecksummedMoneroStandardAddress(address: String, network: MoneroNetwork = MoneroNetwork.MAINNET): Boolean {
+    if (address.length != MONERO_STANDARD_OR_SUBADDRESS_LEN || !isValidMoneroAddress(address, network)) return false
+    return isChecksummedWithTag(address, standardAddressTag(network))
 }
 
 /**
