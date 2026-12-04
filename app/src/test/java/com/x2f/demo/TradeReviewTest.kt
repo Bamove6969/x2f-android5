@@ -25,6 +25,7 @@ import com.x2f.demo.core.state.asTradeReviewApi
 import com.x2f.demo.core.state.completedTradesOf
 import com.x2f.demo.core.state.shouldAskFeedback
 import com.x2f.demo.core.state.tradeReviewMountOf
+import com.x2f.demo.core.state.DisputeWatch
 import com.x2f.demo.core.state.tradeReviewViewOf
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -191,10 +192,18 @@ class TradeReviewTest {
         val mark = TradeDisputeMarkDto("buyer", "2026-12-02T00:00:00.000Z")
         val open = tradeReviewMountOf(trade("disputed", dispute = mark))!!
         val closed = tradeReviewMountOf(trade("refunded", dispute = mark, closedAt = "2026-12-03T00:00:00.000Z"))!!
-        val ruled = tradeReviewMountOf(trade("disputed", dispute = mark), disputeOutcome = "refund")!!
+        val ruled = tradeReviewMountOf(trade("disputed", dispute = mark), DisputeWatch("ruled", 1, "refund"))!!
+        // Web DisputeRuling's watch: an appeal (status), a later round, or another outcome each read the state again.
+        val appealed = tradeReviewMountOf(trade("disputed", dispute = mark), DisputeWatch("appealed", 1, "refund"))!!
+        val round2 = tradeReviewMountOf(trade("disputed", dispute = mark), DisputeWatch("ruled", 2, "refund"))!!
+        val other = tradeReviewMountOf(trade("disputed", dispute = mark), DisputeWatch("ruled", 2, "release"))!!
         // What decides `reviewable` changed: each is a new watch, so the review state is read again.
-        assertEquals(3, setOf(open.watch, closed.watch, ruled.watch).size)
+        assertEquals(6, setOf(open.watch, closed.watch, ruled.watch, appealed.watch, round2.watch, other.watch).size)
         assertEquals(m.watch, tradeReviewMountOf(trade("released"))!!.watch)
+        assertEquals(ruled.watch, tradeReviewMountOf(trade("disputed", dispute = mark), DisputeWatch("ruled", 1, "refund"))!!.watch)
+        // web publicName: the public Trade Tag only, never the display name.
+        val noTag = trade("released").let { it.copy(counterparty = it.counterparty.copy(tradeTag = "")) }
+        assertEquals("", tradeReviewMountOf(noTag)!!.counterparty)
     }
 
     // ── only once ────────────────────────────────────────────────

@@ -46,6 +46,7 @@ import com.x2f.demo.core.state.STAR_MAX
 import com.x2f.demo.core.state.TradeReviewFlow
 import com.x2f.demo.core.state.TraderProfile
 import com.x2f.demo.core.state.UNDER_REVIEW_LABEL
+import com.x2f.demo.core.state.badgesFromApi
 import com.x2f.demo.core.state.canDisputeReview
 import com.x2f.demo.core.state.enNumber
 import com.x2f.demo.core.state.jsNumber
@@ -221,7 +222,7 @@ fun LiveProfileView(p: TraderProfile, onDispute: ((String) -> Unit)?) {
         p.imported.forEach { Text(ProfileCopy.imported(it), color = x2f.inkMuted, fontSize = 13.sp) }
         X2fCard {
             Text(ProfileCopy.BADGES, color = x2f.ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            val badges = p.featuredBadges + p.moreBadges
+            val badges = badgesFromApi(p.featuredBadges + p.moreBadges)
             if (badges.isEmpty()) {
                 Text(ProfileCopy.NO_BADGES, color = x2f.inkMuted, fontSize = 13.sp)
             } else {
