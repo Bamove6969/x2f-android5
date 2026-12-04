@@ -75,6 +75,10 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
 
     val openWallets: Set<String> get() = wallets.keys
 
+    /** The network code of every walletCreate, and the CA file of every walletConnect, in call order. */
+    val createdNetworks = mutableListOf<Int>()
+    val caFiles = mutableListOf<String?>()
+
     /** Runs right after a create/open succeeded natively (to cancel the caller at the worst moment). */
     @Volatile
     var afterOpen: (() -> Unit)? = null
@@ -117,6 +121,7 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
     override fun walletCreate(walletId: String, networkType: Int, password: ByteArray): NativeCallResult = call("create") {
         passwordArgs += password
         passwordCopies += password.copyOf()
+        createdNetworks += networkType
         if (walletId.isEmpty() || networkType !in setOf(0, 2, 3) || password.isEmpty() || walletId in wallets) return@call err(NATIVE_ERR_BAD_ARGUMENT)
         val seed = nextSeeds.removeFirstOrNull() ?: h("seed", (counter++).toString())
         wallets[walletId] = Wallet(seed, sha256(password))
@@ -284,7 +289,7 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
     private fun balanceOf(w: Wallet): BigInteger = chain.balances[addressOf(w)] ?: BigInteger.ZERO
 
     override fun walletConnect(walletId: String, daemonAddress: String, caFile: String?): NativeCallResult = call("connect") {
-        withWallet(walletId) { w -> w.connected = true; daemons += daemonAddress; ok() }
+        withWallet(walletId) { w -> w.connected = true; daemons += daemonAddress; caFiles += caFile; ok() }
     }
 
     /** Runs inside the native refresh (on the wallet thread), e.g. to block it as a hung daemon would. */

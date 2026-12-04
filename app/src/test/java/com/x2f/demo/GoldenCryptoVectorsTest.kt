@@ -325,7 +325,19 @@ class GoldenCryptoVectorsTest {
             val want = c.getValue("want").jsonObject
             val expectedVerdict = c.getValue("verdict").jsonObject
 
-            val actual = verifyAfterRefundStatement(stmt, sig, pub, want)
+            val actual = when (
+                val r = com.x2f.demo.core.security.verifyAfterRefundStatement(
+                    stmt,
+                    JsonPrimitive(sig),
+                    pub,
+                    want.getValue("trade").jsonPrimitive.content,
+                    java.math.BigInteger(want.getValue("amountAtomic").jsonPrimitive.content),
+                    want.getValue("buyerPayout").jsonPrimitive.content,
+                )
+            ) {
+                is com.x2f.demo.core.security.AfterRefundStatementCheck.Ok -> Verdict(true)
+                is com.x2f.demo.core.security.AfterRefundStatementCheck.Refused -> Verdict(false, r.reason)
+            }
             assertVerdictEquals("afterRefundStatement[$name]", expectedVerdict, actual)
         }
     }
@@ -363,7 +375,20 @@ class GoldenCryptoVectorsTest {
             val want = c.getValue("want").jsonObject
             val expectedVerdict = c.getValue("verdict").jsonObject
 
-            val actual = verifySettledStatement(stmt, sig, pub, want)
+            val kinds = want["kinds"]?.jsonArray?.map { it.jsonPrimitive.content }
+            val actual = when (
+                val r = com.x2f.demo.core.security.verifySettledStatement(
+                    stmt,
+                    JsonPrimitive(sig),
+                    pub,
+                    want.getValue("trade").jsonPrimitive.content,
+                    want.getValue("escrowAddress").jsonPrimitive.content,
+                    kinds,
+                )
+            ) {
+                is com.x2f.demo.core.security.SettledStatementCheck.Ok -> Verdict(true)
+                is com.x2f.demo.core.security.SettledStatementCheck.Refused -> Verdict(false, r.reason)
+            }
             assertVerdictEquals("settledStatement[$name]", expectedVerdict, actual)
         }
     }
@@ -705,72 +730,6 @@ class GoldenCryptoVectorsTest {
                     return Verdict(false, "wrong-payouts")
                 }
             }
-        }
-
-        return Verdict(true)
-    }
-
-    private fun verifyAfterRefundStatement(
-        stmt: JsonObject,
-        sigHex: String,
-        modSigningPublicHex: String,
-        want: JsonObject,
-    ): Verdict {
-        val requiredKeys = setOf(
-            "v", "kind", "trade", "round", "rulingId",
-            "outcome", "amountAtomic", "buyerPayout", "issuedAt",
-        )
-        if (stmt.keys != requiredKeys) return Verdict(false, "bad-signature")
-        if (!isLowerHex(sigHex, 128) || !isLowerHex(modSigningPublicHex, 64)) {
-            return Verdict(false, "bad-signature")
-        }
-        val msg = ("x2f/ruling-statement-after-refund/v1\u0000" + canonicalJson(stmt)).toByteArray(Charsets.UTF_8)
-        if (!ed25519VerifyHex(modSigningPublicHex, msg, sigHex)) {
-            return Verdict(false, "bad-signature")
-        }
-
-        val stmtTrade = normalizeTradeCode(stmt.getValue("trade").jsonPrimitive.content)
-        val wantTrade = normalizeTradeCode(want.getValue("trade").jsonPrimitive.content)
-        if (stmtTrade == null || stmtTrade != wantTrade) return Verdict(false, "wrong-trade")
-
-        if (stmt.getValue("amountAtomic").jsonPrimitive.content != want.getValue("amountAtomic").jsonPrimitive.content) {
-            return Verdict(false, "wrong-amount")
-        }
-
-        if (stmt.getValue("buyerPayout").jsonPrimitive.content != want.getValue("buyerPayout").jsonPrimitive.content) {
-            return Verdict(false, "wrong-address")
-        }
-
-        return Verdict(true)
-    }
-
-    private fun verifySettledStatement(
-        stmt: JsonObject,
-        sigHex: String,
-        modSigningPublicHex: String,
-        want: JsonObject,
-    ): Verdict {
-        val requiredKeys = setOf("v", "trade", "escrowAddress", "kind", "txHash", "txKey")
-        if (stmt.keys != requiredKeys) return Verdict(false, "bad-signature")
-        if (!isLowerHex(sigHex, 128) || !isLowerHex(modSigningPublicHex, 64)) {
-            return Verdict(false, "bad-signature")
-        }
-        val msg = ("x2f/settled-statement/v1\u0000" + canonicalJson(stmt)).toByteArray(Charsets.UTF_8)
-        if (!ed25519VerifyHex(modSigningPublicHex, msg, sigHex)) {
-            return Verdict(false, "bad-signature")
-        }
-
-        val stmtTrade = normalizeTradeCode(stmt.getValue("trade").jsonPrimitive.content)
-        val wantTrade = normalizeTradeCode(want.getValue("trade").jsonPrimitive.content)
-        if (stmtTrade == null || stmtTrade != wantTrade) return Verdict(false, "wrong-trade")
-
-        if (stmt.getValue("escrowAddress").jsonPrimitive.content != want.getValue("escrowAddress").jsonPrimitive.content) {
-            return Verdict(false, "wrong-escrow")
-        }
-
-        val wantKinds = want["kinds"]?.jsonArray?.map { it.jsonPrimitive.content }
-        if (wantKinds != null && stmt.getValue("kind").jsonPrimitive.content !in wantKinds) {
-            return Verdict(false, "wrong-kind")
         }
 
         return Verdict(true)

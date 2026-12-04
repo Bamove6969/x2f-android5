@@ -53,6 +53,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -147,6 +148,7 @@ class LiveTradeViewModelTest {
     @Volatile private var tradeJson = tradeView(role = "buyer", state = "secured")
     @Volatile private var envelopesJson = """{"envelopes":[],"more":false}"""
     @Volatile private var rulingJson: String? = null
+    @Volatile private var disputeJson: String? = null
     @Volatile private var tradeStatus = HttpStatusCode.OK
     @Volatile private var tradeError = ""
 
@@ -173,6 +175,7 @@ class LiveTradeViewModelTest {
                 path == "/v1/trades/$CODE/chat" -> respond("""{"chat":"chat1","role":"buyer"}""", HttpStatusCode.OK, json)
                 path == "/v1/chats/chat1/envelopes" && req.method == HttpMethod.Post -> respond("""{"id":"e9"}""", HttpStatusCode.Created, json)
                 path == "/v1/chats/chat1/envelopes" -> respond(envelopesJson, HttpStatusCode.OK, json)
+                path == "/v1/trades/$CODE/dispute" -> disputeJson?.let { respond(it, HttpStatusCode.OK, json) } ?: respond("""{"error":"not-found"}""", HttpStatusCode.NotFound, json)
                 path == "/v1/trades/$CODE/ruling-statement" ->
                     rulingJson?.let { respond(it, HttpStatusCode.OK, json) } ?: respond("", HttpStatusCode.NoContent)
                 else -> respond("""{"error":"not-found"}""", HttpStatusCode.NotFound, json)
@@ -878,6 +881,98 @@ class LiveTradeViewModelTest {
         CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
         FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, escrowRuns = runs,
     )
+
+    private fun disputeWith(outcome: String) = """{"incidentId":"i1","openedBy":"buyer","reason":"paid","openedAt":"t","afterRefund":true,"goalAt":"t","replyDueAt":"t","round":1,"status":"ruled","ruling":{"round":1,"outcome":"$outcome","reason":"r","moderatorName":"m","ruledAt":"t"},"serverNow":"t"}"""
+
+    @Test
+    fun theSellersPaymentProofIsSentOnlyWhileTheFormIsDue() {
+        tradeJson = tradeView(role = "seller", state = "disputed")
+        disputeJson = disputeWith("seller-sends-xmr")
+        val sent = java.util.Collections.synchronizedList(mutableListOf<Triple<String, String, String>>())
+        val sender = com.x2f.demo.core.state.PaymentProofSender { code, h, k -> sent += Triple(code, h, k); "accepted" }
+        val restitution = com.x2f.demo.core.state.Restitution(BUYER_PAYOUT, java.math.BigInteger(AMOUNT.toString()))
+        val run = FakeRun(EscrowRunStatus(phase = EscrowRunPhase.DONE, role = "seller", restitution = restitution))
+        val vm = LiveTradeViewModel(
+            CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
+            FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, escrowRuns = FakeRuns(run), proofSender = sender,
+            clockMs = { disputeClock },
+        )
+        loaded(vm)
+        awaitState(vm, "the form is due") { it.paymentProofDue }
+        val hash = "ab".repeat(32)
+        val key = "cd".repeat(32)
+        assertEquals(com.x2f.demo.core.state.PaymentProofResult.Sent("accepted"), runBlocking { vm.sendPaymentProof(hash.uppercase(), key) })
+        assertEquals(listOf(Triple(CODE, hash, key)), sent.toList())
+        // Not due (no verified target; another outcome): nothing is sent.
+        run.status.value = run.status.value.copy(restitution = null)
+        awaitState(vm, "no target") { !it.paymentProofDue }
+        assertTrue(runBlocking { vm.sendPaymentProof(hash, key) } is com.x2f.demo.core.state.PaymentProofResult.Refused)
+        run.status.value = run.status.value.copy(restitution = restitution)
+        disputeJson = disputeWith("no-action")
+        disputeClock += com.x2f.demo.core.state.DISPUTE_READ_MS
+        vm.refresh()
+        awaitState(vm, "another outcome") { it.disputeOutcome == "no-action" && !it.paymentProofDue }
+        assertTrue(runBlocking { vm.sendPaymentProof(hash, key) } is com.x2f.demo.core.state.PaymentProofResult.Refused)
+        assertEquals(1, sent.size)
+        assertFalse(vm.state.value.toString().contains(key))
+    }
+
+    @Volatile private var disputeClock = 1_000_000L
+
+    private fun proofVm(run: FakeRun, sender: com.x2f.demo.core.state.PaymentProofSender) = LiveTradeViewModel(
+        CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
+        FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, escrowRuns = FakeRuns(run), proofSender = sender,
+        clockMs = { disputeClock },
+    )
+
+    @Test
+    fun aSecondProofWhileOneIsSendingIsRefusedAndTheFormShowsItBusy() {
+        tradeJson = tradeView(role = "seller", state = "disputed")
+        disputeJson = disputeWith("seller-sends-xmr")
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val sent = java.util.concurrent.atomic.AtomicInteger()
+        val sender = com.x2f.demo.core.state.PaymentProofSender { _, _, _ -> sent.incrementAndGet(); gate.await(); "accepted" }
+        val restitution = com.x2f.demo.core.state.Restitution(BUYER_PAYOUT, java.math.BigInteger(AMOUNT.toString()))
+        val vm = proofVm(FakeRun(EscrowRunStatus(phase = EscrowRunPhase.DONE, role = "seller", restitution = restitution)), sender)
+        loaded(vm)
+        awaitState(vm, "the form is due") { it.paymentProofDue }
+        val hash = "ab".repeat(32)
+        val key = "cd".repeat(32)
+        val first = CoroutineScope(Dispatchers.Default).async { vm.sendPaymentProof(hash, key) }
+        awaitState(vm, "sending") { it.paymentProofSending }
+        // The form left the screen and came back (its own busy flag is gone): the view model refuses a second send.
+        val second = runBlocking { withTimeout(5_000) { vm.sendPaymentProof(hash, key) } }
+        assertEquals("in-flight", (second as com.x2f.demo.core.state.PaymentProofResult.Refused).code)
+        assertEquals(1, sent.get())
+        gate.complete(Unit)
+        assertEquals(com.x2f.demo.core.state.PaymentProofResult.Sent("accepted"), runBlocking { first.await() })
+        awaitState(vm, "sent") { !it.paymentProofSending }
+        assertEquals(1, sent.get())
+    }
+
+    @Test
+    fun theSellersDisputeIsReadOncePerIntervalWhileTheTradeStaysTheSameAndAtOnceWhenItChanges() {
+        tradeJson = tradeView(role = "seller", state = "disputed")
+        disputeJson = disputeWith("seller-sends-xmr")
+        val vm = proofVm(FakeRun(EscrowRunStatus(phase = EscrowRunPhase.DONE, role = "seller")), { _, _, _ -> "accepted" })
+        loaded(vm)
+        awaitState(vm, "outcome read") { it.disputeOutcome == "seller-sends-xmr" }
+        val path = "/v1/trades/$CODE/dispute"
+        val reads = count(path)
+        repeat(3) { runBlocking { vm.reload() } }
+        assertEquals("not on every poll", reads, count(path))
+        disputeClock += com.x2f.demo.core.state.DISPUTE_READ_MS
+        runBlocking { vm.reload() }
+        assertEquals(reads + 1, count(path))
+        // The trade's state changed: read at once.
+        tradeJson = tradeView(role = "seller", state = "refunded")
+        runBlocking { vm.reload() }
+        assertEquals(reads + 1, count(path)) // not disputed and no mark: nothing to read, the outcome is dropped
+        assertNull(vm.state.value.disputeOutcome)
+        tradeJson = tradeView(role = "seller", state = "disputed")
+        runBlocking { vm.reload() }
+        assertEquals(reads + 2, count(path))
+    }
 
     @Test
     fun aRoomWithARunShowsItTakesThePromptThroughItAndStopsItOnTeardown() {

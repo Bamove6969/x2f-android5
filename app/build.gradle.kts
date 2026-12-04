@@ -37,6 +37,11 @@ android {
         buildConfigField("String", "X2F_PAYROLL_WALLET", x2fBuildString("x2f.payrollWallet"))
         // The escrow relay (web VITE_RELAY_URL): wss:// only. Empty: no live escrow party runs (fail closed).
         buildConfigField("String", "X2F_RELAY_URL", x2fBuildString("x2f.relayUrl", Regex("^(wss://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?)?$")))
+        // X2F's node proxy (web VITE_NODE_PROXY_URL): a bare origin, the only Monero daemon the escrow wallets use
+        // (https; http only to a loopback host). The app checks it again (EscrowDaemonConfig). Empty: no escrow party.
+        buildConfigField("String", "X2F_NODE_PROXY_URL", x2fBuildString("x2f.nodeProxyUrl", Regex("^(https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?)?$")))
+        // The Monero network (web VITE_MONERO_NETWORK): mainnet or stagenet. Empty: no escrow party.
+        buildConfigField("String", "X2F_MONERO_NETWORK", x2fBuildString("x2f.moneroNetwork", Regex("^(mainnet|stagenet)?$")))
 
         if (nativeMoneroEnabled) {
             ndk {

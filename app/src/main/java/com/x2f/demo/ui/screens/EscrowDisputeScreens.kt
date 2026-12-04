@@ -1384,6 +1384,11 @@ private fun RoundTogglePill(
     }
 }
 
+/** RefundedScreen's tx card: a sample screen shows no transaction (no made-up hash, key or proof). */
+internal const val REFUNDED_SAMPLE_TX_TEXT =
+    "Sample screen: no refund transaction exists here, so no transaction ID or key is shown. On a live trade they come " +
+        "from your own wallet, and X2F checks them on its node."
+
 // =============================================================================
 // 5. RefundedScreen — Refund Complete Green Hero + Monero Tx Hash & Tx Key
 // =============================================================================
@@ -1394,11 +1399,8 @@ fun RefundedScreen(
     onDone: () -> Unit,
 ) {
     val x2f = LocalX2fColors.current
-    var verified by remember(trade.code) { mutableStateOf(false) }
-
-    val txHash = "e7b49c12a80f3d6e91c4b2785f0a6d3e8c1b4a9f2d7e0c5a3b8f1d4e6a9c2b71"
-    val txKey = "4a9f2c71e80b3d5f1c6a9e2b4d8f0c3a7e1b5d9f2a4c8e0b3d6f1a5c9e2b4d08"
-
+    // Sample screen (DemoTrade): there is no refund tx here, so it shows no tx hash or key and claims no proof. The
+    // live flows read a tx ID and key only from this device's own wallet or the user's input, and check them on a node.
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1463,100 +1465,33 @@ fun RefundedScreen(
             X2fFactRow("Confirmations", "10 / 10", mono = true, valueColor = x2f.good)
         }
 
-        // Monero Transaction Hash & Tx Key monospace card
+        // Monero Transaction Hash & Tx Key: an honest placeholder on this sample screen.
         X2fCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = "Tx Key",
-                        tint = x2f.escrow,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Monero Tx Hash & Tx Key",
-                        color = x2f.ink,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                if (verified) {
-                    X2fBadgePill(text = "Verified", accent = x2f.good)
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            Text(
-                text = "TRANSACTION HASH",
-                color = x2f.inkMuted,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.7.sp,
-            )
-            Spacer(Modifier.height(4.dp))
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = x2f.surfaceRaised,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = "Tx Key",
+                    tint = x2f.escrow,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
                 Text(
-                    text = txHash,
+                    text = "Monero Tx Hash & Tx Key",
                     color = x2f.ink,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.padding(10.dp),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
-
-            Spacer(Modifier.height(12.dp))
-
+            Spacer(Modifier.height(10.dp))
             Text(
-                text = "PRIVATE TX KEY (PROVES PAYOUT)",
+                text = REFUNDED_SAMPLE_TX_TEXT,
                 color = x2f.inkMuted,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.7.sp,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
             )
-            Spacer(Modifier.height(4.dp))
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = x2f.surfaceRaised,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = txKey,
-                    color = x2f.escrow,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.padding(10.dp),
-                )
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            X2fSecondaryButton(
-                text = if (verified) "On-chain proof verified" else "Verify on-chain proof",
-                accent = if (verified) x2f.good else x2f.escrow,
-                onClick = { verified = true },
-            )
-
-            if (verified) {
-                Spacer(Modifier.height(12.dp))
-                X2fNoticeBanner(
-                    title = "Output matched · ${trade.xmrAmount} XMR",
-                    body = "Tx Key decrypts output #0 directly to your payout address. Cryptographically verified against local view key.",
-                    accent = x2f.good,
-                )
-            }
         }
+
+        Spacer(Modifier.height(4.dp))
 
         X2fPrimaryButton(
             text = "Back to My Trades",
