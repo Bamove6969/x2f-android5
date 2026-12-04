@@ -253,8 +253,13 @@ data class Restitution(val address: String, val amountAtomic: BigInteger) {
     override fun toString(): String = "Restitution(<redacted>)"
 }
 
-/** An after-refund ruling verified on this device: its outcome (AFTER_REFUND_OUTCOMES) and round. */
-data class VerifiedAfterRefund(val outcome: String, val round: Int)
+/**
+ * An after-refund ruling verified on this device: its outcome (AFTER_REFUND_OUTCOMES), round, and the XMR amount the
+ * signed statement names (checked equal to this device's own accepted amount). [toString] leaves the amount out.
+ */
+data class VerifiedAfterRefund(val outcome: String, val round: Int, val amountAtomic: BigInteger) {
+    override fun toString(): String = "VerifiedAfterRefund(outcome=$outcome, round=$round)"
+}
 
 /** A tap on the trade room (web EscrowAction, the parts Android runs). */
 sealed interface EscrowRunAction {
@@ -1109,7 +1114,7 @@ class TradeEscrowRun internal constructor(
         val inForce = (check as? AfterRefundStatementCheck.Ok)?.statement?.takeIf { it.round >= (current().afterRefundRound ?: 0) }
         val pays = inForce?.outcome == "seller-sends-xmr"
         afterRefund = if (pays) Restitution(buyerPayout, amount) else null
-        afterRefundVerified = inForce?.let { VerifiedAfterRefund(it.outcome, it.round) to Restitution(buyerPayout, amount) }
+        afterRefundVerified = inForce?.let { VerifiedAfterRefund(it.outcome, it.round, amount) to Restitution(buyerPayout, amount) }
     }
 
     // ── after the close: the settled-without-device proof (web afterClose, settled.ts) ──

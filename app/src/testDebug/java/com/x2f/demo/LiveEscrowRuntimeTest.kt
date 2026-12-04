@@ -2338,24 +2338,24 @@ class LiveEscrowRuntimeTest {
         }
         // Round 1 orders the payment returned: both sides verify it, nothing to send by XMR.
         afterRefundStatement = afterRefundFor(outcome = "seller-returns-fiat")
-        until("buyer verified") { b.status.value.afterRefundRuling == VerifiedAfterRefund("seller-returns-fiat", 1) }
-        until("seller verified") { s.status.value.afterRefundRuling == VerifiedAfterRefund("seller-returns-fiat", 1) }
+        until("buyer verified") { b.status.value.afterRefundRuling == VerifiedAfterRefund("seller-returns-fiat", 1, BigInteger.valueOf(take)) }
+        until("seller verified") { s.status.value.afterRefundRuling == VerifiedAfterRefund("seller-returns-fiat", 1, BigInteger.valueOf(take)) }
         assertNull(s.status.value.restitution)
         assertNull(b.status.value.restitution)
         // Round 2 overrules it: kept, also across the record, and a round-1 statement served again is never taken.
         afterRefundStatement = afterRefundFor(round = 2, outcome = "no-action")
-        until("buyer round 2") { b.status.value.afterRefundRuling == VerifiedAfterRefund("no-action", 2) }
+        until("buyer round 2") { b.status.value.afterRefundRuling == VerifiedAfterRefund("no-action", 2, BigInteger.valueOf(take)) }
         until("buyer round kept") { buyer.record()!!.afterRefundRound == 2 }
-        until("seller round 2") { s.status.value.afterRefundRuling == VerifiedAfterRefund("no-action", 2) }
+        until("seller round 2") { s.status.value.afterRefundRuling == VerifiedAfterRefund("no-action", 2, BigInteger.valueOf(take)) }
         afterRefundStatement = afterRefundFor(outcome = "seller-sends-xmr")
         until("buyer gave up round 2") { b.status.value.afterRefundRuling == null }
         until("seller gave up round 2") { s.status.value.afterRefundRuling == null }
         assertNull(s.status.value.restitution)
         // A round-2 seller-sends-xmr: the buyer sees it verified, only the seller gets the form.
         afterRefundStatement = afterRefundFor(round = 2, outcome = "seller-sends-xmr")
-        until("buyer sends") { b.status.value.afterRefundRuling == VerifiedAfterRefund("seller-sends-xmr", 2) }
+        until("buyer sends") { b.status.value.afterRefundRuling == VerifiedAfterRefund("seller-sends-xmr", 2, BigInteger.valueOf(take)) }
         until("seller form") { s.status.value.restitution != null }
-        assertEquals(VerifiedAfterRefund("seller-sends-xmr", 2), s.status.value.afterRefundRuling)
+        assertEquals(VerifiedAfterRefund("seller-sends-xmr", 2, BigInteger.valueOf(take)), s.status.value.afterRefundRuling)
         assertNull(b.status.value.restitution)
         // None served any more: nothing verified is kept.
         afterRefundStatement = null
@@ -2374,7 +2374,7 @@ class LiveEscrowRuntimeTest {
         // The clock stands still: the statement is not asked again. The API's amount leaves this seller's own range, so
         // its accepted amount is gone, and the target verified for the old one goes with it.
         val reads = afterRefundReads[ChatRole.SELLER]?.get() ?: 0
-        assertEquals(VerifiedAfterRefund("seller-sends-xmr", 1), s.status.value.afterRefundRuling)
+        assertEquals(VerifiedAfterRefund("seller-sends-xmr", 1, BigInteger.valueOf(take)), s.status.value.afterRefundRuling)
         viewAmount = take + 1
         until("gone") { s.status.value.restitution == null }
         assertNull(s.status.value.afterRefundRuling)
@@ -2537,7 +2537,7 @@ class LiveEscrowRuntimeTest {
         // Web emit(): the seller's status amount is its own accepted amount (the API's, within [take, its own size]).
         assertEquals(BigInteger.valueOf(take), s.status.value.amountAtomic)
         // Still within this seller's own range, but no longer the amount the statement was verified for: the form goes.
-        assertEquals(VerifiedAfterRefund("seller-sends-xmr", 1), s.status.value.afterRefundRuling)
+        assertEquals(VerifiedAfterRefund("seller-sends-xmr", 1, BigInteger.valueOf(take)), s.status.value.afterRefundRuling)
         viewAmount = grown
         until("gone") { s.status.value.restitution == null }
         assertEquals(BigInteger.valueOf(grown), s.status.value.amountAtomic)
