@@ -215,12 +215,13 @@ class LocalEscrowStore(
     /**
      * Forgets [tradeCode] on this device (web store.delete, once the after-close keep rules are met): the confirmed
      * trade and the escrow record. True only when both are gone (a vault that cannot remove keeps them). The confirmed
-     * trade goes first: a forget cut short never leaves a confirmed trade without its escrow record.
+     * trade goes last: a forget cut short keeps it, so the trade still opens and its keep rule forgets again (erasing
+     * an escrow record already gone is harmless). Erased first, a failure after it would strand the rest for good.
      */
     suspend fun forget(tradeCode: String): Boolean {
         val code = normalizeTradeCode(tradeCode) ?: return false
         return lock.withLock {
-            withContext(ioDispatcher) { vaultCall { vault.erase(confirmedKeyOf(code)) && vault.erase(keyOf(code)) } }
+            withContext(ioDispatcher) { vaultCall { vault.erase(keyOf(code)) && vault.erase(confirmedKeyOf(code)) } }
         }
     }
 

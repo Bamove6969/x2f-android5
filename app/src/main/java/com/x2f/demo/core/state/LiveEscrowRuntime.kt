@@ -1196,14 +1196,18 @@ class TradeEscrowRun internal constructor(
         saveLock.withLock {
             forgotten = true
             try {
-                // The confirmed trade first (#44 review): a forget cut short never leaves a trade that opens with no run.
-                // A vault that cannot remove it keeps the whole trade: nothing else of it goes either.
-                if (!deps.localStore.forget(code)) return@withLock
-                withContext(deps.ioDispatcher) {
-                    deps.vault.erase(EscrowRunStore.KEY_PREFIX + code)
-                    deps.vault.erase(PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow"))
-                    deps.vault.erase(SignalsStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "signals"))
+                // The confirmed trade goes last but for the run record (#55 review): a forget cut short (a vault that
+                // refuses or throws) keeps both, so the trade still opens, its run resumes from the same record
+                // (closedSeenAt, settled), and the keep rule forgets again; erasing what is already gone is harmless.
+                // The run record outlives the confirmed trade so a confirmed trade never opens without it (that run
+                // would make and register a fresh identity); only a failure of that very last erase leaves it behind,
+                // unreachable (no confirmed trade opens it).
+                val gone = withContext(deps.ioDispatcher) {
+                    deps.vault.erase(PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow")) &&
+                        deps.vault.erase(SignalsStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "signals"))
                 }
+                if (!gone || !deps.localStore.forget(code)) return@withLock // the escrow record, then the confirmed trade
+                withContext(deps.ioDispatcher) { deps.vault.erase(EscrowRunStore.KEY_PREFIX + code) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

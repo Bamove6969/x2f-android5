@@ -2165,21 +2165,42 @@ class LiveEscrowRuntimeTest {
     }
 
     @Test
-    fun aVaultThatCannotForgetTheConfirmedTradeKeepsEveryStoreOfIt() = runBlocking {
+    fun aForgetTheVaultCutsShortKeepsTheConfirmedTradeAndItsRunRecordAndTheNextRunForgetsAgain() = runBlocking {
         val (seller, c) = closedByOthers() // legacy: settled without the device
         until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
         until("closed seen") { seller.record()?.closedSeenAt != null }
         val seenAt = seller.record()!!.closedSeenAt!!
-        seller.vault.keepOnErase = listOf(LocalEscrowStore.KEY_PREFIX, LocalEscrowStore.CONFIRMED_KEY_PREFIX)
-        val before = storesOf(seller)
+        // The vault fails on the confirmed trade's erase (the escrow record's, just before it, went through).
+        seller.vault.throwOnErase = listOf(LocalEscrowStore.CONFIRMED_KEY_PREFIX)
         clock = seenAt + keepMs
         // The keep rules are met: the run stops (its wallet closes) and tries to forget the trade.
         until("the run stopped") { seller.engine.live.get() == 0 }
         delay(300)
-        // The confirmed trade could not go, so nothing else of the trade went either (never a trade that opens with no run).
-        assertEquals(before, storesOf(seller))
+        // Cut short: the confirmed trade and the run record stay (the trade still opens, with its own record).
+        assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        assertEquals(seenAt, seller.record()!!.closedSeenAt)
+        assertNull(LocalEscrowStore(seller.vault).read(code))
+        // The vault works again: the next run's keep rule forgets everything.
+        seller.vault.throwOnErase = emptyList()
+        seller.restart()
+        until("every store gone (${storesOf(seller)})") { storesOf(seller).isEmpty() }
+        assertNull(seller.record())
+        assertNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+    }
+
+    @Test
+    fun aVaultThatCannotForgetTheEscrowRecordKeepsTheConfirmedTradeAndTheRunRecord() = runBlocking {
+        val (seller, c) = closedByOthers()
+        until("settled without the device") { c.run.status.value.phase == EscrowRunPhase.SETTLED_WITHOUT_DEVICE }
+        until("closed seen") { seller.record()?.closedSeenAt != null }
+        val seenAt = seller.record()!!.closedSeenAt!!
+        seller.vault.keepOnErase = listOf(LocalEscrowStore.KEY_PREFIX, LocalEscrowStore.CONFIRMED_KEY_PREFIX)
+        clock = seenAt + keepMs
+        until("the run stopped") { seller.engine.live.get() == 0 }
+        delay(300)
         assertNotNull(seller.record())
         assertNotNull(LocalEscrowStore(seller.vault).readConfirmed(code))
+        assertTrue(storesOf(seller).any { it.startsWith(LocalEscrowStore.KEY_PREFIX) })
     }
 
     @Test
@@ -2247,17 +2268,31 @@ class LiveEscrowRuntimeTest {
     }
 
     @Test
-    fun aForgetCutShortAfterTheConfirmedTradeNeverLeavesAConfirmedTradeWithoutItsEscrowRecord() = runBlocking {
+    fun aForgetCutShortKeepsTheConfirmedTradeAndALaterForgetClearsEverything() = runBlocking {
         val vault = Vault()
         val store = LocalEscrowStore(vault)
-        store.putConfirmed(ConfirmedTradeRecord(code = code, role = "seller", ownAddress = sellerRefund, deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), maxFiat.toString())))
+        val trade = ConfirmedTradeRecord(code = code, role = "seller", ownAddress = sellerRefund, deal = ConfirmedDealRecord("seller", take.toString(), "USD", rate.toString(), maxFiat.toString()))
+        store.putConfirmed(trade)
         vault.values[LocalEscrowStore.keyOf(code)] = "{}" // the escrow record (its content is not read here)
-        vault.throwOnErase = listOf(LocalEscrowStore.KEY_PREFIX) // the second erase fails
-        val thrown = runCatching { store.forget(code) }.exceptionOrNull()
-        assertTrue("forget fails: $thrown", thrown is com.x2f.demo.core.escrow.LocalEscrowException)
-        // The confirmed trade went first: no trade opens without its escrow record; what is left is unreachable.
+        // The second erase (the confirmed trade) fails: it stays, so the trade still opens and is forgotten again.
+        vault.throwOnErase = listOf(LocalEscrowStore.CONFIRMED_KEY_PREFIX)
+        assertTrue(runCatching { store.forget(code) }.exceptionOrNull() is com.x2f.demo.core.escrow.LocalEscrowException)
+        assertNotNull(store.readConfirmed(code))
+        assertFalse(vault.values.containsKey(LocalEscrowStore.keyOf(code)))
+        // A later forget clears it (the escrow record already gone is no failure).
+        vault.throwOnErase = emptyList()
+        assertTrue(store.forget(code))
         assertNull(store.readConfirmed(code))
-        assertTrue(vault.values.containsKey(LocalEscrowStore.keyOf(code)))
+        // The first erase (the escrow record) fails: the confirmed trade was not touched.
+        store.putConfirmed(trade)
+        vault.values[LocalEscrowStore.keyOf(code)] = "{}"
+        vault.throwOnErase = listOf(LocalEscrowStore.KEY_PREFIX)
+        assertTrue(runCatching { store.forget(code) }.exceptionOrNull() is com.x2f.demo.core.escrow.LocalEscrowException)
+        assertNotNull(store.readConfirmed(code))
+        vault.throwOnErase = emptyList()
+        assertTrue(store.forget(code))
+        assertNull(store.readConfirmed(code))
+        assertFalse(vault.values.containsKey(LocalEscrowStore.keyOf(code)))
     }
 
     @Test
