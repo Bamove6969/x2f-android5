@@ -606,6 +606,44 @@ class LiveAuthViewModelTest {
     }
 
     @Test
+    fun unknownThenASignUp_isASessionChange_atItsStart() = runBlocking {
+        on("GET /v1/account/me", 503, """{"error":"unavailable"}""")
+        vm.refresh()
+        assertEquals(LiveAuthPhase.Unknown, phase)
+        val before = sessionKey()
+        // A new account is made and signed in on this device (Aurora, not whoever held the cookie).
+        startPasskeyRoutes()
+        on("GET /v1/terms", 200, """{"version":"$v"}""")
+        on("POST /v1/register/webauthn/finish", 201, """{"tradeTag":"Aurora"}""")
+        answers.remove("GET /v1/account/me")
+        on("GET /v1/account/me", 200, me(full))
+        val phases = phasesDuring { vm.signUp("Aurora", "aurora-login", termsTicked = true, shownVersion = v) }
+        assertEquals(LiveAuthPhase.LoggedOut, phases[1])
+        assertTrue(phase is LiveAuthPhase.SignedIn)
+        assertEquals(1, vm.state.value.signInAttempts)
+        assertFalse(sameLiveSession(before, sessionKey()))
+        // A sign-up refused before anything is sent (Terms not ticked) has still begun: from Unknown it is
+        // not signed in, and stays so (a failed or cancelled attempt never goes back to Unknown).
+        val fresh = newVm()
+        val fresh0 = sessionKey(fresh)
+        fresh.signUp("Aurora", "aurora-login", termsTicked = false, shownVersion = v)
+        assertEquals(LiveAuthPhase.LoggedOut, fresh.state.value.phase)
+        assertFalse(sameLiveSession(fresh0, sessionKey(fresh)))
+    }
+
+    @Test
+    fun aCancelledSignInFromUnknown_staysLoggedOut_neverBackToUnknown() = runBlocking {
+        on("GET /v1/account/me", 503, """{"error":"unavailable"}""")
+        vm.refresh()
+        val before = sessionKey()
+        startPasskeyRoutes()
+        authenticator.next = PasskeyOutcome.Cancelled
+        vm.signInWithPasskey(null)
+        assertEquals(LiveAuthPhase.LoggedOut, phase)
+        assertFalse(sameLiveSession(before, sessionKey()))
+    }
+
+    @Test
     fun unknownThenARefreshIntoTheSameAccount_isNoChange() = runBlocking {
         // SF1: no sign-in action, only the session check succeeding later: the same session.
         on("GET /v1/account/me", 503, """{"error":"unavailable"}""")
