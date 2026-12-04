@@ -184,6 +184,7 @@ import com.x2f.demo.core.state.LiveTradeStartEntry
 import com.x2f.demo.core.state.LiveTradeStartPane
 import com.x2f.demo.core.state.LiveTradeStartState
 import com.x2f.demo.core.state.LiveSessionKey
+import com.x2f.demo.core.state.liveAccountOf
 import com.x2f.demo.core.state.LiveTradeStartViewModel
 import com.x2f.demo.core.state.TakeQuote
 import com.x2f.demo.core.state.backStackAfterHandoff
@@ -370,11 +371,12 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     val liveAuth = rememberLiveAuth(appViewModel.endpoints)
     val liveAuthState by liveAuth.state.collectAsState()
     // The live session the open room and trade start belong to: the mode, the server, the session cookie and
-    // the account signed in here (a login as someone else changes it; a refresh into the same account does
-    // not: sameLiveSession). On a change both are released (a busy start finishes the step it sent first) and
-    // hidden; an Activity recreation binds the same key and rebinds the same flow.
+    // the account signed in here (liveAccountOf). A logout, a 401 or a login stage is a change, and so is the
+    // account after it; a refresh from Unknown into the same account is not (sameLiveSession). On a change both
+    // are released (a busy start finishes the step it sent first) and hidden; an Activity recreation binds the
+    // same key and rebinds the same flow.
     val liveSessionKey = LiveSessionKey(
-        appState.liveMode, appState.serverUrl, signedIn, (liveAuthState.phase as? LiveAuthPhase.SignedIn)?.me?.tradeTag,
+        appState.liveMode, appState.serverUrl, signedIn, liveAccountOf(liveAuthState.phase),
     )
     LaunchedEffect(liveSessionKey) {
         val bound = appViewModel.liveTrade.rebind(liveSessionKey)
