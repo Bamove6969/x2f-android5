@@ -38,6 +38,9 @@ val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
     // Trade backup: key fingerprints, a trade's encrypted backup, and the pasted decrypted one (key shares, the
     // wallet password).
     DemoRoute.ESCROW_BACKUP,
+    // Not listed on purpose (gap 12): the live TRADER_PROFILE / REVIEWS (what any signed-in trader reads at /u/:name)
+    // and LIVE_REVIEW_DISPUTE (my own public review and the reason typed) show no key, code, address or escrow detail.
+    // A finished trade's rating card shows inside TRADE_ROOM, which is listed.
 )
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
