@@ -89,6 +89,11 @@ class Wallet2JniSessionTest {
 
         // A finished wallet saves and reopens to the same address.
         assertEquals(addresses[0], engine.resumeMultisigSession(wallets[2].save()).address())
+        // From its keys only (a restored backup, JNI v7): wallet2 keeps the multisig keys in the keys buffer, so the
+        // same 2-of-3 wallet opens with no cache at all.
+        val keysOnly = engine.resumeMultisigSession(wallets[1].save().copy(cache = ""))
+        assertEquals(addresses[0], keysOnly.address())
+        (keysOnly as NativeMultisigSession).close()
         (wallets[2] as NativeMultisigSession).close()
         assertEquals("native-error:WALLET_NOT_OPEN", code { wallets[2].address() })
     }
