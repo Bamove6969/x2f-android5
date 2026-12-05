@@ -91,7 +91,8 @@ class Wallet2JniSessionTest {
         assertEquals(addresses[0], engine.resumeMultisigSession(wallets[2].save()).address())
         // From its keys only (a restored backup, JNI v7): wallet2 keeps the multisig keys in the keys buffer, so the
         // same 2-of-3 wallet opens with no cache at all.
-        val keysOnly = engine.resumeMultisigSession(wallets[1].save().copy(cache = ""))
+        assertEquals(EscrowEngineException.BAD_SAVED_SESSION, code { engine.resumeMultisigSession(wallets[1].save().copy(cache = "")) })
+        val keysOnly = engine.resumeMultisigSession(wallets[1].save().copy(cache = ""), keysOnlyAllowed = true)
         assertEquals(addresses[0], keysOnly.address())
         (keysOnly as NativeMultisigSession).close()
         (wallets[2] as NativeMultisigSession).close()

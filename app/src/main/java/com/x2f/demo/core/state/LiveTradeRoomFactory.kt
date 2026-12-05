@@ -398,9 +398,23 @@ class LiveTradeGraph(
             return false
         }
         session = key
+        memberSeen = false
         releaseRoom()
         releaseTradeStart()
         return true
+    }
+
+    /** This live session was seen as a team member's ([roomKind]); cleared when the session changes ([bindSession]). */
+    private var memberSeen = false
+
+    /**
+     * Which room a live trade opens for [phase] ([liveRoomKindOf]), remembering a member's session until the session
+     * changes, so a phase passed through on the way out (or a re-read's Unknown) never builds the owner's room.
+     */
+    @Synchronized
+    fun roomKind(phase: LiveAuthPhase): LiveRoomKind {
+        if (phase is LiveAuthPhase.SignedIn && memberOf(phase.me) != null) memberSeen = true
+        return liveRoomKindOf(phase, memberSeen)
     }
 
     /** [bindSession], then the flow the screen shows now ([LiveSessionBinding]); what MainActivity applies. */
@@ -418,6 +432,18 @@ class LiveTradeGraph(
     private var closed = false
 
     /**
+     * The room for [tradeCode] under [phase] ([roomKind], so a member's session stays one): the owner's room ([roomFor]) only for a
+     * full session that is not a member's, the member's ([memberRoomFor]) for a member's, and nothing at
+     * all otherwise: no stored record retried, no escrow run, no stream.
+     */
+    fun openRoom(tradeCode: String, phase: LiveAuthPhase): LiveRoomOpen = when (roomKind(phase)) {
+        LiveRoomKind.WAIT -> LiveRoomOpen.Wait
+        LiveRoomKind.NONE -> LiveRoomOpen.None
+        LiveRoomKind.MEMBER -> LiveRoomOpen.Member(memberRoomFor(tradeCode))
+        LiveRoomKind.OWNER -> LiveRoomOpen.Owner(roomFor(tradeCode))
+    }
+
+    /**
      * The one running room, for [tradeCode]: the same instance while the code stays the same (it survives
      * recomposition and rotation, as the graph lives in the app ViewModel); a new one for another code,
      * after cancelling the previous room's scope.
@@ -433,12 +459,37 @@ class LiveTradeGraph(
         return newRoom(code, scope).also { current = Room(code, it, scope) }
     }
 
-    /** Stops the running room, if any (leaving live mode, or before another one starts). */
+    /** Stops the running room, if any (leaving live mode, or before another one starts), the member's room too. */
     @Synchronized
     fun releaseRoom() {
         current?.vm?.closeEscrow() // the room's escrow party stops (channel.stop()) with the room
         current?.scope?.cancel()
         current = null
+        currentMember?.scope?.cancel()
+        currentMember = null
+    }
+
+    private class MemberRoom(val code: String, val vm: MemberTradeRoomModel, val scope: CoroutineScope?)
+
+    private var currentMember: MemberRoom? = null
+
+    /**
+     * The one running room of a team member's session, for [tradeCode] (web TradeRoom `MemberRoom`): the same
+     * instance while the code stays the same, a new one for another code. Opening it stops the owner's room, if
+     * any, and it never touches the escrow: no run is opened, no record stored, no wallet made.
+     */
+    @Synchronized
+    fun memberRoomFor(tradeCode: String): MemberTradeRoomModel {
+        check(!closed) { "closed" }
+        val code = normalizeTradeCode(tradeCode) ?: throw IllegalArgumentException("not a trade code")
+        memberSeen = true
+        currentMember?.let { if (it.code == code) return it.vm }
+        releaseRoom()
+        startStream()
+        val scope = newRoomScope?.invoke()
+        val vm = MemberTradeRoomModel(code, api.asMemberTradeRoomApi(), events, scope)
+        currentMember = MemberRoom(code, vm, scope)
+        return vm
     }
 
     /** A [ViewModelProvider.Factory] for a room of [tradeCode] on its own viewModelScope. */
