@@ -432,6 +432,18 @@ class LiveTradeGraph(
     private var closed = false
 
     /**
+     * The room for [tradeCode] under [phase] ([roomKind], so a member's session stays one): the owner's room ([roomFor]) only for a
+     * full session that is not a member's, the member's ([memberRoomFor]) for a member's, and nothing at
+     * all otherwise: no stored record retried, no escrow run, no stream.
+     */
+    fun openRoom(tradeCode: String, phase: LiveAuthPhase): LiveRoomOpen = when (roomKind(phase)) {
+        LiveRoomKind.WAIT -> LiveRoomOpen.Wait
+        LiveRoomKind.NONE -> LiveRoomOpen.None
+        LiveRoomKind.MEMBER -> LiveRoomOpen.Member(memberRoomFor(tradeCode))
+        LiveRoomKind.OWNER -> LiveRoomOpen.Owner(roomFor(tradeCode))
+    }
+
+    /**
      * The one running room, for [tradeCode]: the same instance while the code stays the same (it survives
      * recomposition and rotation, as the graph lives in the app ViewModel); a new one for another code,
      * after cancelling the previous room's scope.
