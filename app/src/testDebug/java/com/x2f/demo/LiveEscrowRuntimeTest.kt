@@ -2990,15 +2990,6 @@ class LiveEscrowRuntimeTest {
         assertNull(buyer.record()!!.intent!!.prior)
     }
 
-    /** The record [run] holds in memory (reflection: TradeEscrowRun.current()). */
-    private fun memoryOf(run: TradeEscrowRun): EscrowRunRecord =
-        TradeEscrowRun::class.java.getDeclaredMethod("current").apply { isAccessible = true }.invoke(run) as EscrowRunRecord
-
-    /** Changes the record [run] holds in memory, as its own code would (reflection: TradeEscrowRun.mutate()). */
-    private fun mutateRun(run: TradeEscrowRun, change: (EscrowRunRecord) -> EscrowRunRecord) {
-        TradeEscrowRun::class.java.getDeclaredMethod("mutate", Function1::class.java).apply { isAccessible = true }.invoke(run, change)
-    }
-
     /**
      * The buyer's standing co-sign at the take amount (its party took release A, uncommitted), with a rebind to [grown]
      * (release B) as saved before its hand-off reached the party: the prior is A, the bound B. The API shows the take
