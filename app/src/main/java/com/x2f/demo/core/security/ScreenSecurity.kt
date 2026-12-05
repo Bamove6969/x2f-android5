@@ -41,6 +41,9 @@ val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
     DemoRoute.SELF_DESTRUCT,
     DemoRoute.OWNER_KEYS,
     DemoRoute.STAFF_IMPORT_VERIFY,
+    // Trade backup: key fingerprints, a trade's encrypted backup, and the pasted decrypted one (key shares, the
+    // wallet password).
+    DemoRoute.ESCROW_BACKUP,
 )
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

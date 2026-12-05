@@ -37,6 +37,7 @@ import com.x2f.demo.core.escrow.PolicyTrade
 import com.x2f.demo.core.escrow.SettledCheck
 import com.x2f.demo.core.escrow.SettledExpected
 import com.x2f.demo.core.escrow.SettledProof
+import com.x2f.demo.core.escrow.restoredForRun
 import com.x2f.demo.core.escrow.SignalDeal
 import com.x2f.demo.core.escrow.SignalType
 import com.x2f.demo.core.escrow.SignalsChannel
@@ -611,6 +612,13 @@ class TradeEscrowRun internal constructor(
     @Volatile internal var tapSaveFailedGate: (suspend () -> Unit)? = null
 
     /**
+     * Tests only (null in the app): awaited in a tick's release binding with the amount it would bind, after
+     * priorTaken() and before mayRebindUp(), so a test can have the party take the rebound release in between (gap 2:
+     * one rebind at a time, web mayRebindUp's `releasePrior` check). The tick holds [tickLock] meanwhile.
+     */
+    @Volatile internal var rebindGate: (suspend (BigInteger) -> Unit)? = null
+
+    /**
      * The record as last stored. Web `doneUnsaved` (apps/web/src/escrow/runtime.ts on main: declared at L549, set
      * around the saves that make an intent `done` in settle() L1405-L1407 and afterClose() L1788/L1871, read by
      * refresh() L1483 `if (i?.done && !this.doneUnsaved) return this.set('done')`).
@@ -638,6 +646,13 @@ class TradeEscrowRun internal constructor(
         // A forget that began and was cut short: finish it and nothing else (no party, no signals, no API call). The
         // party state may be gone already, so starting a party here would build a fresh one on a closed trade.
         if (current().forgetting) return forget()
+        // Web run() (Plan 6 Task 18): a record restored from a backup runs only as restoredForRun makes it (a fresh
+        // export/import round before any build or co-sign, both seqs past the lost device's, R26), stored before
+        // anything else runs.
+        if (stored?.restored == true) {
+            rec = withContext(deps.ioDispatcher) { restoredForRun(deps.vault, stored) }
+            saved = rec // as restoredForRun stored it
+        }
         // Web run(): a record stopped for good stays stopped; an escrow-failed alarm for an unproven settlement stays
         // shown, but the run goes on (read-only: [tickLocked] does nothing but the proof) for its recheck window.
         current().failed?.let { failed ->
@@ -999,6 +1014,7 @@ class TradeEscrowRun internal constructor(
                 // refused, whatever the intents did in between.
                 val bound = EscrowRunStore.big(current().releaseBoundAtomic)
                 val amount = BigInteger.valueOf(ctx.deal.amountAtomic)
+                rebindGate?.invoke(amount)
                 if (bound != null && amount != bound && mayRebindUp(v, bound, amount)) {
                     // Gap 2: growth before paid moves the bound up; saved below, with the prior bound and outcome,
                     // before the party gets the new outcome (I8, review M2).
