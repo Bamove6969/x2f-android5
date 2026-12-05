@@ -287,13 +287,16 @@ class NativeMoneroWalletEngine(
      * `if (saved.cache !== '') config.setCacheData(...)`; wallet2 `load` with an empty cache buffer, JNI v7).
      * `bad-saved-session` for a save of another version, keys that are not strict non-empty base64, a cache that is
      * neither empty nor strict base64, or buffers wallet2 cannot open (corrupt, or sealed under another password).
-     * Refuses like [createMultisigSession] first.
+     * An empty cache opens only with [keysOnlyAllowed] (the run record is restored, or restored for this run:
+     * EscrowRunRecord.restoredKeysOnly); otherwise it is `bad-saved-session` (fail closed: a cache that went missing
+     * could have held nonces this wallet already used). Refuses like [createMultisigSession] first.
      */
-    override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession {
+    override suspend fun resumeMultisigSession(saved: SavedMultisigSession, keysOnlyAllowed: Boolean): MultisigSession {
         val passwords = sessionPreconditions()
         fun badSaved(detail: String): Nothing =
             throw EscrowEngineException(EscrowEngineException.BAD_SAVED_SESSION, detail)
         if (saved.v != NativeMultisigSession.SAVED_SESSION_V) badSaved("version")
+        if (saved.cache.isEmpty() && !keysOnlyAllowed) badSaved("an empty cache outside a restore")
         val keys = strictBase64(saved.keys) ?: badSaved("keys are not base64")
         val cache = if (saved.cache.isEmpty()) ByteArray(0) else strictBase64(saved.cache) ?: run { keys.fill(0); badSaved("cache is not base64") }
         val walletId = newWalletId()

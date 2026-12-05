@@ -83,7 +83,8 @@ class NativeMultisigSessionContractTest : MultisigSessionContract() {
         return engine.createMultisigSession()
     }
 
-    override suspend fun resume(saved: SavedMultisigSession): MultisigSession = engine.resumeMultisigSession(saved)
+    override suspend fun resume(saved: SavedMultisigSession, keysOnlyAllowed: Boolean): MultisigSession =
+        engine.resumeMultisigSession(saved, keysOnlyAllowed)
 
     override fun signerOf(prepared: String): String = kexSignerKey(prepared)!!.joinToString("") { "%02x".format(it) }
 
@@ -131,6 +132,26 @@ class NativeMultisigSessionTest {
             assertTrue("v=$v", state is NativeLoadState.Unavailable)
             assertTrue((state as NativeLoadState.Unavailable).reason.startsWith("contract-version-mismatch: native=$v kotlin=7"))
         }
+    }
+
+    @Test
+    fun anEmptyCacheOpensOnlyForARestoredTrade() = runBlocking {
+        val s = engine.createMultisigSession()
+        val saved = s.save()
+        (s as NativeMultisigSession).close()
+        val keysOnly = saved.copy(cache = "")
+        // N5: outside a restore an empty cache is a save that lost its cache (and with it the nonces it used).
+        val before = synchronized(bridge.calls) { bridge.calls.toList() }
+        assertEquals(EscrowEngineException.BAD_SAVED_SESSION, code { engine.resumeMultisigSession(keysOnly) })
+        assertEquals(EscrowEngineException.BAD_SAVED_SESSION, code { engine.resumeMultisigSession(keysOnly, keysOnlyAllowed = false) })
+        assertEquals("never asked native", before, synchronized(bridge.calls) { bridge.calls.toList() })
+        assertEquals(0, bridge.keysOnlyOpens)
+        // A restored trade: its keys alone open it.
+        val reopened = engine.resumeMultisigSession(keysOnly, keysOnlyAllowed = true)
+        assertEquals(1, bridge.keysOnlyOpens)
+        (reopened as NativeMultisigSession).close()
+        // A save with its cache opens either way.
+        (engine.resumeMultisigSession(saved) as NativeMultisigSession).close()
     }
 
     @Test

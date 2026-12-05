@@ -12,6 +12,7 @@ import com.x2f.demo.core.escrow.SignalsState
 import com.x2f.demo.core.escrow.SignalsStateStore
 import com.x2f.demo.core.escrow.SignalsVault
 import com.x2f.demo.core.escrow.freshRoundAfterRestore
+import com.x2f.demo.core.escrow.withoutWalletCache
 import com.x2f.demo.core.network.ChatAttestationDto
 import com.x2f.demo.core.network.ChatIdentityRequest
 import com.x2f.demo.core.network.RulingStatementEnvelopeDto
@@ -97,7 +98,7 @@ class EscrowBackupRuntimeTest {
         override suspend fun settledStatement(code: String): RulingStatementEnvelopeDto? = awaitCancellation()
     }
 
-    private fun start(restored: Boolean, registered: Boolean = true): Triple<Vault, AtomicBoolean, Api> = runBlocking {
+    private fun start(restored: Boolean, registered: Boolean = true, partyWire: String = party, keysOnly: Boolean = false): Triple<Vault, AtomicBoolean, Api> = runBlocking {
         val v = Vault()
         val confirmed = ConfirmedTradeRecord(code = code, role = "seller", ownAddress = "4OwnAddress", deal = ConfirmedDealRecord("seller", "1000", "USD", "15000", "15000"))
         val store = LocalEscrowStore(v, Dispatchers.Unconfined)
@@ -106,9 +107,10 @@ class EscrowBackupRuntimeTest {
             EscrowRunRecord(
                 code = code, role = "seller", identitySeed = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
                 identityCreatedAt = 1, sizeAtomic = "1000", registered = registered, restored = restored,
+                restoredKeysOnly = keysOnly,
             ),
         )
-        v.write(PartyStateStore.KEY_PREFIX + escrowChannel, party)
+        v.write(PartyStateStore.KEY_PREFIX + escrowChannel, partyWire)
         SignalsStateStore(v).save(SignalsState.new(signalsChannel).copy(seq = 3))
         val asked = AtomicBoolean(false)
         val api = Api(asked) { HashMap(v.values) }
@@ -159,4 +161,20 @@ class EscrowBackupRuntimeTest {
         assertEquals(party, v.values[PartyStateStore.KEY_PREFIX + escrowChannel])
         assertEquals(3L, SignalsStateStore(v).load(signalsChannel).seq)
     }
+
+    @Test
+    fun aRestoredPartyMayOpenFromItsKeysOnlyUntilItsCacheIsStored() {
+        // N5: restored with the keys only (as every backup is): the run record allows a keys-only open.
+        val (v, _, _) = start(restored = true, partyWire = withoutWalletCache(party, code))
+        assertTrue(EscrowRunStore(v).load(code, "seller")!!.restoredKeysOnly)
+        // Its party has stored a cache since: the next start clears it, so an empty cache never opens again.
+        val (w, _, _) = start(restored = false, keysOnly = true)
+        withTimeoutOrNullBlocking { !EscrowRunStore(w).load(code, "seller")!!.restoredKeysOnly }
+        assertFalse(EscrowRunStore(w).load(code, "seller")!!.restoredKeysOnly)
+        // Still keys only: kept.
+        val (u, _, _) = start(restored = false, keysOnly = true, partyWire = withoutWalletCache(party, code))
+        assertTrue(EscrowRunStore(u).load(code, "seller")!!.restoredKeysOnly)
+    }
+
+    private fun withTimeoutOrNullBlocking(ok: () -> Boolean) = runBlocking { kotlinx.coroutines.withTimeoutOrNull(5_000) { while (!ok()) delay(10) } }
 }

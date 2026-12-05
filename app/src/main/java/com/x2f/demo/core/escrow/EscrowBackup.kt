@@ -14,6 +14,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.runBlocking
 import org.bouncycastle.bcpg.ArmoredOutputStream
+import org.bouncycastle.bcpg.HashAlgorithmTags
 import org.bouncycastle.bcpg.SymmetricKeyAlgorithmTags
 import org.bouncycastle.bcpg.sig.KeyFlags
 import org.bouncycastle.openpgp.PGPEncryptedDataGenerator
@@ -204,7 +205,7 @@ private fun encryptionKey(ring: PGPPublicKeyRing, now: Long): PGPPublicKey? {
     val sub = subkeys.mapNotNull { k ->
         if (!k.isEncryptionKey) return@mapNotNull null
         val binding = k.signatures.asSequence().map { it as PGPSignature }
-            .filter { it.signatureType == PGPSignature.SUBKEY_BINDING && current(it, now) && verifies(it, primary) { s -> s.verifyCertification(primary, k) } }
+            .filter { it.signatureType == PGPSignature.SUBKEY_BINDING && strongHash(it) && current(it, now) && verifies(it, primary) { s -> s.verifyCertification(primary, k) } }
             .maxByOrNull { it.creationTime.time } ?: return@mapNotNull null
         if (revoked(k, now) { it.signatureType == PGPSignature.SUBKEY_REVOCATION && verifies(it, primary) { s -> s.verifyCertification(primary, k) } }) return@mapNotNull null
         if (expired(k, binding, now) || !flagsEncrypt(binding, absentMeans = false)) return@mapNotNull null
@@ -214,16 +215,35 @@ private fun encryptionKey(ring: PGPPublicKeyRing, now: Long): PGPPublicKey? {
     return primary.takeIf { it.isEncryptionKey && flagsEncrypt(self, absentMeans = true) }
 }
 
-/** The primary's newest self-signature that verifies: a user ID certification, or a direct-key signature. */
+/**
+ * The primary's newest self-signature that verifies: a user ID certification, or a direct-key signature. A user ID
+ * the primary itself revoked (a verified certification revocation) vouches for nothing (openpgp.js skips it).
+ */
 private fun newestSelfSignature(primary: PGPPublicKey, now: Long): PGPSignature? {
     val certs = primary.userIDs.asSequence().flatMap { id ->
-        primary.getSignaturesForID(id)?.asSequence()?.map { it as PGPSignature }.orEmpty()
-            .filter { it.isCertification && it.signatureType != PGPSignature.CERTIFICATION_REVOCATION && current(it, now) && verifies(it, primary) { s -> s.verifyCertification(id, primary) } }
+        val sigs = primary.getSignaturesForID(id)?.asSequence()?.map { it as PGPSignature }.orEmpty().toList()
+        val idRevoked = sigs.any {
+            it.signatureType == PGPSignature.CERTIFICATION_REVOCATION && it.creationTime.time <= now &&
+                verifies(it, primary) { s -> s.verifyCertification(id, primary) }
+        }
+        if (idRevoked) emptySequence() else sigs.asSequence()
+            .filter { it.isCertification && it.signatureType != PGPSignature.CERTIFICATION_REVOCATION && strongHash(it) && current(it, now) && verifies(it, primary) { s -> s.verifyCertification(id, primary) } }
     }
     val direct = primary.getSignaturesOfType(PGPSignature.DIRECT_KEY).asSequence().map { it as PGPSignature }
-        .filter { current(it, now) && verifies(it, primary) { s -> s.verifyCertification(primary) } }
+        .filter { strongHash(it) && current(it, now) && verifies(it, primary) { s -> s.verifyCertification(primary) } }
     return (certs + direct).maxByOrNull { it.creationTime.time }
 }
+
+/**
+ * Hashes openpgp.js rejects (config.rejectHashAlgorithms, and SHA-1 as its message-signature rule): a self-signature
+ * or binding made with one never counts. Revocations are not filtered by this (a weak revocation still revokes).
+ */
+private val WEAK_HASHES: Set<Int> = setOf(
+    HashAlgorithmTags.MD5, HashAlgorithmTags.SHA1, HashAlgorithmTags.RIPEMD160,
+    HashAlgorithmTags.MD2, HashAlgorithmTags.TIGER_192, HashAlgorithmTags.HAVAL_5_160,
+)
+
+private fun strongHash(sig: PGPSignature): Boolean = sig.hashAlgorithm !in WEAK_HASHES
 
 /** Made by [signer] (issuer key ID) and verifies under it; anything that throws is not verified. */
 private fun verifies(sig: PGPSignature, signer: PGPPublicKey, check: (PGPSignature) -> Boolean): Boolean = try {
@@ -373,9 +393,20 @@ fun restoredForRun(vault: SignalsVault, rec: EscrowRunRecord): EscrowRunRecord {
         val s = signals.load(signalsChannel)
         signals.save(s.copy(seq = s.seq + RESTORE_SEQ_GAP))
     }
-    val out = rec.copy(restored = false, chatPrepared = false)
+    val out = rec.copy(restored = false, chatPrepared = false, restoredKeysOnly = vault.contains(partyKey))
     EscrowRunStore(vault).save(out)
     return out
+}
+
+/**
+ * Whether [code]'s stored party state holds its wallet's cache (not the keys alone a backup restores). False for no
+ * party state, or one that does not read (the party's own load then refuses it).
+ */
+fun partyHasCache(vault: SignalsVault, code: String): Boolean = try {
+    val wire = vault.read(BackupKeys.party(code))
+    wire != null && PartyState.fromWire(wire, ChatProtocolV2.channelFor(code, "escrow")).session.cache.isNotEmpty()
+} catch (_: Exception) {
+    false
 }
 
 /** Web restoreInto's answer. */

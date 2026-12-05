@@ -89,8 +89,11 @@ interface EscrowWalletEngine {
     suspend fun createMultisigSession(): MultisigSession =
         throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, "$mode has no multisig session")
 
-    /** engine.ts `EscrowEngine.resume`: the session a party saved. Refuses like [createMultisigSession]. */
-    suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession =
+    /**
+     * engine.ts `EscrowEngine.resume`: the session a party saved. Refuses like [createMultisigSession]. An empty cache
+     * opens only with [keysOnlyAllowed] (a trade restored from a backup, after its fresh round).
+     */
+    suspend fun resumeMultisigSession(saved: SavedMultisigSession, keysOnlyAllowed: Boolean = false): MultisigSession =
         throw EscrowEngineException(EscrowEngineException.UNSUPPORTED, "$mode has no multisig session")
 }
 

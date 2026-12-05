@@ -169,6 +169,13 @@ data class EscrowRunRecord(
      * short (after the party state went) never builds a fresh party on a closed trade. Defaulted: older records decode.
      */
     val forgetting: Boolean = false,
+    /**
+     * Android (N5): restoredForRun applied a restored trade's fresh round, and its stored party may still hold its
+     * wallet's keys only (a backup never carries the cache). Only then may the party's wallet open with an empty cache
+     * (NativeMoneroWalletEngine.resumeMultisigSession); cleared at the first start that finds a cache stored.
+     * Defaulted: older records decode.
+     */
+    val restoredKeysOnly: Boolean = false,
 ) {
     override fun toString(): String = "EscrowRunRecord(code=$code, role=$role, registered=$registered, attested=${attestation != null}, intent=${intent?.kind})"
 

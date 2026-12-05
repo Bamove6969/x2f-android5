@@ -10,7 +10,8 @@ class StagingMultisigSessionContractTest : MultisigSessionContract() {
     override suspend fun newSession(label: String): MultisigSession =
         StagingMultisigSession(MessageDigest.getInstance("SHA-256").digest(label.toByteArray()))
 
-    override suspend fun resume(saved: SavedMultisigSession): MultisigSession = StagingMultisigSession.resume(saved)
+    override suspend fun resume(saved: SavedMultisigSession, keysOnlyAllowed: Boolean): MultisigSession =
+        StagingMultisigSession.resume(saved)
 
     // Its round state is in the cache (tools/party-vectors' format): a keys-only save is bad-saved-session here.
     override val resumesFromKeysOnly = false
