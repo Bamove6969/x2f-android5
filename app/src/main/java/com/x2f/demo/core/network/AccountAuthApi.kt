@@ -217,6 +217,9 @@ class AccountAuthApi internal constructor(private val t: X2fTransport) {
     suspend fun cancelApproval(approvalId: String) =
         t.sendUnit(HttpMethod.Post, listOf("v1", "login", "approval", approvalId, "cancel"))
 
+    /** `GET /v1/account/ban` (allowed under a site ban): the bans in force, unfinished trades and moderator contacts. */
+    suspend fun ban(): JsonElement = t.get(listOf("v1", "account", "ban"), JsonElement.serializer())
+
     companion object {
         const val RECOVERY_CODE_KIND = "recovery-code"
     }

@@ -205,6 +205,11 @@ import com.x2f.demo.core.state.requoteCodeOf
 import com.x2f.demo.core.state.asReviewApi
 import com.x2f.demo.core.state.asBlockedApi
 import com.x2f.demo.core.state.BlockedUsersViewModel
+import com.x2f.demo.core.state.FrozenShown
+import com.x2f.demo.core.state.FrozenWatch
+import com.x2f.demo.core.state.asAccountHoldsApi
+import com.x2f.demo.ui.screens.LiveAccountFrozenRoute
+import com.x2f.demo.ui.screens.LiveBanNoticeRoute
 import com.x2f.demo.ui.screens.LiveBlockedUsersScreen
 import com.x2f.demo.ui.screens.LiveProfileScreen
 import com.x2f.demo.ui.screens.LiveDisputeReviewScreen
@@ -533,6 +538,31 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     BackHandler(enabled = appState.liveMode && liveAuthState.phase.showsSecret && currentRoute == liveAuthRouteFor(liveAuthState.phase)) {
         liveAuth.cancelTotp()
     }
+
+    // The account's holds (web AccountFrozen.tsx, AccountBanned.tsx): any trader route's 403 `banned` opens the ban
+    // notice (web api/client.ts), and after a login the account owner's frozen state opens its notice once per
+    // freeze, never over a trade page (FrozenWatch).
+    val holdsApi = remember(appViewModel.endpoints) { appViewModel.endpoints.asAccountHoldsApi() }
+    LaunchedEffect(appState.liveMode) {
+        if (!appState.liveMode) return@LaunchedEffect
+        var seen = appViewModel.endpoints.bannedSignals.value
+        appViewModel.endpoints.bannedSignals.collect { n ->
+            if (n > seen) {
+                seen = n
+                if (backStack.lastOrNull() != DemoRoute.BAN_NOTICE) navigate(DemoRoute.BAN_NOTICE)
+            }
+        }
+    }
+    val frozenWatchOwner = (liveAuthState.phase as? LiveAuthPhase.SignedIn)?.me?.takeIf { it.kind == "trader" && it.isOwner }?.tradeTag
+    val frozenWatch = remember(appState.liveMode, appState.serverUrl, frozenWatchOwner) {
+        if (appState.liveMode && frozenWatchOwner != null) {
+            FrozenWatch({ holdsApi.freeze() }, FrozenShown.since) { navigate(DemoRoute.ACCOUNT_FROZEN) }
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(frozenWatch) { frozenWatch?.check { backStack.lastOrNull() ?: DemoRoute.BROWSE } }
+    LaunchedEffect(frozenWatch, currentRoute) { frozenWatch?.onRoute(currentRoute) }
 
     X2fTheme(night = nightTheme) {
         val x2f = LocalX2fColors.current
@@ -1179,8 +1209,34 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     DemoRoute.JABBER_EVENTS -> JabberEventsScreen(::navigate, ::popBack)
                     DemoRoute.RECOVERY_HOLD -> RecoveryHoldScreen(::navigate, ::popBack)
                     DemoRoute.HOLD_CHANGE -> HoldChangeScreen(::navigate, ::popBack)
-                    DemoRoute.ACCOUNT_FROZEN -> AccountFrozenScreen(::navigate, ::popBack)
-                    DemoRoute.BAN_NOTICE -> BanNoticeScreen(::navigate, ::popBack)
+                    DemoRoute.ACCOUNT_FROZEN -> if (appState.liveMode) {
+                        LiveAccountFrozenRoute(
+                            api = holdsApi,
+                            key = appState.serverUrl to signedIn,
+                            onNone = { navigateRoot(DemoRoute.BROWSE) },
+                            onDispute = { code ->
+                                // The dispute shows inside the live room (web /trade/:code/dispute).
+                                liveTradeCode = code
+                                navigate(DemoRoute.TRADE_ROOM)
+                            },
+                            onHome = { navigateRoot(DemoRoute.BROWSE) },
+                        )
+                    } else {
+                        AccountFrozenScreen(::navigate, ::popBack)
+                    }
+                    DemoRoute.BAN_NOTICE -> if (appState.liveMode) {
+                        LiveBanNoticeRoute(
+                            api = holdsApi,
+                            key = appState.serverUrl to signedIn,
+                            onNone = { navigateRoot(DemoRoute.BROWSE) },
+                            onOpenTrade = { code ->
+                                liveTradeCode = code
+                                navigate(DemoRoute.TRADE_ROOM)
+                            },
+                        )
+                    } else {
+                        BanNoticeScreen(::navigate, ::popBack)
+                    }
                     DemoRoute.COMPROMISED -> CompromisedScreen(::navigate, ::popBack)
                     DemoRoute.DELETE_ACCOUNT -> DeleteAccountScreen(::navigate, ::popBack)
                     DemoRoute.SELF_DESTRUCT -> SelfDestructScreen(::navigate, ::popBack)
