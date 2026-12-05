@@ -567,7 +567,8 @@ class LiveChatFlowTest {
         val vm = room()
         loaded(vm)
         val r = runBlocking { vm.openDispute("paid", "") }
-        assertEquals(LiveActionResult.Failed("grant-required"), r)
+        // A pending attestation is the chat's own problem, not "open the chat": the neutral refusal.
+        assertEquals(LiveActionResult.Failed("grant-unavailable"), r)
         assertEquals(1, posted("/v1/trades/$TRADE/dispute").size)
         assertNull(vm.state.value.openedDispute)
     }

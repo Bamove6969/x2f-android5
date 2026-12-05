@@ -31,6 +31,12 @@ val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
     // Live Add a new address: the full payout address typed, and the PGP confirm's challenge.
     DemoRoute.LIVE_ADD_WALLET,
     DemoRoute.TRADE_ROOM,
+    // Disputes: the escrow amount, the ruling, the payout address ending and the appeal (the live room shows them
+    // inside TRADE_ROOM; these are the routes of their own).
+    DemoRoute.DISPUTE_OPEN,
+    DemoRoute.DISPUTE_ROOM,
+    DemoRoute.DISPUTE_RULING,
+    DemoRoute.APPEAL_NOTICE,
     DemoRoute.REFUNDED,
     DemoRoute.SELF_DESTRUCT,
     DemoRoute.OWNER_KEYS,
@@ -38,6 +44,12 @@ val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
     // Trade backup: key fingerprints, a trade's encrypted backup, and the pasted decrypted one (key shares, the
     // wallet password).
     DemoRoute.ESCROW_BACKUP,
+    // Not listed on purpose (gap 12): the live TRADER_PROFILE / REVIEWS (what any signed-in trader reads at /u/:name)
+    // and LIVE_REVIEW_DISPUTE (my own public review and the reason typed) show no key, code, address or escrow detail.
+    // A finished trade's rating card shows inside TRADE_ROOM, which is listed.
+    // Also not listed (profile gaps): BADGE_SETTINGS, LIVE_RECORD_EXPORT and LIVE_PUBLIC_RECORD (a reputation summary
+    // signed by X2F; at most a public PGP fingerprint, never a key or an amount), and the private trader notes on a
+    // profile (team notes on another trader, no key, code, address or escrow detail).
 )
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
