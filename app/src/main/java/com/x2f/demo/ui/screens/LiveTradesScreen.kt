@@ -112,12 +112,39 @@ fun LiveTradeRoomPlaceholder(pane: TradeRoomPane, modifier: Modifier = Modifier)
     }
 }
 
-/** A live trade picked while the session is not known yet (LiveRoomKind.WAIT): no room starts until it is. */
+/** The WAIT pane's text when the one session read failed (liveRoomWaitFailed). */
+const val LIVE_ROOM_WAIT_FAILED_TEXT = "Your session could not be checked, so this trade's room is not open."
+
+/** The NONE pane: a live trade picked without a full session. No room starts from here. */
+const val LIVE_ROOM_NO_SESSION_TITLE = "Not signed in"
+const val LIVE_ROOM_NO_SESSION_BODY = "Finish signing in to open this trade's room."
+
+/**
+ * A live trade picked while the session is not known yet (LiveRoomKind.WAIT): no room starts until it is.
+ * When the session read failed ([failed]) a retry is offered instead of the spinner.
+ */
 @Composable
-fun LiveTradeRoomWaiting(modifier: Modifier = Modifier) {
+fun LiveTradeRoomWaiting(failed: Boolean, onRetry: () -> Unit, modifier: Modifier = Modifier) {
     val x2f = LocalX2fColors.current
     Column(modifier = modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
-        CircularProgressIndicator(color = x2f.moneroInk)
+        if (failed) {
+            Text(LIVE_ROOM_WAIT_FAILED_TEXT, color = x2f.inkMuted, fontSize = 14.sp)
+            Spacer(Modifier.height(12.dp))
+            TextButton(onClick = onRetry) { Text("Try again", color = x2f.moneroInk) }
+        } else {
+            CircularProgressIndicator(color = x2f.moneroInk)
+        }
+    }
+}
+
+/** A live trade picked without a full session (LiveRoomKind.NONE): neither room starts. */
+@Composable
+fun LiveTradeRoomNoSession(modifier: Modifier = Modifier) {
+    val x2f = LocalX2fColors.current
+    Column(modifier = modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+        Text(LIVE_ROOM_NO_SESSION_TITLE, color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Spacer(Modifier.height(8.dp))
+        Text(LIVE_ROOM_NO_SESSION_BODY, color = x2f.inkMuted, fontSize = 14.sp)
     }
 }
 

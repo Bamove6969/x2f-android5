@@ -28,6 +28,10 @@ import com.x2f.demo.core.state.LiveChatUnavailableException
 import com.x2f.demo.core.state.LiveTradeConfig
 import com.x2f.demo.core.state.LiveTradeEventSource
 import com.x2f.demo.core.state.LiveTradeGraph
+import com.x2f.demo.core.state.LiveAuthPhase
+import com.x2f.demo.core.state.LiveRoomOpen
+import com.x2f.demo.core.network.AccountMeDto
+import kotlinx.serialization.json.Json
 import com.x2f.demo.core.state.MemberActs
 import com.x2f.demo.core.state.MemberRoomScreen
 import com.x2f.demo.core.state.LiveTradeViewModel
@@ -441,6 +445,37 @@ class LiveTradeWiringTest {
         await(vm, "prompt gone") { !vm.state.value.promptPayoutConfirmation }
         // Still no signed terms on this device: release stays blocked.
         assertEquals(ReleaseGate.Blocked("no-settlement-facts"), vm.state.value.releaseGate)
+    }
+
+    @Test
+    fun openRoom_withoutAFullOwnerSession_neverReachesTheOwnersRoomOrTheEscrow() {
+        run { store.put(record()) } // this device's record for the trade: the owner's room would open its escrow
+        for (phase in NO_SESSION_PHASES + LiveAuthPhase.Unknown) {
+            synchronized(requests) { requests.clear() }
+            streamStarts = 0
+            var wallets = 0
+            var scopes = 0
+            val g = LiveTradeGraph(
+                api = api(), events = fakeEvents, escrow = source, chatCodec = UnavailableLiveChatCodec, config = CONFIG, payoutPins = pins,
+                walletFactory = { wallets++; selectEscrowWalletEngine(WalletEngineMode.NATIVE_MONERO_JNI) },
+                startStream = { streamStarts++ },
+                newRoomScope = { scopes++; CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Unconfined) },
+            )
+            val open = g.openRoom(CODE, phase)
+            assertEquals("$phase", if (phase == LiveAuthPhase.Unknown) LiveRoomOpen.Wait else LiveRoomOpen.None, open)
+            runBlocking { delay(50) }
+            assertEquals("$phase: no request", emptyList<Pair<HttpMethod, String>>(), synchronized(requests) { requests.toList() })
+            assertEquals("$phase: no wallet", 0, wallets)
+            assertEquals("$phase: no room scope (no room, no stored-record retry)", 0, scopes)
+            assertEquals("$phase: no stream", 0, streamStarts)
+            g.close()
+        }
+        // The two full sessions: a member's gets the member room only, an owner's the owner's room.
+        val g = graph()
+        val member = g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct", member = Json.parseToJsonElement("""{"name":"Sam"}"""))))
+        assertTrue(member is LiveRoomOpen.Member)
+        assertTrue(g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))) is LiveRoomOpen.Owner)
+        g.close()
     }
 
     @Test

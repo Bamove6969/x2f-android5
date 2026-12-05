@@ -193,16 +193,49 @@ enum class LiveRoomKind {
     /** The session is not known yet: neither room starts, so the owner's escrow never boots on a member's device. */
     WAIT,
 
+    /**
+     * No full session (logged out, Terms, a second method, a recovery code, an approval, an enrolment):
+     * no room starts and the session is not read again from here. A member's session passes through these
+     * (afterSession, a 403 `terms-required`, a 401), so the owner's room must never be the default.
+     */
+    NONE,
+
     /** A team member's session (`member` in `GET /v1/account/me`): [MemberTradeRoomModel], never the escrow. */
     MEMBER,
 
-    /** The account owner's (or no) session: the owner's LiveTradeViewModel. */
+    /** The account owner's full session (SignedIn, not a member): the owner's LiveTradeViewModel. */
     OWNER,
 }
 
-/** web TradeRoom: `session.status === 'loading'` waits, `memberOf(session) !== null` is the member room. */
+/**
+ * web TradeRoom: `session.status === 'loading'` waits, `memberOf(session) !== null` is the member room.
+ * OWNER only for a full session that is not a member's; every other phase is named here (no `else`), so
+ * a new phase must be placed on purpose and never falls into the owner's room.
+ */
 fun liveRoomKindOf(phase: LiveAuthPhase): LiveRoomKind = when (phase) {
     LiveAuthPhase.Unknown -> LiveRoomKind.WAIT
     is LiveAuthPhase.SignedIn -> if (memberOf(phase.me) != null) LiveRoomKind.MEMBER else LiveRoomKind.OWNER
-    else -> LiveRoomKind.OWNER
+    LiveAuthPhase.LoggedOut,
+    is LiveAuthPhase.AwaitingApproval,
+    is LiveAuthPhase.TermsRequired,
+    LiveAuthPhase.SecondMethodRequired,
+    is LiveAuthPhase.TotpEnrol,
+    LiveAuthPhase.RecoveryCodeMissing,
+    is LiveAuthPhase.RecoveryCode,
+    -> LiveRoomKind.NONE
 }
+
+/** What [LiveTradeGraph.openRoom] opened for a live trade: at most one room, and none without a full session. */
+sealed interface LiveRoomOpen {
+    data object Wait : LiveRoomOpen
+    data object None : LiveRoomOpen
+    class Member(val vm: MemberTradeRoomModel) : LiveRoomOpen
+    class Owner(val vm: LiveTradeViewModel) : LiveRoomOpen
+}
+
+/**
+ * The WAIT pane's state: the one session read failed and nothing is running, so a retry is offered
+ * instead of a spinner that never ends.
+ */
+fun liveRoomWaitFailed(state: LiveAuthUiState): Boolean =
+    state.phase == LiveAuthPhase.Unknown && !state.busy && state.error != null
