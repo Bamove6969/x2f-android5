@@ -419,6 +419,11 @@ data class LiveTradeUiState(
      * [EscrowRunView.restitution] alone (attested terms and a statement verified on this device).
      */
     val disputeOutcome: String? = null,
+    /**
+     * Gap 12: the dispute's status, round and outcome from the dispute room's last read (either side, a trade with a
+     * dispute), for the rating's re-read only (web DisputeRuling `watch`); null otherwise.
+     */
+    val disputeWatch: DisputeWatch? = null,
     /** A payment proof is being sent from this view model: the form stays busy (also when it is shown again mid-send). */
     val paymentProofSending: Boolean = false,
     /** The buyer's cancel and the mutual cancel (TradeCancel.kt). */
@@ -532,6 +537,10 @@ class LiveTradeViewModel(
     localMarks: TradeLocalMarks? = null,
     /** `GET /v1/trades/:code/dispute` and `POST /v1/trades/:code/appeal` for the dispute room ([disputeRoom]). */
     disputeCalls: DisputeRoomCalls = api.asDisputeRoomCalls(),
+    /** The finished trade's rating (web TradeReview.tsx); null: no rating card in this room. */
+    reviewApi: TradeReviewApi? = null,
+    /** The first wait before [EscrowRunSource.open] is asked again after it failed (doubling, capped; EscrowRunOpen.kt). */
+    private val escrowOpenRetryMs: Long = ESCROW_OPEN_RETRY_MS,
 ) : ViewModel() {
 
     private val code = tradeCode.trim()
@@ -613,8 +622,25 @@ class LiveTradeViewModel(
      */
     private val runMode = escrowRuns != null
 
+    /**
+     * Gap 12 (web TradeReview.tsx): the rating under a released trade, and on a disputed one once the API says it may be
+     * rated. Fed every trade view (and the dispute outcome read) this room shows; null without [reviewApi].
+     */
+    val tradeReview: TradeReviewFlow? = reviewApi?.let { reviews ->
+        TradeReviewFlow(code, reviews, this.scope).also { flow ->
+            this.scope.launch {
+                state.map { s -> s.trade?.takeUnless { roomIntegrityFailed(s) }?.let { tradeReviewMountOf(it, s.disputeWatch) } }
+                    .distinctUntilChanged()
+                    .collect { flow.mount(it) }
+            }
+        }
+    }
+
     /** [EscrowRunSource.open] answered that this device holds no run for the trade (run mode only). */
     private val noRunHere = MutableStateFlow(false)
+
+    /** This room saw the run past verifying (review F2, [pastVerifying]); an ERROR keeps it. */
+    private val runPassedVerification = MutableStateFlow(false)
 
     /** The buyer's cancel, the mutual cancel and the seller's confirm (TradeCancel.kt); declared before init loads. */
     private val cancelFlow = LiveTradeCancelFlow(
@@ -646,8 +672,8 @@ class LiveTradeViewModel(
     val selfDestruct: TradeSelfDestruct? = localMarks?.let { marks ->
         TradeSelfDestruct(normalizedCode, marks, this.scope).also { sd ->
             this.scope.launch {
-                kotlinx.coroutines.flow.combine(state, noRunHere) { s, none ->
-                    s.trade to (roomIntegrityFailed(s) || !integrityVerdictReady(runMode, none, s.escrowRun))
+                kotlinx.coroutines.flow.combine(state, noRunHere, runPassedVerification) { s, none, passed ->
+                    s.trade to (roomIntegrityFailed(s) || !integrityVerdictReady(runMode, none, s.escrowRun, passed))
                 }.distinctUntilChanged().collect { (t, broken) -> if (t != null) sd.onView(t, broken) }
             }
         }
@@ -664,23 +690,22 @@ class LiveTradeViewModel(
     init {
         escrowRuns?.let { source ->
             this.scope.launch {
-                var answered = true
-                val opened = try {
-                    source.open(code)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    answered = false // no verdict either way: the purge keeps waiting
-                    null
+                // A failed open is asked again while the room is open, and is never "no run here" (review F1).
+                val opened = openEscrowRunRetrying(source, code, { escrowClosed }, escrowOpenRetryMs, onFailure = { refreshEscrowView() })
+                val h: EscrowRunHandle = when (opened) {
+                    EscrowRunOpen.Closed -> return@launch
+                    EscrowRunOpen.NoRun -> {
+                        noRunHere.value = true
+                        return@launch refreshEscrowView()
+                    }
+                    is EscrowRunOpen.Opened -> opened.handle
                 }
-                if (opened == null) {
-                    noRunHere.value = answered
-                    return@launch refreshEscrowView()
-                }
-                val h: EscrowRunHandle = opened
                 if (escrowClosed) return@launch source.close(code)
                 run = h
-                h.status.collect { st -> onRunStatus(st) }
+                h.status.collect { st ->
+                    if (pastVerifying(st.phase)) runPassedVerification.value = true // before the view shows the phase
+                    onRunStatus(st)
+                }
             }
         }
         this.scope.launch { reload() }
@@ -821,8 +846,16 @@ class LiveTradeViewModel(
     private suspend fun loadDisputeOutcome(force: Boolean = false) {
         val trade = _state.value.trade ?: return
         disputeRoom.onTrade(trade, force)
-        val outcome = if (trade.role == ROLE_SELLER && DisputeRoomRules.hasDispute(trade)) disputeRoom.state.value.dispute?.ruling?.outcome else null
-        _state.update { it.copy(disputeOutcome = outcome) }
+        // One read path (the dispute room, both roles): the outcome is only ever the seller's (pay form); the rating's
+        // re-read watches the dispute's status, round and outcome for either side (gap 12, web DisputeRuling `watch`).
+        val d = if (DisputeRoomRules.hasDispute(trade)) disputeRoom.state.value.dispute else null
+        val outcome = d?.ruling?.outcome
+        _state.update {
+            it.copy(
+                disputeOutcome = if (trade.role == ROLE_SELLER) outcome else null,
+                disputeWatch = d?.let { v -> DisputeWatch(v.status, v.round, outcome) },
+            )
+        }
     }
 
     private suspend fun fetchTrade(): TradeViewDto? = try {

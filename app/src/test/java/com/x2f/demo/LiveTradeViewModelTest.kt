@@ -1088,6 +1088,91 @@ class LiveTradeViewModelTest {
         assertEquals(1, sent.get())
     }
 
+    /** Gap 12: the finished trade's rating calls (only the review state is read here). */
+    private class FakeReviews : com.x2f.demo.core.state.TradeReviewApi {
+        val views = java.util.concurrent.atomic.AtomicInteger(0)
+        override suspend fun view(code: String): com.x2f.demo.core.state.TradeReviewView {
+            views.incrementAndGet()
+            return com.x2f.demo.core.state.TradeReviewView(reviewable = true)
+        }
+        override suspend fun review(code: String, input: com.x2f.demo.core.state.ReviewInput) = Unit
+        override suspend fun skip(code: String) = Unit
+        override suspend fun completedTrades(): Int? = null
+        override suspend fun feedback(mood: String, note: String) = Unit
+    }
+
+    private fun disputeAt(status: String, round: Int, outcome: String) =
+        """{"incidentId":"i1","openedBy":"buyer","reason":"paid","openedAt":"t","afterRefund":false,"goalAt":"t","replyDueAt":"t","round":$round,"status":"$status","ruling":{"round":$round,"outcome":"$outcome","reason":"r","moderatorName":"m","ruledAt":"t"},"serverNow":"t"}"""
+
+    @Test
+    fun theBuyersRatingRoomReadsTheDisputeOncePerInterval_reReadsTheRatingOnAnAppeal_andNeverHoldsTheOutcome() {
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        disputeJson = disputeAt("ruled", 1, "buyer-wins")
+        val reviews = FakeReviews()
+        val vm = LiveTradeViewModel(
+            CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
+            FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, clockMs = { disputeClock }, reviewApi = reviews,
+        )
+        loaded(vm)
+        awaitState(vm, "the dispute read") { it.disputeWatch?.status == "ruled" }
+        // The ruling's outcome is the seller's pay form alone: never held for the buyer.
+        assertNull(vm.state.value.disputeOutcome)
+        assertEquals(com.x2f.demo.core.state.DisputeWatch("ruled", 1, "buyer-wins"), vm.state.value.disputeWatch)
+        awaitTrue("the rating state read for the ruling") { reviews.views.get() >= 1 }
+        val path = "/v1/trades/$CODE/dispute"
+        val reads = count(path)
+        val views = reviews.views.get()
+
+        // Appealed meanwhile, but inside the interval: the rate limit holds, nothing is read again.
+        disputeJson = disputeAt("appealed", 1, "buyer-wins")
+        repeat(3) { runBlocking { vm.reload() } }
+        assertEquals("not on every poll", reads, count(path))
+        assertEquals(views, reviews.views.get())
+
+        // Once the interval passed: the dispute is read again, the appeal changes the watch, the rating is read again.
+        disputeClock += com.x2f.demo.core.state.DISPUTE_READ_MS
+        runBlocking { vm.reload() }
+        assertEquals(reads + 1, count(path))
+        awaitState(vm, "the appeal") { it.disputeWatch?.status == "appealed" }
+        awaitTrue("the rating state read again on the appeal") { reviews.views.get() == views + 1 }
+        assertNull(vm.state.value.disputeOutcome)
+
+        // The same dispute read again: the same watch, so the rating is not read again.
+        disputeClock += com.x2f.demo.core.state.DISPUTE_READ_MS
+        runBlocking { vm.reload() }
+        assertEquals(reads + 2, count(path))
+        Thread.sleep(100)
+        assertEquals(views + 1, reviews.views.get())
+
+        // A second round with a new outcome: read again.
+        disputeJson = disputeAt("ruled", 2, "seller-wins")
+        disputeClock += com.x2f.demo.core.state.DISPUTE_READ_MS
+        runBlocking { vm.reload() }
+        awaitState(vm, "round 2") { it.disputeWatch?.round == 2 }
+        awaitTrue("the rating state read for round 2") { reviews.views.get() == views + 2 }
+        assertNull(vm.state.value.disputeOutcome)
+    }
+
+    @Test
+    fun aBuyersRoomWithoutARatingCardReadsTheDisputeThroughTheDisputeRoomButNeverHoldsTheOutcome() {
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        disputeJson = disputeAt("ruled", 1, "buyer-wins")
+        val vm = proofVm(FakeRun(EscrowRunStatus(phase = EscrowRunPhase.DONE, role = "buyer")), { _, _, _ -> "accepted" })
+        loaded(vm)
+        // Both roles see the dispute room, so the buyer reads the dispute (one read path) even without a rating card.
+        awaitState(vm, "the dispute read") { it.disputeWatch?.status == "ruled" }
+        val path = "/v1/trades/$CODE/dispute"
+        val reads = count(path)
+        assertTrue(reads >= 1)
+        disputeClock += com.x2f.demo.core.state.DISPUTE_READ_MS
+        runBlocking { vm.reload() }
+        assertEquals(reads + 1, count(path))
+        assertEquals(com.x2f.demo.core.state.DisputeWatch("ruled", 1, "buyer-wins"), vm.state.value.disputeWatch)
+        assertEquals("buyer-wins", vm.disputeRoom.state.value.dispute?.ruling?.outcome)
+        // The outcome is the seller's pay form alone: never held for the buyer.
+        assertNull(vm.state.value.disputeOutcome)
+    }
+
     @Test
     fun theSellersDisputeIsReadOncePerIntervalWhileTheTradeStaysTheSameAndAtOnceWhenItChanges() {
         tradeJson = tradeView(role = "seller", state = "disputed")

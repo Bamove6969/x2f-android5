@@ -3,6 +3,7 @@ package com.x2f.demo.ui.screens
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -20,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import com.x2f.demo.core.network.MethodListsDto
 import com.x2f.demo.core.network.OfferCardDto
 import com.x2f.demo.core.state.LiveOffersQuery
+import com.x2f.demo.core.state.offerPosterLine
 import com.x2f.demo.ui.components.X2fBadgePill
 import com.x2f.demo.ui.components.X2fCard
 import com.x2f.demo.ui.components.X2fScreenHeader
@@ -54,6 +56,10 @@ fun LiveOffersScreen(
     loadOffers: suspend (LiveOffersQuery) -> List<OfferCardDto>,
     onOpenOffer: (LiveOffersQuery, String) -> Unit,
     modifier: Modifier = Modifier,
+    /** The poster's name opens their profile (web OfferCard: the name links to /u/:name); null: plain text. */
+    onOpenProfile: ((String) -> Unit)? = null,
+    /** The device clock for "Seen N min ago". */
+    nowMs: () -> Long = System::currentTimeMillis,
 ) {
     val x2f = LocalX2fColors.current
     val methods by produceState<LiveRead<MethodListsDto>>(LiveRead.Loading, query.adSide, query.currency) {
@@ -95,9 +101,18 @@ fun LiveOffersScreen(
                     if (o.value.isEmpty()) Text("No offers for this method right now.", color = x2f.inkMuted)
                     o.value.forEach { card ->
                         X2fCard(onClick = { onOpenOffer(query, card.id) }) {
-                            Text(card.poster.tradeTag.ifEmpty { card.poster.displayName }, color = x2f.ink, fontWeight = FontWeight.SemiBold)
+                            val name = card.poster.tradeTag.ifEmpty { card.poster.displayName }
+                            if (onOpenProfile != null && card.poster.tradeTag.isNotEmpty()) {
+                                TextButton(onClick = { onOpenProfile(card.poster.tradeTag) }, contentPadding = PaddingValues(0.dp)) {
+                                    Text(name, color = x2f.ink, fontWeight = FontWeight.SemiBold)
+                                }
+                            } else {
+                                Text(name, color = x2f.ink, fontWeight = FontWeight.SemiBold)
+                            }
+                            // OfferCard.tsx posterLine: "Online · 212 trades · 99% positive" (no % until a rated review).
+                            Text(offerPosterLine(card.poster, nowMs()), color = x2f.inkMuted, fontSize = 12.sp)
                             Text(
-                                "${card.poster.completedTrades} trades · ${card.poster.stage}" + if (card.opensAt != null) " · opens at ${card.opensAt}" else "",
+                                card.poster.stage + if (card.opensAt != null) " · opens at ${card.opensAt}" else "",
                                 color = x2f.inkMuted,
                                 fontSize = 12.sp,
                             )
