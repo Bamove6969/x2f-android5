@@ -1961,6 +1961,8 @@ class X2fApiEndpoints(
     val sessionProof = SessionProofApi(traderTransport)
     val webauthn = WebAuthnApi(traderTransport)
     val account = AccountAuthApi(traderTransport)
+    /** Escrow-key sync (EscrowKeysApi.kt). */
+    val escrowKeys = EscrowKeysApi(traderTransport)
     val staff = StaffApi(staffTransport)
     val escrowBackup = EscrowBackupApi(traderTransport)
 
