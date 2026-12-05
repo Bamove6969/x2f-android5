@@ -310,7 +310,7 @@ data class LiveChatMessage(
     val mode: Boolean? = null,
 )
 
-enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE, CONFIRM_PAYOUT, CANCEL, OPEN_DISPUTE }
+enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE, CONFIRM_PAYOUT, CANCEL, OPEN_DISPUTE, REFUND }
 
 /** The escrow run as the room shows it ([EscrowRunStatus] without the buyer's payout address). */
 data class EscrowRunView(
@@ -333,6 +333,8 @@ data class EscrowRunView(
     val instructionsMismatch: Boolean = false,
     /** Web EscrowStatus `restitution` (seller): the after-refund pay form's target, only from a statement verified here. */
     val restitution: Restitution? = null,
+    /** The moderator's attested time to pay, once the run verified the attestation (the seller's refund timer check). */
+    val attestedPayWindowMin: Int? = null,
     /** Web TradeFund `planOf(escrow.deal, …)` (seller only): what to fund, from the verified attested terms; null otherwise. */
     val sellerFunding: SellerFundingFacts? = null,
     /** The run's verified ruling pays this device's own address: its last 4 characters (else null). */
@@ -347,7 +349,10 @@ data class EscrowRunView(
         fun of(s: EscrowRunStatus) = EscrowRunView(
             s.phase, s.error, s.retryable, s.refusal, s.escrowAddress, s.receivedAtomic, s.confirmedAtomic, s.amountAtomic, s.fiatCents,
             s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner, s.paymentInstructions, s.instructionsMismatch, s.restitution,
-            s.sellerFunding, s.rulingPaysOwnEnd, s.afterRefundRuling,
+            sellerFunding = s.sellerFunding,
+            attestedPayWindowMin = s.attestedPayWindowMin,
+            rulingPaysOwnEnd = s.rulingPaysOwnEnd,
+            afterRefundRuling = s.afterRefundRuling,
         )
     }
 }
@@ -638,6 +643,33 @@ class LiveTradeViewModel(
 
     /** [EscrowRunSource.open] answered that this device holds no run for the trade (run mode only). */
     private val noRunHere = MutableStateFlow(false)
+
+    /** The seller's refund after the time to pay (SellerRefundController.kt): its taps, state and the refund run. */
+    val sellerRefund = SellerRefundController(
+        code = code,
+        api = api.asSellerRefundApi(),
+        scope = this.scope,
+        trades = _state.map { it.trade }.distinctUntilChanged(),
+        escrow = { run },
+        refresh = { reloadTradeOnly() },
+        exclusive = { block -> roomExclusive(block) },
+        escrowNotHere = noRunHere.asStateFlow(),
+    )
+
+    /**
+     * The refund taps under [actionLock], as the room's own actions and the cancel's: `busy` while another runs. While a
+     * refund tap holds the lock the room is busy with [LiveTradeAction.REFUND], so its other buttons are off too.
+     */
+    private suspend fun roomExclusive(block: suspend () -> LiveActionResult): LiveActionResult {
+        if (!actionLock.tryLock()) return LiveActionResult.Refused("busy")
+        _state.update { it.copy(busy = LiveTradeAction.REFUND) }
+        return try {
+            block()
+        } finally {
+            _state.update { it.copy(busy = null) }
+            actionLock.unlock()
+        }
+    }
 
     /** This room saw the run past verifying (review F2, [pastVerifying]); an ERROR keeps it. */
     private val runPassedVerification = MutableStateFlow(false)

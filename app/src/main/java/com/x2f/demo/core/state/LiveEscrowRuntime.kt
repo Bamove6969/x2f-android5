@@ -227,6 +227,8 @@ data class EscrowRunStatus(
      * pay form.
      */
     val restitution: Restitution? = null,
+    /** The moderator's attested time to pay (minutes), once this run verified the attestation; null before. */
+    val attestedPayWindowMin: Int? = null,
     /**
      * The seller's funding (web TradeFund `planOf(escrow.deal, …)`): escrowPlan over the VERIFIED attested deal and the
      * seller's attested lien recovery and owed fee, set with [escrowAddress]; null for the buyer and before then.
@@ -292,6 +294,12 @@ sealed interface EscrowRunAction {
     data class ConfirmPayout(val address: String) : EscrowRunAction {
         override fun toString(): String = "ConfirmPayout(<redacted>)"
     }
+
+    /** Web act `build-refund` (seller): the refund the view now settles (`auto-refund`, or `lapse-refund` when lapsed). */
+    data object BuildRefund : EscrowRunAction
+
+    /** Web act `signal`: a user signal other than `trade.paid` (SellerRefundRuntime.kt). */
+    data class Signal(val type: SignalType) : EscrowRunAction
 }
 
 /** A tap the run refused; [reason] is a fixed code (never secret text). */
@@ -1959,6 +1967,7 @@ class TradeEscrowRun internal constructor(
                 rulingPaysOwnEnd = ruling?.takeIf { confirmed.ownAddress in it.paysTo }?.let { confirmed.ownAddress.takeLast(4) },
                 instructions = instructions,
                 restitution = restitutionNow(),
+                attestedPayWindowMin = attested?.terms?.payWindowMin,
                 afterRefundRuling = afterRefundRulingNow(),
             )
         }
@@ -2089,7 +2098,51 @@ class TradeEscrowRun internal constructor(
                 }
                 tickLocked()
             }
+            EscrowRunAction.BuildRefund, is EscrowRunAction.Signal -> refundAct(action)
         }
+    }
+
+    /** Web act `build-refund` and `signal` (SellerRefundRuntime.kt holds the rules; this applies them to the record). */
+    private suspend fun refundAct(action: EscrowRunAction) = tickLock.withLock {
+        when (action) {
+            EscrowRunAction.BuildRefund -> {
+                if (role != ChatRole.SELLER) throw EscrowRunRefused("not-seller")
+                if (channel == null) throw EscrowRunRefused("escrow-not-running")
+                loadView()
+                val v = view ?: throw EscrowRunRefused("not-loaded")
+                val kind = SellerRefundRuntime.buildRefundKind(v) ?: throw EscrowRunRefused("wrong-state")
+                val tap = IntentRecord(kind, null, done = false, auto = false)
+                try {
+                    // As the other taps: the intent is set and saved under the save lock; on a failed save only this
+                    // tap's intent goes back (when nobody changed it meanwhile).
+                    persistTap({ it.copy(intent = tap) }) { now, prior, _ -> if (now.intent === tap) now.copy(intent = prior.intent) else now }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw EscrowRunRefused("not-saved")
+                }
+            }
+            is EscrowRunAction.Signal -> {
+                SellerRefundRuntime.signalRefusal(action.type, role)?.let { throw EscrowRunRefused(it) }
+                val s = signals ?: throw EscrowRunRefused("escrow-not-running")
+                try {
+                    s.send(action.type)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw EscrowRunRefused("signal-not-sent")
+                }
+                try {
+                    persist()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The signal left; the next tick's save stores the record (web: save() after the switch).
+                }
+            }
+            else -> Unit
+        }
+        tickLocked()
     }
 
     /**

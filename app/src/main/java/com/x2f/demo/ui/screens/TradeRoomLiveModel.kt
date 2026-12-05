@@ -455,13 +455,14 @@ internal fun stateLabelOf(state: String): String = when (state) {
     else -> state
 }
 
-private fun busyLabelOf(a: LiveTradeAction): String = when (a) {
+private fun busyLabelOf(a: LiveTradeAction): String? = when (a) {
     LiveTradeAction.MARK_PAID -> "Marking paid…"
     LiveTradeAction.SEND_CHAT -> "Sending…"
     LiveTradeAction.RELEASE -> "Signing on this device…"
     LiveTradeAction.CONFIRM_PAYOUT -> "Pinning your payout address on this device…"
     LiveTradeAction.CANCEL -> "Cancelling…"
     LiveTradeAction.OPEN_DISPUTE -> "Opening the dispute…" // COPY-UNSIGNED
+    LiveTradeAction.REFUND -> null // the refund card shows its own progress (SellerRefundSection.kt)
 }
 
 private fun errorTextOf(code: String): String = when (code) {

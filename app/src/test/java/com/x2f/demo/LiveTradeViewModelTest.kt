@@ -156,6 +156,8 @@ class LiveTradeViewModelTest {
     @Volatile private var disputePostRefusal: Pair<HttpStatusCode, String>? = null
     /** When set, POST /dispute waits for it before answering. */
     @Volatile private var disputePostGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    /** When set, POST /events waits for it before answering. */
+    @Volatile private var eventsPostGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     @Volatile private var tradeStatus = HttpStatusCode.OK
     @Volatile private var tradeError = ""
 
@@ -175,6 +177,7 @@ class LiveTradeViewModelTest {
                 path == "/v1/trades/$CODE" && tradeStatus != HttpStatusCode.OK -> respond(tradeError, tradeStatus, json)
                 path == "/v1/trades/$CODE" -> respond(tradeJson, HttpStatusCode.OK, json)
                 path == "/v1/trades/$CODE/events" -> {
+                    eventsPostGate?.await()
                     val type = Json.parseToJsonElement((req.body as TextContent).text).jsonObject["type"]!!.jsonPrimitive.content
                     val next = if (type == "mark-paid") "paid" else "settling"
                     respond(tradeView(role = roleOf(tradeJson), state = next), HttpStatusCode.OK, json)
@@ -1018,6 +1021,50 @@ class LiveTradeViewModelTest {
         assertEquals(LiveActionResult.Done, runBlocking { withTimeout(5_000) { first.await() } })
         assertEquals(1, disputePosts().size)
         assertEquals("i1", vm.state.value.openedDispute?.incidentId)
+    }
+
+    @Test
+    fun theSellersRefundTapsWaitTheirTurnBehindAnotherRoomAction() {
+        tradeJson = tradeView(role = "seller", state = "secured")
+        disputeJson = disputeWith("no-action")
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        disputePostGate = gate
+        val vm = vm()
+        loaded(vm)
+        val first = kotlinx.coroutines.CompletableDeferred<LiveActionResult>()
+        vm.onOpenDispute("paid", "") { first.complete(it) }
+        runBlocking { withTimeout(5_000) { while (disputePosts().isEmpty()) delay(10) } }
+        // The room's action lock is held: every refund tap is refused before it reads or posts anything.
+        assertEquals(LiveActionResult.Refused("busy"), runBlocking { vm.sellerRefund.cancelAndRefund() })
+        assertEquals(LiveActionResult.Refused("busy"), runBlocking { vm.sellerRefund.extend() })
+        assertEquals(LiveActionResult.Refused("busy"), runBlocking { vm.sellerRefund.retryRefund() })
+        gate.complete(Unit)
+        assertEquals(LiveActionResult.Done, runBlocking { withTimeout(5_000) { first.await() } })
+        // Free again: the taps get as far as their own rules (no refund here).
+        assertNotEquals(LiveActionResult.Refused("busy"), runBlocking { vm.sellerRefund.extend() })
+    }
+
+    @Test
+    fun aRefundTapHoldingTheLockMakesTheRoomBusySoItsOtherButtonsWait() {
+        val view = RefundFixtures.view(serverNow = RefundFixtures.PAY_BY + RefundFixtures.MIN).copy(code = CODE)
+        tradeJson = Json.encodeToString(com.x2f.demo.core.network.TradeViewDto.serializer(), view)
+        disputeJson = disputeWith("no-action")
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        eventsPostGate = gate
+        val vm = vm()
+        loaded(vm)
+        val extend = scope.async { vm.sellerRefund.extend() }
+        awaitTrue("the extend post") { count("/v1/trades/$CODE/events", HttpMethod.Post) == 1 }
+        // The refund run holds the room's lock: the room shows it busy and its other actions wait.
+        assertEquals(com.x2f.demo.core.state.LiveTradeAction.REFUND, vm.state.value.busy)
+        assertEquals(LiveActionResult.Refused("busy"), runBlocking { vm.openDispute("paid", "") })
+        assertEquals(LiveActionResult.Refused("busy"), runBlocking { vm.sellerRefund.cancelAndRefund() })
+        assertTrue(vm.sellerRefund.state.value.busyRefused)
+        gate.complete(Unit)
+        // The post went through; the signal needs this device's escrow run, which this room has none of.
+        assertEquals(LiveActionResult.Failed("escrow-not-running"), runBlocking { withTimeout(5_000) { extend.await() } })
+        awaitState(vm, "the room is free") { it.busy == null }
+        assertEquals(1, count("/v1/trades/$CODE/events", HttpMethod.Post))
     }
 
     private fun disputeWith(outcome: String) = """{"incidentId":"i1","openedBy":"buyer","reason":"paid","openedAt":"t","afterRefund":true,"goalAt":"t","replyDueAt":"t","round":1,"status":"ruled","ruling":{"round":1,"outcome":"$outcome","reason":"r","moderatorName":"m","ruledAt":"t"},"serverNow":"t"}"""

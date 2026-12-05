@@ -653,6 +653,7 @@ fun TradeRoomScreen(
         disputeSection = disputeSection,
         onDraftReturned = viewModel::onReturnedDraftTaken,
         onSendPaymentProof = viewModel::onSendPaymentProof,
+        refundSlot = { SellerRefundSlotContent(state, viewModel.sellerRefund) },
         onOpenWallet = { uri ->
             // Once per trade on this device (fund.ts mark `opened`); the link is the one the card built from the
             // verified address and amount. No wallet app: the QR code and address show (the mark is set).
@@ -697,6 +698,8 @@ fun TradeRoomLiveContent(
     onDraftReturned: (token: Long) -> Unit = {},
     /** The payment-proof form's "Send proof" (tx ID, tx key, then the outcome). */
     onSendPaymentProof: (txHash: String, txKey: String, done: (PaymentProofResult) -> Unit) -> Unit = { _, _, _ -> },
+    /** The seller's refund screens (SellerRefundSection.kt), shown under the amount. */
+    refundSlot: @Composable () -> Unit = {},
     /** Web SelfDestructNotice: "This trade self-destructs on …", or null. */
     selfDestructNotice: String? = null,
     /** Web ReleaseWarning (once per trade); null: no warning. */
@@ -826,6 +829,8 @@ fun TradeRoomLiveContent(
                 }
             }
         }
+
+        refundSlot()
 
         ui.escrowParty?.let { e ->
             LiveStatusCard(
