@@ -166,8 +166,11 @@ object DisputeOpenRules {
         // web DisputeScreen: "This trade couldn't be loaded."
         "not-loaded" -> "This trade couldn't be loaded. Try again in a moment."
         "busy" -> "Another step on this trade is still running. Try again when it's done."
-        // The chat key could not be granted to the moderator on this device (its chat is not set up yet).
-        GRANT_REQUIRED -> "The trade chat isn't ready on this device yet. Open the chat, then try again."
+        // This device holds no chat session yet, so it cannot grant the chat key to the moderator.
+        GRANT_CHAT_NOT_READY -> "The trade chat isn't ready on this device yet. Open the chat, then try again."
+        // This device could not make the grant for another reason (a chat security problem, a purged chat, a refused
+        // attestation). The API's own `grant-required` (a retry that already carried a grant) falls to the default.
+        GRANT_UNAVAILABLE -> "Your device couldn't share the trade chat with the moderator. Try again in a moment."
         else -> "Something went wrong. Try again in a moment."
     }
 
@@ -176,6 +179,16 @@ object DisputeOpenRules {
         "A moderator looks at what happened and decides what the seller must do. The escrow was already refunded." // COPY-UNSIGNED
     } else {
         "A moderator looks at what happened and decides where the ${xmrInText(t.amountAtomic)} XMR goes. It stays locked in escrow until then."
+    }
+
+    /**
+     * A refunded trade whose 72-hour dispute window has closed for its buyer (by the server's clock): the open is
+     * refused as the API would refuse it, `too-late` ("The time for this has passed."), not as a trade that can't.
+     */
+    fun refundWindowClosed(t: TradeViewDto, nowMs: Long): Boolean {
+        if (t.state != "refunded" || t.role != "buyer" || t.dispute != null || isCancelRefund(t.settling, t.dispute, t.paidAt)) return false
+        val closed = ms(t.closedAt) ?: return false
+        return nowMs > closed + DISPUTE_AFTER_REFUND_HOURS * HOUR_MS
     }
 
     /** DisputeOpen's flag: the buyer of a paid trade whose seller's confirm window ran out (server time). */
@@ -240,8 +253,9 @@ class DisputeOpenRefused(val code: String) : Exception(code, null, false, false)
  * web dispute/api.ts `openDispute`: opens the dispute. Once the trade's chat has a key, the API needs this trader's
  * signed grant of it to the moderator (400 `grant-required`); the grant is made on this device ([grant], the chat
  * codec's, over the attested participants) and the request is sent once more with it. A chat with no key needs none.
- * Any other refusal is thrown as it came ([X2fApiException]); no grant maker, or one that cannot make the grant now
- * (the chat is not ready), is [DisputeOpenRefused] `grant-required`.
+ * Any other refusal is thrown as it came ([X2fApiException]), the retry's own `grant-required` too. This device's own
+ * refusals are [DisputeOpenRefused]: [GRANT_CHAT_NOT_READY] while the chat has no session here
+ * ([LiveChatUnavailableException] `not-ready`), [GRANT_UNAVAILABLE] for no grant maker or any other failure to make it.
  *
  * [disputeAt] is the device's time (web `new Date().toISOString()`), with milliseconds.
  */
@@ -259,20 +273,28 @@ suspend fun openDispute(
     } catch (e: X2fApiException) {
         if (e.status != 400 || e.error.code != GRANT_REQUIRED) throw e
     }
-    val make = grant ?: throw DisputeOpenRefused(GRANT_REQUIRED)
+    val make = grant ?: throw DisputeOpenRefused(GRANT_UNAVAILABLE)
     val chat = chatOf()
     val g = try {
         make(chat, disputeAt())
     } catch (e: CancellationException) {
         throw e
+    } catch (e: LiveChatUnavailableException) {
+        throw DisputeOpenRefused(if (e.reason == GRANT_NOT_READY) GRANT_CHAT_NOT_READY else GRANT_UNAVAILABLE)
     } catch (_: Exception) {
-        throw DisputeOpenRefused(GRANT_REQUIRED)
+        throw DisputeOpenRefused(GRANT_UNAVAILABLE)
     }
     return call.open(code, OpenDisputeRequest(reason, note, g))
 }
 
 /** The API's code for a dispute that needs this trader's chat-key grant. */
 const val GRANT_REQUIRED = "grant-required"
+
+/** This device's refusal while the trade chat has no session here (the grant cannot be made yet). */
+const val GRANT_CHAT_NOT_READY = "grant-chat-not-ready"
+
+/** This device's refusal when it cannot make the grant for any other reason. */
+const val GRANT_UNAVAILABLE = "grant-unavailable"
 
 /** `new Date(ms).toISOString()`: always with milliseconds, always UTC. */
 fun isoMsOf(ms: Long): String = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC).format(Instant.ofEpochMilli(ms))
