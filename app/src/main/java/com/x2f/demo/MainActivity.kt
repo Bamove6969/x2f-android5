@@ -205,6 +205,14 @@ import com.x2f.demo.core.state.requoteCodeOf
 import com.x2f.demo.core.state.asReviewApi
 import com.x2f.demo.core.state.asBlockedApi
 import com.x2f.demo.core.state.BlockedUsersViewModel
+import com.x2f.demo.core.state.LoginApprovalsModel
+import com.x2f.demo.core.state.asLoginApproveApi
+import com.x2f.demo.core.network.X2fLiveEvent
+import com.x2f.demo.core.network.X2fStreamSignal
+import com.x2f.demo.ui.screens.LiveLoginApproveSheet
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import com.x2f.demo.ui.screens.LiveBlockedUsersScreen
 import com.x2f.demo.ui.screens.LiveProfileScreen
 import com.x2f.demo.ui.screens.LiveDisputeReviewScreen
@@ -535,8 +543,57 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
         liveAuth.cancelTotp()
     }
 
+    // Approve a new device's login from here (web LoginApprove.tsx `useLoginApprovals`): the open approvals of this
+    // trader session, loaded on start, on each live `login-approval` event and when the app comes back. A new list
+    // for each session, so an approval never outlives the session it was read for.
+    val loginApprovals = remember(appState.liveMode, signedIn, appState.serverUrl) {
+        if (appState.liveMode && signedIn) {
+            LoginApprovalsModel(appViewModel.endpoints.asLoginApproveApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+        } else {
+            null
+        }
+    }
+    DisposableEffect(loginApprovals) { onDispose { loginApprovals?.close() } }
+    LaunchedEffect(loginApprovals) {
+        val holder = loginApprovals ?: return@LaunchedEffect
+        holder.refresh()
+        appViewModel.liveTrade.startEvents()
+        appViewModel.liveTrade.events.signals.collect { sig ->
+            if (sig is X2fStreamSignal.Event && sig.event is X2fLiveEvent.LoginApproval) holder.refresh()
+        }
+    }
+    LifecycleResumeEffect(loginApprovals) {
+        loginApprovals?.refresh()
+        onPauseOrDispose { }
+    }
+    val pendingApproval = loginApprovals?.current?.collectAsState()?.value
+    val approveScope = rememberCoroutineScope()
+
     X2fTheme(night = nightTheme) {
         val x2f = LocalX2fColors.current
+        if (loginApprovals != null && pendingApproval != null) {
+            LiveLoginApproveSheet(
+                approval = pendingApproval,
+                api = appViewModel.endpoints.asLoginApproveApi(),
+                secure = appState.enforceFlagSecure,
+                onDone = { loginApprovals.dismiss(pendingApproval.id) },
+                onSelfOut = {
+                    // The server ended this device's session: forget it here, then Log in (LoginApprove.tsx review N6).
+                    approveScope.launch {
+                        try {
+                            liveAuth.logout()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Already logged out on the server; the phase is LoggedOut either way.
+                        }
+                        navigateRoot(DemoRoute.LOGIN)
+                    }
+                },
+                onDevices = { navigate(DemoRoute.DEVICES) },
+                onChangeMethod = { navigate(DemoRoute.SETTINGS) },
+            )
+        }
         val isStaffSection = currentRoute.section == DemoSection.STAFF ||
             currentRoute.section == DemoSection.TEAM_OWNER
 

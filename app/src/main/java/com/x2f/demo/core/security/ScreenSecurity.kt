@@ -44,6 +44,9 @@ val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
     // Trade backup: key fingerprints, a trade's encrypted backup, and the pasted decrypted one (key shares, the
     // wallet password).
     DemoRoute.ESCROW_BACKUP,
+    // Approve a new device's login: the three numbers to match, the new device and its time (and the live sheet over
+    // any route sets FLAG_SECURE on its own window: LiveLoginApproveSheet).
+    DemoRoute.LOGIN_APPROVE,
     // Not listed on purpose (gap 12): the live TRADER_PROFILE / REVIEWS (what any signed-in trader reads at /u/:name)
     // and LIVE_REVIEW_DISPUTE (my own public review and the reason typed) show no key, code, address or escrow detail.
     // A finished trade's rating card shows inside TRADE_ROOM, which is listed.
