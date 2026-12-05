@@ -112,6 +112,9 @@ import com.x2f.demo.ui.screens.LiveTotpScreen
 import com.x2f.demo.ui.screens.liveAuthRouteFor
 import com.x2f.demo.ui.screens.rememberLiveAuth
 import com.x2f.demo.core.state.LiveAuthPhase
+import com.x2f.demo.core.state.LiveMyOffersFlow
+import com.x2f.demo.core.state.asMyOffersApi
+import com.x2f.demo.ui.screens.LiveMyOffersScreen
 import com.x2f.demo.ui.screens.MaintenanceScreen
 import com.x2f.demo.ui.screens.MemberApprovalScreen
 import com.x2f.demo.ui.screens.MemberPermissionsScreen
@@ -846,7 +849,27 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             )
                         }
                     }
-                    DemoRoute.MY_OFFERS -> MyOffersScreen(
+                    DemoRoute.MY_OFFERS -> if (appState.liveMode) {
+                        // Web /profile/offers (MyOffers.tsx): read anew each time the screen opens and on resume.
+                        // TODO(after #72 lands): open this from the live profile's "My offers (N)" count line.
+                        val flow = remember(signedIn, appState.serverUrl) {
+                            LiveMyOffersFlow(appViewModel.endpoints.asMyOffersApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+                        }
+                        DisposableEffect(flow) {
+                            flow.start()
+                            onDispose { flow.close() }
+                        }
+                        val trader = ((liveAuthState.phase as? LiveAuthPhase.SignedIn)?.me?.accountType) == "trader"
+                        LiveMyOffersScreen(
+                            flow = flow,
+                            trader = trader,
+                            // No live post form on Android yet: the demo form, as before.
+                            onPost = { navigate(DemoRoute.POST_OFFER) },
+                            onBecomeVendor = { navigate(DemoRoute.BECOME_VENDOR) },
+                            onLogIn = { navigate(DemoRoute.LOGIN) },
+                            onBack = { popBack() },
+                        )
+                    } else MyOffersScreen(
                         offers = myOffers,
                         onTogglePause = { offerId ->
                             val idx = myOffers.indexOfFirst { it.id == offerId }

@@ -1686,6 +1686,13 @@ class OffersApi internal constructor(private val t: X2fTransport) {
     /** `POST /v1/account/offers/status { ids, status }`. */
     suspend fun switchStatus(body: OffersSwitchRequest): OffersSwitchDto =
         t.send(HttpMethod.Post, seg("v1", "account", "offers", "status"), t.encode(OffersSwitchRequest.serializer(), body), OffersSwitchDto.serializer())
+
+    /** `GET /v1/account/offers`, raw: parsed strictly by [com.x2f.demo.core.state.parseMyOffers] (myoffers/api.ts). */
+    suspend fun mineRaw(): JsonElement = t.get(seg("v1", "account", "offers"), JsonElement.serializer())
+
+    /** `POST /v1/account/offers/status { ids, status }` with explicit ids (never `"all"`), raw: [com.x2f.demo.core.state.parseSwitch]. */
+    suspend fun switchRaw(ids: List<String>, status: String): JsonElement =
+        t.send(HttpMethod.Post, seg("v1", "account", "offers", "status"), t.encode(OffersSwitchRequest.serializer(), OffersSwitchRequest.of(ids, status)), JsonElement.serializer())
 }
 
 /** Staff API (`/staff/v1/...`) on the staff origin with the staff cookie: session, alerts, disputes, liens, key taps. */
