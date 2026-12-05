@@ -20,6 +20,9 @@ import io.ktor.http.isSuccess
 import com.x2f.demo.core.security.SessionProofCodec
 import com.x2f.demo.core.security.requireJsonTextDepth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -227,7 +230,13 @@ val X2fJson: Json = Json {
  * Sends requests to one [X2fSite]: path building, Origin on writes, JSON bodies, error decoding.
  * Cookies come from the client's `HttpCookies` plugin ([X2fCookieJar]), never from a header set here.
  */
-class X2fTransport(private val client: HttpClient, private val site: X2fSite, val json: Json = X2fJson) {
+class X2fTransport(
+    private val client: HttpClient,
+    private val site: X2fSite,
+    val json: Json = X2fJson,
+    /** Sees every refusal before it is thrown (the trader site's 403 `banned`: [X2fApiEndpoints.bannedSignals]). */
+    private val onRefused: (X2fApiException) -> Unit = {},
+) {
 
     suspend fun exchange(
         method: HttpMethod,
@@ -262,7 +271,9 @@ class X2fTransport(private val client: HttpClient, private val site: X2fSite, va
             val retryHeader = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
             val parsed = decodeErrorBody(text)
             val error = if (parsed == null) X2fApiError.Unparsed(status) else X2fApiError.from(parsed, retryHeader)
-            throw X2fApiException(status, error, parsed, method.value, path)
+            val refusal = X2fApiException(status, error, parsed, method.value, path)
+            onRefused(refusal)
+            throw refusal
         }
         return X2fRawAnswer(status, text, response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
     }
@@ -755,22 +766,6 @@ data class OpenDisputeRequest(
 /** `POST /v1/trades/:code/appeal` body: [why] 10 to 1000 characters. */
 @Serializable
 data class AppealRequest(val why: String)
-
-@Serializable
-data class FreezeDisputeDto(
-    val code: String,
-    val incidentId: String? = null,
-    val side: String,
-    val amountAtomic: String,
-    val counterparty: String,
-)
-
-@Serializable
-data class FreezeDto(val since: String, val dispute: FreezeDisputeDto? = null)
-
-/** `GET /v1/account/freeze`: active trading freezes, oldest first. */
-@Serializable
-data class FreezeViewDto(val freezes: List<FreezeDto>)
 
 // ---------------------------------------------------------------------------------------------
 // Wallet DTOs
@@ -1497,8 +1492,8 @@ class DisputesApi internal constructor(private val t: X2fTransport) {
         return if (answer.status == 204 || answer.text.isBlank()) null else t.decode(DisputeViewDto.serializer(), answer)
     }
 
-    /** `GET /v1/account/freeze`. */
-    suspend fun freezes(): FreezeViewDto = t.get(seg("v1", "account", "freeze"), FreezeViewDto.serializer())
+    /** `GET /v1/account/freeze`, as sent: AccountHolds.kt `parseFreeze` reads it (anything malformed is no notice). */
+    suspend fun freezes(): JsonElement = t.get(seg("v1", "account", "freeze"), JsonElement.serializer())
 }
 
 /** Wallets: `/v1/wallets/...`. */
@@ -1984,7 +1979,17 @@ class X2fApiEndpoints(
 
     /** The engine in use (for tests: whether [close] closed it). */
     internal val engine: HttpClientEngine get() = client.engine
-    private val traderTransport = X2fTransport(client, trader)
+    private val _bannedSignals = MutableStateFlow(0L)
+
+    /**
+     * Counts the trader routes' 403 `banned` answers (a site ban: web api/client.ts sends every one to the ban
+     * notice). The app opens the notice when it goes up.
+     */
+    val bannedSignals: StateFlow<Long> = _bannedSignals
+
+    private val traderTransport = X2fTransport(client, trader, onRefused = { e ->
+        if (e.status == 403 && e.error.code == "banned") _bannedSignals.update { it + 1 }
+    })
     private val staffTransport = X2fTransport(client, staff)
 
     val trades = TradesApi(traderTransport)
