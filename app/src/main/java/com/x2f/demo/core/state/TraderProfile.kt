@@ -225,29 +225,7 @@ object DisputeReviewCopy {
     const val LOADING = "Loading…"
 }
 
-/**
- * @x2f/reputation `BADGES` labels by catalogue id, as web ui/Badges.tsx `KIT_KEY` takes them (the API's badge ids,
- * spec 5.4).
- */
-private val BADGE_LABELS: Map<String, String> = linkedMapOf(
-    "new" to "New",
-    "trades-10" to "10 trades",
-    "trades-50" to "50 trades",
-    "trades-100" to "100 trades",
-    "trades-500" to "500 trades",
-    "trades-1000" to "1,000 trades",
-    "veteran-1" to "Veteran",
-    "veteran-3" to "Veteran · 3 years",
-    "veteran-5" to "Veteran · 5 years",
-    "trusted" to "Trusted",
-    "fast" to "Fast",
-    "clean-record" to "Clean record",
-    "pgp" to "PGP verified",
-    "security-key" to "Security key verified",
-)
-
-/** Web ui/Badges.tsx `badgesFromApi`: each API badge id's label, in order; ids the catalogue does not have are left off. */
-fun badgesFromApi(ids: List<String>): List<String> = ids.mapNotNull { BADGE_LABELS[it] }
+// The badge labels and the API-id mapping live in one place: ProfileExtras.kt `BADGE_SET` / `badgesFromApi`.
 
 /** Profile.tsx `Review`: the stars or Neutral, then "age · method". */
 fun reviewRating(r: PublicReview): String = if (r.neutral || r.stars == null) ProfileCopy.NEUTRAL else ProfileCopy.starsLabel(r.stars)

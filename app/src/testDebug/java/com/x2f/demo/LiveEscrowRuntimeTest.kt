@@ -50,6 +50,7 @@ import com.x2f.demo.core.state.EscrowRuntimeDeps
 import com.x2f.demo.core.state.EscrowTransportFactory
 import com.x2f.demo.core.state.FeeWallets
 import com.x2f.demo.core.state.SellerFundingFacts
+import com.x2f.demo.core.state.VerifiedAfterRefund
 import com.x2f.demo.core.state.sellerFundingOf
 import com.x2f.demo.core.state.LiveEscrowRuntime
 import com.x2f.demo.core.state.TradeEscrowRun
@@ -2642,9 +2643,54 @@ class LiveEscrowRuntimeTest {
         val reads = afterRefundReads[ChatRole.SELLER]?.get() ?: 0
         until("asked again") { (afterRefundReads[ChatRole.SELLER]?.get() ?: 0) > reads + 1 }
         assertNull(s.status.value.restitution)
-        // The buyer never asks.
-        assertEquals(0, afterRefundReads[ChatRole.BUYER]?.get() ?: 0)
+        // The buyer reads and verifies it too (Android), but never gets a pay form.
         assertNull(b.status.value.restitution)
+    }
+
+    @Test
+    fun bothSidesKeepTheAfterRefundRulingVerifiedHereOfTheHighestRoundOnly() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, s, _) = setUp(buyer, seller)
+        state = "refunded"
+        ticking()
+        // None served: nothing verified.
+        until("asked") { (afterRefundReads[ChatRole.BUYER]?.get() ?: 0) > 1 }
+        assertNull(b.status.value.afterRefundRuling)
+        // Another amount, another address, another key: never verified, on either side.
+        for (bad in listOf(afterRefundFor(amount = take + 1, outcome = "no-action"), afterRefundFor(payout = sellerRefund, outcome = "no-action"), afterRefundFor(key = modId, outcome = "no-action"))) {
+            afterRefundStatement = bad
+            val reads = afterRefundReads[ChatRole.BUYER]?.get() ?: 0
+            val sellerReads = afterRefundReads[ChatRole.SELLER]?.get() ?: 0
+            until("asked again") { (afterRefundReads[ChatRole.BUYER]?.get() ?: 0) > reads + 1 && (afterRefundReads[ChatRole.SELLER]?.get() ?: 0) > sellerReads + 1 }
+            assertNull(b.status.value.afterRefundRuling)
+            assertNull(s.status.value.afterRefundRuling)
+        }
+        // Round 1 orders the payment returned: both sides verify it, nothing to send by XMR.
+        afterRefundStatement = afterRefundFor(outcome = "seller-returns-fiat")
+        until("buyer verified") { b.status.value.afterRefundRuling == VerifiedAfterRefund("seller-returns-fiat", 1, BigInteger.valueOf(take)) }
+        until("seller verified") { s.status.value.afterRefundRuling == VerifiedAfterRefund("seller-returns-fiat", 1, BigInteger.valueOf(take)) }
+        assertNull(s.status.value.restitution)
+        assertNull(b.status.value.restitution)
+        // Round 2 overrules it: kept, also across the record, and a round-1 statement served again is never taken.
+        afterRefundStatement = afterRefundFor(round = 2, outcome = "no-action")
+        until("buyer round 2") { b.status.value.afterRefundRuling == VerifiedAfterRefund("no-action", 2, BigInteger.valueOf(take)) }
+        until("buyer round kept") { buyer.record()!!.afterRefundRound == 2 }
+        until("seller round 2") { s.status.value.afterRefundRuling == VerifiedAfterRefund("no-action", 2, BigInteger.valueOf(take)) }
+        afterRefundStatement = afterRefundFor(outcome = "seller-sends-xmr")
+        until("buyer gave up round 2") { b.status.value.afterRefundRuling == null }
+        until("seller gave up round 2") { s.status.value.afterRefundRuling == null }
+        assertNull(s.status.value.restitution)
+        // A round-2 seller-sends-xmr: the buyer sees it verified, only the seller gets the form.
+        afterRefundStatement = afterRefundFor(round = 2, outcome = "seller-sends-xmr")
+        until("buyer sends") { b.status.value.afterRefundRuling == VerifiedAfterRefund("seller-sends-xmr", 2, BigInteger.valueOf(take)) }
+        until("seller form") { s.status.value.restitution != null }
+        assertEquals(VerifiedAfterRefund("seller-sends-xmr", 2, BigInteger.valueOf(take)), s.status.value.afterRefundRuling)
+        assertNull(b.status.value.restitution)
+        // None served any more: nothing verified is kept.
+        afterRefundStatement = null
+        until("buyer none") { b.status.value.afterRefundRuling == null }
+        until("seller none") { s.status.value.afterRefundRuling == null && s.status.value.restitution == null }
     }
 
     @Test
@@ -2658,8 +2704,10 @@ class LiveEscrowRuntimeTest {
         // The clock stands still: the statement is not asked again. The API's amount leaves this seller's own range, so
         // its accepted amount is gone, and the target verified for the old one goes with it.
         val reads = afterRefundReads[ChatRole.SELLER]?.get() ?: 0
+        assertEquals(VerifiedAfterRefund("seller-sends-xmr", 1, BigInteger.valueOf(take)), s.status.value.afterRefundRuling)
         viewAmount = take + 1
         until("gone") { s.status.value.restitution == null }
+        assertNull(s.status.value.afterRefundRuling)
         assertEquals(reads, afterRefundReads[ChatRole.SELLER]?.get() ?: 0)
     }
 
@@ -2819,9 +2867,12 @@ class LiveEscrowRuntimeTest {
         // Web emit(): the seller's status amount is its own accepted amount (the API's, within [take, its own size]).
         assertEquals(BigInteger.valueOf(take), s.status.value.amountAtomic)
         // Still within this seller's own range, but no longer the amount the statement was verified for: the form goes.
+        assertEquals(VerifiedAfterRefund("seller-sends-xmr", 1, BigInteger.valueOf(take)), s.status.value.afterRefundRuling)
         viewAmount = grown
         until("gone") { s.status.value.restitution == null }
         assertEquals(BigInteger.valueOf(grown), s.status.value.amountAtomic)
+        // The verified ruling was verified for the old amount too: it goes with it.
+        assertNull(s.status.value.afterRefundRuling)
     }
 
     // ── runtime follow-ups: proof-only recheck, a forget the vault refuses, nothing shown before it is stored ──
