@@ -398,9 +398,23 @@ class LiveTradeGraph(
             return false
         }
         session = key
+        memberSeen = false
         releaseRoom()
         releaseTradeStart()
         return true
+    }
+
+    /** This live session was seen as a team member's ([roomKind]); cleared when the session changes ([bindSession]). */
+    private var memberSeen = false
+
+    /**
+     * Which room a live trade opens for [phase] ([liveRoomKindOf]), remembering a member's session until the session
+     * changes, so a phase passed through on the way out (or a re-read's Unknown) never builds the owner's room.
+     */
+    @Synchronized
+    fun roomKind(phase: LiveAuthPhase): LiveRoomKind {
+        if (phase is LiveAuthPhase.SignedIn && memberOf(phase.me) != null) memberSeen = true
+        return liveRoomKindOf(phase, memberSeen)
     }
 
     /** [bindSession], then the flow the screen shows now ([LiveSessionBinding]); what MainActivity applies. */
@@ -418,11 +432,11 @@ class LiveTradeGraph(
     private var closed = false
 
     /**
-     * The room for [tradeCode] under [phase] ([liveRoomKindOf]): the owner's room ([roomFor]) only for a
+     * The room for [tradeCode] under [phase] ([roomKind], so a member's session stays one): the owner's room ([roomFor]) only for a
      * full session that is not a member's, the member's ([memberRoomFor]) for a member's, and nothing at
      * all otherwise: no stored record retried, no escrow run, no stream.
      */
-    fun openRoom(tradeCode: String, phase: LiveAuthPhase): LiveRoomOpen = when (liveRoomKindOf(phase)) {
+    fun openRoom(tradeCode: String, phase: LiveAuthPhase): LiveRoomOpen = when (roomKind(phase)) {
         LiveRoomKind.WAIT -> LiveRoomOpen.Wait
         LiveRoomKind.NONE -> LiveRoomOpen.None
         LiveRoomKind.MEMBER -> LiveRoomOpen.Member(memberRoomFor(tradeCode))
@@ -468,6 +482,7 @@ class LiveTradeGraph(
     fun memberRoomFor(tradeCode: String): MemberTradeRoomModel {
         check(!closed) { "closed" }
         val code = normalizeTradeCode(tradeCode) ?: throw IllegalArgumentException("not a trade code")
+        memberSeen = true
         currentMember?.let { if (it.code == code) return it.vm }
         releaseRoom()
         startStream()
