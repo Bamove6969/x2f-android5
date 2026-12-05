@@ -468,6 +468,7 @@ class LiveTradeGraph(
             escrowRuns = runSource,
             fundMarks = fundMarks,
             localMarks = localMarks,
+            reviewApi = api.asTradeReviewApi(),
         )
     }
 
@@ -652,15 +653,13 @@ class LiveTradeGraph(
  * (the same build would fail the same way), and every action is refused. A trade it did not confirm gets none.
  */
 class FailedEscrowRuns(private val localStore: LocalEscrowStore) : EscrowRunSource {
+    /**
+     * Null only when this device confirmed no such trade (the room's "no run here", which lets the purge go on): a
+     * vault that cannot be read right now (`unavailable`) is thrown, and the room asks again (PR #67 review B1).
+     */
     override suspend fun open(code: String): EscrowRunHandle? {
         val c = normalizeTradeCode(code) ?: return null
-        val rec = try {
-            localStore.readConfirmed(c)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        } ?: return null
+        val rec = localStore.readConfirmed(c) ?: return null
         return Failed(rec.role)
     }
 

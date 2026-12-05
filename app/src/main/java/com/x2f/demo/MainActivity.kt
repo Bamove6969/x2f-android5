@@ -105,6 +105,11 @@ import com.x2f.demo.ui.screens.LoginApproveScreen
 import com.x2f.demo.ui.screens.LoginBackupScreen
 import com.x2f.demo.ui.screens.LoginScreen
 import com.x2f.demo.ui.screens.LiveLoginScreen
+import com.x2f.demo.ui.screens.LiveBadgeSettingsScreen
+import com.x2f.demo.ui.screens.LivePublicRecordScreen
+import com.x2f.demo.ui.screens.LiveQuoteBlock
+import com.x2f.demo.ui.screens.LiveRecordExportScreen
+import com.x2f.demo.ui.screens.TraderNotesPanel
 import com.x2f.demo.ui.screens.LiveBackupLoginScreen
 import com.x2f.demo.ui.screens.LiveRecoveryCodeScreen
 import com.x2f.demo.ui.screens.LiveSignupScreen
@@ -198,6 +203,20 @@ import com.x2f.demo.core.state.asReviewApi
 import com.x2f.demo.core.state.asBlockedApi
 import com.x2f.demo.core.state.BlockedUsersViewModel
 import com.x2f.demo.ui.screens.LiveBlockedUsersScreen
+import com.x2f.demo.ui.screens.LiveProfileScreen
+import com.x2f.demo.ui.screens.LiveDisputeReviewScreen
+import com.x2f.demo.core.state.LiveProfileFlow
+import com.x2f.demo.core.state.DisputeReviewFlow
+import com.x2f.demo.core.state.asProfileApi
+import com.x2f.demo.core.state.BadgeSettingsFlow
+import com.x2f.demo.core.state.ProfileBlockFlow
+import com.x2f.demo.core.state.PublicRecordFlow
+import com.x2f.demo.core.state.RecordExportFlow
+import com.x2f.demo.core.state.TraderNotesFlow
+import com.x2f.demo.core.state.asBadgeSettingsApi
+import com.x2f.demo.core.state.asRecordApi
+import com.x2f.demo.core.state.asTraderNotesApi
+import com.x2f.demo.core.state.notesAccessOf
 import com.x2f.demo.core.state.refusalExtraOf
 import com.x2f.demo.core.state.liveTradeStartReturnsToQuote
 import androidx.compose.runtime.DisposableEffect
@@ -306,6 +325,10 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     var liveQuoteDraft by rememberSaveable(stateSaver = QUOTE_DRAFT_SAVER) { mutableStateOf<QuoteDraft?>(null) }
     // Each opening of Add a new address is a new form (AddWalletViewModel.open); a rotation keeps the one on screen.
     var addWalletSession by rememberSaveable { mutableStateOf(0) }
+    // Gap 12: the live profile opened from an offer card (null: my own), and the review of mine being disputed.
+    var liveProfileName by rememberSaveable { mutableStateOf<String?>(null) }
+    var liveReviewDisputeId by rememberSaveable { mutableStateOf<String?>(null) }
+    var livePublicRecordName by rememberSaveable { mutableStateOf<String?>(null) }
     // The target lives while the quote is in the back stack; its view model (price and site loops) only while
     // the quote or its trade start is on top (liveQuoteActive), so nothing polls behind the room or My Trades.
     val liveQuoteKept = liveQuoteTargetKept(backStack)
@@ -622,6 +645,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 currentRoute == DemoRoute.LIVE_QUOTE ||
                                 currentRoute == DemoRoute.LIVE_ADD_WALLET ||
                                 currentRoute == DemoRoute.TRADER_PROFILE ||
+                                currentRoute == DemoRoute.LIVE_PUBLIC_RECORD ||
                                 currentRoute == DemoRoute.FLEX_OFFER_QUOTE
                             BottomTab.TRADES -> currentRoute == DemoRoute.MY_TRADES ||
                                 currentRoute.section == DemoSection.ESCROW
@@ -728,6 +752,10 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                         liveQuoteTarget = LiveQuoteTarget(q.adSide, q.methodId!!, q.currency, offerId)
                                         liveQuoteDraft = null
                                         navigate(DemoRoute.LIVE_QUOTE)
+                                    },
+                                    onOpenProfile = { name ->
+                                        liveProfileName = name
+                                        navigate(DemoRoute.TRADER_PROFILE)
                                     },
                                 )
                             } else BrowseScreen(
@@ -930,15 +958,138 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             }
                         },
                     )
-                    DemoRoute.TRADER_PROFILE -> TraderProfileScreen(
-                        offer = selectedOffer,
-                        onStartTrade = { navigate(DemoRoute.OFFER_QUOTE) },
-                        onBlockTrader = { navigate(DemoRoute.BLOCKED_USERS) },
-                        onBack = { popBack() },
-                    )
-                    DemoRoute.BADGE_SETTINGS -> BadgeSettingsScreen(::navigate, ::popBack)
+                    DemoRoute.TRADER_PROFILE, DemoRoute.REVIEWS -> if (appState.liveMode) {
+                        // Web /u/:name (from an offer card) or /profile (my own, by my public Trade Tag): read anew each
+                        // time the screen opens, so a review disputed meanwhile shows "Under review".
+                        val myTag = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag
+                        val name = (if (currentRoute == DemoRoute.TRADER_PROFILE) liveProfileName else null) ?: myTag
+                        if (name == null) {
+                            LiveTradeStartPlaceholder(onBack = { popBack() })
+                        } else {
+                            val flow = remember(name, appState.serverUrl) {
+                                LiveProfileFlow(name, appViewModel.endpoints.asProfileApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+                            }
+                            DisposableEffect(flow) {
+                                flow.start()
+                                onDispose { flow.close() }
+                            }
+                            LiveProfileScreen(
+                                flow = flow,
+                                onDispute = { id ->
+                                    liveReviewDisputeId = id
+                                    navigate(DemoRoute.LIVE_REVIEW_DISPUTE)
+                                },
+                                onBack = { popBack() },
+                                onChooseBadges = { navigate(DemoRoute.BADGE_SETTINGS) },
+                                onRecordSettings = { navigate(DemoRoute.LIVE_RECORD_EXPORT) },
+                                onPublicRecord = { who ->
+                                    livePublicRecordName = who
+                                    navigate(DemoRoute.LIVE_PUBLIC_RECORD)
+                                },
+                                theirActions = { p ->
+                                    // Profile.tsx their-links: Block <name>, then the account's private notes on them.
+                                    val block = remember(p.tradeTag, appState.serverUrl) {
+                                        ProfileBlockFlow(p.tradeTag, appViewModel.endpoints.asBlockedApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+                                    }
+                                    val me = (liveAuthState.phase as? LiveAuthPhase.SignedIn)?.me
+                                    val notes = remember(p.tradeTag, me, appState.serverUrl) {
+                                        TraderNotesFlow(p.tradeTag, notesAccessOf(me), appViewModel.endpoints.asTraderNotesApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+                                    }
+                                    DisposableEffect(block, notes) {
+                                        onDispose {
+                                            block.close()
+                                            notes.close()
+                                        }
+                                    }
+                                    val blockUi by block.state.collectAsState()
+                                    LiveQuoteBlock(
+                                        name = p.tradeTag,
+                                        ui = blockUi,
+                                        onAsk = { block.ask() },
+                                        onCancel = { block.cancel() },
+                                        onBlock = { note -> block.block(note) },
+                                        onRefusedClosed = { block.refusedClosed() },
+                                        onBlockedUsers = { navigate(DemoRoute.BLOCKED_USERS) },
+                                        onLink = null,
+                                    )
+                                    TraderNotesPanel(notes, p.tradeTag)
+                                },
+                            )
+                        }
+                    } else if (currentRoute == DemoRoute.REVIEWS) {
+                        ReviewsScreen(::navigate, ::popBack)
+                    } else {
+                        TraderProfileScreen(
+                            offer = selectedOffer,
+                            onStartTrade = { navigate(DemoRoute.OFFER_QUOTE) },
+                            onBlockTrader = { navigate(DemoRoute.BLOCKED_USERS) },
+                            onBack = { popBack() },
+                        )
+                    }
+                    DemoRoute.LIVE_REVIEW_DISPUTE -> {
+                        // Web /profile/reviews/:id/dispute: my own review, found on my own profile.
+                        val myTag = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag
+                        val id = liveReviewDisputeId.orEmpty()
+                        val flow = remember(id, myTag, appState.serverUrl) {
+                            DisputeReviewFlow(id, myTag, appViewModel.endpoints.asProfileApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+                        }
+                        DisposableEffect(flow) {
+                            flow.start()
+                            onDispose { flow.close() }
+                        }
+                        LiveDisputeReviewScreen(flow = flow, onBack = { popBack() })
+                    }
+                    DemoRoute.BADGE_SETTINGS -> if (appState.liveMode) {
+                        // Web /settings/badges (BadgeSettings.tsx): read anew each time the screen opens.
+                        val myTag = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag
+                        val flow = remember(myTag, appState.serverUrl) {
+                            BadgeSettingsFlow(appViewModel.endpoints.asBadgeSettingsApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+                        }
+                        DisposableEffect(flow) {
+                            if (signedIn) flow.start()
+                            onDispose { flow.close() }
+                        }
+                        LiveBadgeSettingsScreen(flow = flow, name = myTag.orEmpty(), onBack = { popBack() })
+                    } else {
+                        BadgeSettingsScreen(::navigate, ::popBack)
+                    }
+                    DemoRoute.LIVE_RECORD_EXPORT -> if (appState.liveMode && signedIn) {
+                        val myTag = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag
+                        val flow = remember(myTag, appState.serverUrl) {
+                            RecordExportFlow(myTag, appViewModel.endpoints.asRecordApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+                        }
+                        DisposableEffect(flow) {
+                            flow.start()
+                            onDispose { flow.close() }
+                        }
+                        LiveRecordExportScreen(flow = flow, onBack = { popBack() })
+                    } else {
+                        LiveTradeStartPlaceholder(onBack = { popBack() })
+                    }
+                    DemoRoute.LIVE_PUBLIC_RECORD -> {
+                        val who = livePublicRecordName
+                        if (!appState.liveMode || who == null) {
+                            LiveTradeStartPlaceholder(onBack = { popBack() })
+                        } else {
+                            val flow = remember(who, appState.serverUrl) {
+                                PublicRecordFlow(who, appViewModel.endpoints.asRecordApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+                            }
+                            DisposableEffect(flow) {
+                                flow.start()
+                                onDispose { flow.close() }
+                            }
+                            LivePublicRecordScreen(
+                                flow = flow,
+                                name = who,
+                                onOpenProfile = {
+                                    liveProfileName = who
+                                    navigate(DemoRoute.TRADER_PROFILE)
+                                },
+                                onBack = { popBack() },
+                            )
+                        }
+                    }
                     DemoRoute.PROFILE_VISIBILITY -> ProfileVisibilityScreen(::navigate, ::popBack)
-                    DemoRoute.REVIEWS -> ReviewsScreen(::navigate, ::popBack)
                     DemoRoute.FEEDBACK -> FeedbackScreen(::navigate, ::popBack)
 
                     // 3. Escrow & Disputes (17)
