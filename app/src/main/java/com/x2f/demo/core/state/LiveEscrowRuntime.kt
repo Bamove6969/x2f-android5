@@ -241,6 +241,12 @@ data class Restitution(val address: String, val amountAtomic: BigInteger) {
     override fun toString(): String = "Restitution(<redacted>)"
 }
 
+/**
+ * [LiveEscrowRuntime.open] after [LiveEscrowRuntime.shutdown]: the graph is closing, which says nothing about whether
+ * this device holds the trade, so it is never the "no run here" answer (null).
+ */
+class EscrowRuntimeShutException : IllegalStateException("escrow: runtime shut down")
+
 /** A tap on the trade room (web EscrowAction, the parts Android runs). */
 sealed interface EscrowRunAction {
     /** The seller's release. */
@@ -339,28 +345,33 @@ class LiveEscrowRuntime(private val deps: EscrowRuntimeDeps, private val scope: 
      */
     private val runs = java.util.concurrent.ConcurrentHashMap<String, TradeEscrowRun>()
 
-    /** The running run of [code], starting it (resumed from its stores) when none runs. Null when this device confirmed no such trade. */
+    /**
+     * The running run of [code], starting it (resumed from its stores) when none runs. Null only when this device
+     * confirmed no such trade; see [open].
+     */
     override suspend fun open(code: String): TradeEscrowRun? = open(code, null)
 
     /**
      * The running run of [code], or a new one once the previous run's halt has fully finished (its party stopped
      * and its wallet closed). Never returns a run that is halting.
+     *
+     * Null is an answer: this device holds no confirmed trade for [code] (none, or a record that does not read:
+     * LocalEscrowStore.readConfirmed). The room takes it for "no run here", which lets the local purge go on without
+     * an integrity verdict, so nothing else may become null (PR #67 review B1): a vault that cannot be read right now
+     * ([LocalEscrowException.UNAVAILABLE]) or any other failure is thrown, and the room asks again
+     * (openEscrowRunRetrying). A runtime already shut down throws [EscrowRuntimeShutException], never null either.
      */
     suspend fun open(code: String, confirmed: ConfirmedTradeRecord?): TradeEscrowRun? = lock.withLock {
         val c = normalizeTradeCode(code) ?: return null
-        if (shut) return null
+        if (shut) throw EscrowRuntimeShutException()
         runs[c]?.let { prev ->
             if (!prev.halted) return prev
             prev.awaitStopped()
         }
-        val rec = confirmed ?: try {
-            withContext(deps.ioDispatcher) { deps.localStore.readConfirmed(c) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        } ?: return null
-        if (rec.code != c || shut) return null
+        // Throws UNAVAILABLE (and anything else) through: only "no record" is null.
+        val rec = confirmed ?: withContext(deps.ioDispatcher) { deps.localStore.readConfirmed(c) } ?: return null
+        if (rec.code != c) return null
+        if (shut) throw EscrowRuntimeShutException()
         val parent = scope.coroutineContext[Job]
         TradeEscrowRun(
             c, rec, deps,

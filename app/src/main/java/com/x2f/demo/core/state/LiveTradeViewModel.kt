@@ -523,6 +523,8 @@ class LiveTradeViewModel(
     private val fundMarks: FundMarkStore = FundMarkStore(),
     /** The trade marks (TradeLocalMarks.kt): the self-destruct purge and the "once per trade" warnings; null: neither. */
     localMarks: TradeLocalMarks? = null,
+    /** The first wait before [EscrowRunSource.open] is asked again after it failed (doubling, capped; EscrowRunOpen.kt). */
+    private val escrowOpenRetryMs: Long = ESCROW_OPEN_RETRY_MS,
 ) : ViewModel() {
 
     private val code = tradeCode.trim()
@@ -595,6 +597,9 @@ class LiveTradeViewModel(
     /** [EscrowRunSource.open] answered that this device holds no run for the trade (run mode only). */
     private val noRunHere = MutableStateFlow(false)
 
+    /** This room saw the run past verifying (review F2, [pastVerifying]); an ERROR keeps it. */
+    private val runPassedVerification = MutableStateFlow(false)
+
     /** The buyer's cancel, the mutual cancel and the seller's confirm (TradeCancel.kt); declared before init loads. */
     private val cancelFlow = LiveTradeCancelFlow(
         code,
@@ -625,8 +630,8 @@ class LiveTradeViewModel(
     val selfDestruct: TradeSelfDestruct? = localMarks?.let { marks ->
         TradeSelfDestruct(normalizedCode, marks, this.scope).also { sd ->
             this.scope.launch {
-                kotlinx.coroutines.flow.combine(state, noRunHere) { s, none ->
-                    s.trade to (roomIntegrityFailed(s) || !integrityVerdictReady(runMode, none, s.escrowRun))
+                kotlinx.coroutines.flow.combine(state, noRunHere, runPassedVerification) { s, none, passed ->
+                    s.trade to (roomIntegrityFailed(s) || !integrityVerdictReady(runMode, none, s.escrowRun, passed))
                 }.distinctUntilChanged().collect { (t, broken) -> if (t != null) sd.onView(t, broken) }
             }
         }
@@ -643,23 +648,22 @@ class LiveTradeViewModel(
     init {
         escrowRuns?.let { source ->
             this.scope.launch {
-                var answered = true
-                val opened = try {
-                    source.open(code)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    answered = false // no verdict either way: the purge keeps waiting
-                    null
+                // A failed open is asked again while the room is open, and is never "no run here" (review F1).
+                val opened = openEscrowRunRetrying(source, code, { escrowClosed }, escrowOpenRetryMs, onFailure = { refreshEscrowView() })
+                val h: EscrowRunHandle = when (opened) {
+                    EscrowRunOpen.Closed -> return@launch
+                    EscrowRunOpen.NoRun -> {
+                        noRunHere.value = true
+                        return@launch refreshEscrowView()
+                    }
+                    is EscrowRunOpen.Opened -> opened.handle
                 }
-                if (opened == null) {
-                    noRunHere.value = answered
-                    return@launch refreshEscrowView()
-                }
-                val h: EscrowRunHandle = opened
                 if (escrowClosed) return@launch source.close(code)
                 run = h
-                h.status.collect { st -> onRunStatus(st) }
+                h.status.collect { st ->
+                    if (pastVerifying(st.phase)) runPassedVerification.value = true // before the view shows the phase
+                    onRunStatus(st)
+                }
             }
         }
         this.scope.launch { reload() }

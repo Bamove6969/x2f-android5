@@ -151,15 +151,29 @@ class TradeSelfDestructTest {
             confirmedAtomic = null, amountAtomic = null, fiatCents = null, paidRecorded = false, intentKind = null,
             handedOff = false, rulingWinner = null,
         )
-        val ready: (Boolean, Boolean, com.x2f.demo.core.state.EscrowRunView?) -> Boolean = { a, b, c -> com.x2f.demo.core.state.integrityVerdictReady(a, b, c) }
+        val ready: (Boolean, Boolean, com.x2f.demo.core.state.EscrowRunView?) -> Boolean = { a, b, c -> com.x2f.demo.core.state.integrityVerdictReady(a, b, c, false) }
         assertTrue(ready(false, false, null)) // no run source: nothing to wait for
         assertTrue(ready(true, true, null)) // the source found no run here
         assertFalse(ready(true, false, null)) // the run's status has not loaded
         for (p in com.x2f.demo.core.state.EscrowRunPhase.entries) {
-            val pending = p == com.x2f.demo.core.state.EscrowRunPhase.IDLE ||
+            val pending = p == com.x2f.demo.core.state.EscrowRunPhase.IDLE || p == com.x2f.demo.core.state.EscrowRunPhase.ERROR ||
                 p == com.x2f.demo.core.state.EscrowRunPhase.REGISTERING || p == com.x2f.demo.core.state.EscrowRunPhase.VERIFYING
             assertEquals(p.name, !pending, ready(true, false, run(p)))
+            assertEquals(p.name, !pending, com.x2f.demo.core.state.pastVerifying(p))
         }
+    }
+
+    @Test fun anErrorIsAVerdictOnlyOnceTheRunWasSeenPastVerifying() {
+        val error = com.x2f.demo.core.state.EscrowRunView(
+            phase = com.x2f.demo.core.state.EscrowRunPhase.ERROR, error = "escrow-failed", retryable = true, refusal = null,
+            escrowAddress = null, receivedAtomic = null, confirmedAtomic = null, amountAtomic = null, fiatCents = null,
+            paidRecorded = false, intentKind = null, handedOff = false, rulingWinner = null,
+        )
+        assertFalse(com.x2f.demo.core.state.integrityVerdictReady(true, false, error, passedVerification = false))
+        assertTrue(com.x2f.demo.core.state.integrityVerdictReady(true, false, error, passedVerification = true))
+        // Without a run (or without run mode) the flag changes nothing.
+        assertTrue(com.x2f.demo.core.state.integrityVerdictReady(true, true, error, passedVerification = false))
+        assertTrue(com.x2f.demo.core.state.integrityVerdictReady(false, false, error, passedVerification = false))
     }
 
     @Test fun noVaultWorkOnTheCallersThread() = runTest {
