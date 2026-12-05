@@ -2007,8 +2007,43 @@ class X2fApiEndpoints(
     val escrowKeys = EscrowKeysApi(traderTransport)
     val staff = StaffApi(staffTransport)
     val escrowBackup = EscrowBackupApi(traderTransport)
+    /** Support tickets (`/v1/tickets/...`): the no-login compromised report. */
+    val tickets = TicketsApi(traderTransport)
 
     fun close() = client.close()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tickets
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * `POST /v1/tickets/compromised` body (apps/api tickets/compromisedRoutes.ts): the private login name, the
+ * kinds of login method still in the sender's hands (never a secret), and the comment ("" for none).
+ */
+@Serializable
+data class CompromisedReportRequest(
+    val loginName: String,
+    val methodsLeft: List<String>,
+    val comment: String,
+) {
+    /** Never prints the login name or the comment. */
+    override fun toString(): String = "CompromisedReportRequest(methodsLeft=$methodsLeft, loginName=<redacted>, comment=<redacted>)"
+}
+
+/** Its 202 answer, the same whatever the name matched: the ticket number and the site's moderator contact. */
+@Serializable
+data class CompromisedTicketDto(
+    val number: Long,
+    /** A string or null on the wire; anything else is treated as none. */
+    val moderatorUrl: JsonElement? = null,
+)
+
+/** Support tickets: `/v1/tickets/...`. */
+class TicketsApi internal constructor(private val t: X2fTransport) {
+    /** `POST /v1/tickets/compromised` (public: no session needed) → 202 `{ number, moderatorUrl }`. */
+    suspend fun compromised(body: CompromisedReportRequest): CompromisedTicketDto =
+        t.send(HttpMethod.Post, seg("v1", "tickets", "compromised"), t.encode(CompromisedReportRequest.serializer(), body), CompromisedTicketDto.serializer())
 }
 
 /** `Retry-After` / `retryAfterSeconds` of an [X2fApiException], when the server sent one. */
