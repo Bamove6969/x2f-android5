@@ -328,7 +328,7 @@ fun banViewOf(notice: BanNotice): BanView? {
     val links = buildList {
         webLink(c.matrixUrl)?.let { add("Matrix" to it) }
         webLink(c.telegramUrl)?.let { add("Telegram" to it) }
-        if (c.matrixUrl == null && c.telegramUrl == null) webLink(c.moderatorUrl)?.let { add("Contact a moderator" to it) }
+        if (isEmpty()) webLink(c.moderatorUrl)?.let { add("Contact a moderator" to it) }
     }
     return BanView(ban, tier, tradeAfter, if (site) notice.unfinished.orEmpty() else emptyList(), links)
 }

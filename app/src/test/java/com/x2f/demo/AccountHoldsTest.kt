@@ -209,11 +209,23 @@ class AccountHoldsTest {
         )
         assertEquals(listOf("Contact a moderator" to "https://x2f.example/mod"), banViewOf(BanNotice(ban, null, BanContacts("https://x2f.example/mod", null, null)))!!.links)
         assertTrue(banViewOf(BanNotice(ban, null, BanContacts(null, "javascript:alert(1)", "intent://x")))!!.links.isEmpty())
+        assertEquals(
+            listOf("Contact a moderator" to "https://x2f.example/mod"),
+            banViewOf(BanNotice(ban, null, BanContacts("https://x2f.example/mod", "javascript:alert(1)", "intent://x")))!!.links,
+        )
     }
 
     @Test
-    fun frozenNoticeIsSecure() {
+    fun parseBanNotice_aMissingUntil_isNotPermanent() {
+        val b = parseBanNotice(j("""{"bans":[{"kind":"site","reasonCode":"terms"}]}""")).bans.single()
+        assertEquals(false, b.permanent)
+        assertEquals(BanTier.SUSPENSION, banTier(b))
+    }
+
+    @Test
+    fun bothNoticesAreSecure() {
         assertTrue(DemoRoute.ACCOUNT_FROZEN in SENSITIVE_ROUTES)
+        assertTrue(DemoRoute.BAN_NOTICE in SENSITIVE_ROUTES)
     }
 
     // ------------------------------------------------------------------------------------------ routes
@@ -228,6 +240,7 @@ class AccountHoldsTest {
                     "GET /v1/account/ban" -> HttpStatusCode.OK to """{"bans":[{"kind":"site","reasonCode":"terms","until":null}],"contacts":{}}"""
                     "GET /v1/trades" -> HttpStatusCode.Forbidden to """{"error":"banned","kind":"site","reasonCode":"terms","until":null}"""
                     "GET /v1/wallets" -> HttpStatusCode.Forbidden to """{"error":"owner-only"}"""
+                    "GET /v1/account/offers" -> HttpStatusCode.Conflict to """{"error":"banned","kind":"site","reasonCode":"terms","until":null}"""
                     else -> HttpStatusCode.NotFound to """{"error":"not-found"}"""
                 }
                 respond(text, status, headersOf(HttpHeaders.ContentType, "application/json"))
@@ -244,6 +257,8 @@ class AccountHoldsTest {
         runCatching { endpoints.trades.list() }
         assertEquals(2L, endpoints.bannedSignals.value)
         runCatching { endpoints.wallets.list() }
+        assertEquals(2L, endpoints.bannedSignals.value)
+        runCatching { endpoints.offers.mine() }
         assertEquals(2L, endpoints.bannedSignals.value)
     }
 }
