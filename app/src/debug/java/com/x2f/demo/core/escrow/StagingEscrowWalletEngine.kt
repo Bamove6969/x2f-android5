@@ -46,7 +46,7 @@ class StagingEscrowWalletEngine(
     /** The fake, deterministic multisig session ([StagingMultisigSession]): staging only, never Monero. */
     override suspend fun createMultisigSession(): MultisigSession = StagingMultisigSession(multisigSeed(), ledger)
 
-    override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = StagingMultisigSession.resume(saved, ledger)
+    override suspend fun resumeMultisigSession(saved: SavedMultisigSession, keysOnlyAllowed: Boolean): MultisigSession = StagingMultisigSession.resume(saved, ledger)
 
     override suspend fun prepareMultisig(tradeCode: String): MultisigPrepareResult {
         require(tradeCode.isNotBlank()) { "tradeCode must not be blank" }
