@@ -70,13 +70,15 @@ data class MemberTradeRoomState(
     val cancel: LiveTradeCancelState = LiveTradeCancelState(),
     /** The step being sent (one at a time), or null. */
     val busy: LiveTradeAction? = null,
+    /** web MemberKeys.tsx `useDeviceHolds`: whether this device's escrow store holds the trade's record. */
+    val held: MemberHeld = MemberHeld.CHECKING,
 ) {
     /** web MemberRoom `acts`. */
     val acts: MemberActs get() = actsOf(boxes.orEmpty())
 
     /**
      * web MemberRoom `step`: null while the boxes load or the view is not this trade's; otherwise [memberStep].
-     * Slice 1 shows no step room: this is for the step room to come.
+     * Non-null: the room is the member's step room (MemberStepRoom), ahead of any `forMembers` screen.
      */
     fun step(ownCode: String): MemberStep? {
         if (boxes == null) return null
@@ -148,6 +150,11 @@ class MemberTradeRoomModel(
     private val pollMs: Long = POLL_MS,
     /** The device clock under the server's ([serverNowMs]). */
     private val clockMs: () -> Long = System::currentTimeMillis,
+    /**
+     * web memberKey.ts `deviceHolds`: whether this device's escrow store holds [tradeCode]'s record. A read of
+     * the store only: no escrow runs here. Any failure is a no.
+     */
+    private val holds: suspend (String) -> Boolean = { false },
 ) : ViewModel() {
     private val scope: CoroutineScope = scope ?: viewModelScope
     private val _state = MutableStateFlow(MemberTradeRoomState())
@@ -180,6 +187,7 @@ class MemberTradeRoomModel(
 
     init {
         this.scope.launch { pull() }
+        recheckHeld()
         this.scope.launch {
             // web useMemberBoxes: read once on opening; a failure is no box (fail closed).
             val boxes = try {
@@ -211,6 +219,21 @@ class MemberTradeRoomModel(
                 val e = (signal as? X2fStreamSignal.Event)?.event as? X2fLiveEvent.Trade ?: return@collect
                 if (liveNorm(e.code) == want) pull()
             }
+        }
+    }
+
+    /** web `useDeviceHolds` `recheck`: read the store again (after the keys were loaded). */
+    fun recheckHeld() {
+        _state.update { it.copy(held = MemberHeld.CHECKING) }
+        scope.launch {
+            val held = try {
+                holds(tradeCode)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            _state.update { it.copy(held = if (held) MemberHeld.YES else MemberHeld.NO) }
         }
     }
 

@@ -92,12 +92,16 @@ fun confirmAddressEnd(address: String): String = address.trim().takeLast(6)
 private fun sha256Hex(text: String): String =
     MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
-/** A confirm-it's-you action for a new payout wallet (confirmAction.ts `ConfirmAction`, the wallet kinds). */
-sealed interface WalletConfirmAction {
+/** A confirm-it's-you action (confirmAction.ts `ConfirmAction`): what the confirm routes take and [withConfirm] checks. */
+interface ConfirmAction {
     val kind: String
 
     /** The action as the confirm routes take it (`{ kind, ... }`). */
     fun json(): JsonObject
+}
+
+/** A confirm-it's-you action for a new payout wallet (confirmAction.ts `ConfirmAction`, the wallet kinds). */
+sealed interface WalletConfirmAction : ConfirmAction {
 
     /** `add-wallet`: the hash and the last 6 characters of the trimmed address (`walletAction`). */
     data class AddWallet(val addressHash: String, val addressEnd: String) : WalletConfirmAction {
@@ -372,10 +376,10 @@ class ConfirmActionMismatch(asked: String?) : IllegalStateException("withConfirm
  * [prove] once and [run] again with the token. Any other error, a failed proof or a second refusal
  * propagates; it never loops. A `confirm-required` for another action throws before any proof.
  */
-suspend fun <T> withConfirm(
-    action: WalletConfirmAction,
+suspend fun <T, A : ConfirmAction> withConfirm(
+    action: A,
     run: suspend (confirmToken: String?) -> T,
-    prove: suspend (WalletConfirmAction) -> String,
+    prove: suspend (A) -> String,
 ): T {
     try {
         return run(null)

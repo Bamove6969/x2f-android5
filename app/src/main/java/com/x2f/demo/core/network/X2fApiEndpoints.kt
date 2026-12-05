@@ -554,14 +554,18 @@ data class TradeViewDto(
  * `POST /v1/trades/:code/events` body. [type] is one of the client events except `open-dispute`:
  * mark-paid, extend, request-refund, buyer-cancel, propose-cancel, accept-cancel, withdraw-cancel,
  * fund-started, walk-away, confirm-cancel, release-started. `fiatCents` only with `mark-paid`.
- * The route reads nothing else from the body (trades/routes.ts `clientEvent`), so there is no
- * `confirmToken` here even though the generated reference flags the route `confirm token`.
+ * [confirmToken]: a team member's `fund-started` and `release-started` spend a `fund-trade` / `release-trade`
+ * confirm token (trades/routes.ts MEMBER_CONFIRMED_EVENTS; 403 `confirm-required` without one). Left out when null.
  */
 @Serializable
 data class TradeEventRequest(
     val type: String,
     val fiatCents: String? = null,
-)
+    val confirmToken: String? = null,
+) {
+    override fun toString(): String =
+        "TradeEventRequest(type=$type, fiatCents=$fiatCents, confirmToken=${if (confirmToken == null) "null" else "<redacted>"})"
+}
 
 /** `GET /v1/trades/:code/confirmations`. */
 @Serializable

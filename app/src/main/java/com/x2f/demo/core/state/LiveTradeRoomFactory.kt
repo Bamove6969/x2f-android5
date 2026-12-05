@@ -487,7 +487,9 @@ class LiveTradeGraph(
         releaseRoom()
         startStream()
         val scope = newRoomScope?.invoke()
-        val vm = MemberTradeRoomModel(code, api.asMemberTradeRoomApi(), events, scope)
+        // web memberKey.ts deviceHolds: a read of this device's escrow store (no escrow runs in the member room).
+        val store = confirmedStore
+        val vm = MemberTradeRoomModel(code, api.asMemberTradeRoomApi(), events, scope, holds = { c -> store?.read(c) != null })
         currentMember = MemberRoom(code, vm, scope)
         return vm
     }

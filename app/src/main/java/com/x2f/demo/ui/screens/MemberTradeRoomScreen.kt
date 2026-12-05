@@ -32,6 +32,10 @@ import java.time.ZoneId
 import com.x2f.demo.core.state.memberSlotOf
 import com.x2f.demo.core.state.MemberTradeRoomState
 import com.x2f.demo.core.state.MemberSlot
+import com.x2f.demo.core.state.MemberHeld
+import com.x2f.demo.core.state.MemberRoomCopy
+import com.x2f.demo.core.state.MemberStep
+import com.x2f.demo.core.state.memberStep
 import com.x2f.demo.core.state.LiveTradeUiState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
@@ -201,18 +205,64 @@ internal fun MemberTradeRoomContent(
     }
 }
 
+/** What the member room shows for a loaded view (web MemberRoom's three-way pick). */
+internal sealed interface MemberRoomBody {
+    /** web MemberStepRoom: the member's step, behind the device-holds check. */
+    data class Step(val step: MemberStep, val held: MemberHeld) : MemberRoomBody
+
+    /** The slot's `forMembers` screen (SellerWaitingMember, SellerCancelConfirm). */
+    data class Slot(val slot: MemberSlot) : MemberRoomBody
+
+    /** StatusCard(member) and the waiting notice. */
+    data object Status : MemberRoomBody
+}
+
+/**
+ * web MemberRoom: a step the member's boxes allow wins (MemberStepRoom), then the slot's `forMembers`
+ * screen, then the plain status. No step while the boxes load ([MemberTradeRoomState.boxes] null).
+ */
+internal fun memberRoomBodyOf(view: TradeViewDto, state: MemberTradeRoomState, nowMs: Long): MemberRoomBody {
+    val step = if (state.boxes == null) null else memberStep(view.role, view.state, view.settling, state.acts)
+    if (step != null) return MemberRoomBody.Step(step, state.held)
+    return memberSlotOf(view, nowMs)?.let { MemberRoomBody.Slot(it) } ?: MemberRoomBody.Status
+}
+
 @Composable
 private fun MemberRoomReady(view: TradeViewDto, state: MemberTradeRoomState, nowMs: Long, actions: MemberRoomActions) {
-    when (memberSlotOf(view, nowMs)) {
-        MemberSlot.SELLER_WAITING -> SellerWaitingMember(sellerWaitingMemberUiOf(view, state, nowMs), view, actions)
-        MemberSlot.SELLER_CANCEL_CONFIRM -> {
-            MemberHeader("Selling to ${counterpartyName(view)}", view)
-            TradeRoomCancelSection(memberCancelConfirmUiOf(view, state, nowMs), TradeRoomCancelActions(onConfirm = actions.onConfirmCancel))
+    when (val body = memberRoomBodyOf(view, state, nowMs)) {
+        is MemberRoomBody.Step -> MemberStepRoom(body.held)
+        is MemberRoomBody.Slot -> when (body.slot) {
+            MemberSlot.SELLER_WAITING -> SellerWaitingMember(sellerWaitingMemberUiOf(view, state, nowMs), view, actions)
+            MemberSlot.SELLER_CANCEL_CONFIRM -> {
+                MemberHeader("Selling to ${counterpartyName(view)}", view)
+                TradeRoomCancelSection(memberCancelConfirmUiOf(view, state, nowMs), TradeRoomCancelActions(onConfirm = actions.onConfirmCancel))
+            }
         }
-        null -> MemberStatus(view, nowMs)
+        MemberRoomBody.Status -> MemberStatus(view, nowMs)
     }
     // web `data-part="member-dispute"`: Open dispute (or the wait before one) whenever the state machine allows it.
     LiveDisputeEntry(view, DisputeOpenRules.entry(view, nowMs), nowMs, onOpen = actions.onOpenDispute)
+}
+
+/**
+ * web MemberKeys.tsx MemberStepRoom: while this device's store is read, a note; without the trade's keys, the keys
+ * card (MemberKeys; the web's Unlocker is not in the app, so it says where the keys can be loaded); with them, the
+ * web runs the escrow here (MemberEscrowRoom), which the app does not yet: a card says so. No escrow starts here.
+ */
+@Composable
+private fun MemberStepRoom(held: MemberHeld) {
+    val x2f = LocalX2fColors.current
+    when (held) {
+        MemberHeld.CHECKING -> Text(MemberRoomCopy.KEYS_CHECKING, color = x2f.inkMuted, fontSize = 14.sp)
+        MemberHeld.NO -> X2fCard {
+            Text(MemberRoomCopy.KEYS_TITLE, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = x2f.ink)
+            Text(MemberRoomCopy.KEYS_ABOUT, fontSize = 13.sp, color = x2f.inkMuted, modifier = Modifier.padding(top = 4.dp))
+            Text(MemberRoomCopy.KEYS_NOT_ON_ANDROID, fontSize = 13.sp, color = x2f.ink, modifier = Modifier.padding(top = 8.dp))
+        }
+        MemberHeld.YES -> X2fCard {
+            Text(MemberRoomCopy.STEP_NOT_ON_ANDROID, fontSize = 14.sp, color = x2f.ink)
+        }
+    }
 }
 
 /** web TradeHeader: the title and the trade's code. */
