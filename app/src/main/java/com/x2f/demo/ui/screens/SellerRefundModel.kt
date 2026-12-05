@@ -50,6 +50,8 @@ sealed interface SellerRefundUi {
         val extendRefused: RefundCantDo?,
         val nudgeLimit: RefundCantDo?,
         val busy: RefundBusy?,
+        /** The last tap was refused because another room action was still running ([SellerRefundCopy.ROOM_BUSY]), or null. */
+        val busyLine: String? = null,
     ) : SellerRefundUi
 
     /** "Refund in progress": what the refund needs from this device, and Retry when this device's part failed. */
@@ -59,6 +61,9 @@ sealed interface SellerRefundUi {
         val owedXmr: String,
         val handOff: RefundHandOffUi,
         val retry: Boolean,
+        /** Retry is tappable: not while another room action (or this card's own run) holds the room's lock. */
+        val retryEnabled: Boolean = retry,
+        val busyLine: String? = null,
     ) : SellerRefundUi
 
     /** "Refund sent" / "Trade complete": the refund's confirmations. */
@@ -167,6 +172,7 @@ fun sellerRefundUiOf(
                 extendRefused = s.extendRefused,
                 nudgeLimit = s.nudgeLimit,
                 busy = s.busy,
+                busyLine = busyLineOf(s),
             )
         }
         SellerRefundSlot.REFUNDING -> SellerRefundUi.Refunding(
@@ -175,6 +181,8 @@ fun sellerRefundUiOf(
             owedXmr = owedXmr(v, escrow),
             handOff = handOffOf(escrow),
             retry = s.pending == RefundPending.FAILED,
+            retryEnabled = s.pending == RefundPending.FAILED && s.busy == null && !roomBusy && !sessionBlocked,
+            busyLine = busyLineOf(s),
         )
         SellerRefundSlot.REFUNDED -> {
             val got = s.confirmations
@@ -196,3 +204,6 @@ fun sellerRefundUiOf(
         SellerRefundSlot.SELLER_CANCELLED -> SellerRefundUi.SellerCancelled(name)
     }
 }
+
+private fun busyLineOf(s: SellerRefundState): String? =
+    if (s.busyRefused) com.x2f.demo.core.state.SellerRefundCopy.ROOM_BUSY else null

@@ -309,7 +309,7 @@ data class LiveChatMessage(
     val mode: Boolean? = null,
 )
 
-enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE, CONFIRM_PAYOUT, CANCEL, OPEN_DISPUTE }
+enum class LiveTradeAction { MARK_PAID, SEND_CHAT, RELEASE, CONFIRM_PAYOUT, CANCEL, OPEN_DISPUTE, REFUND }
 
 /** The escrow run as the room shows it ([EscrowRunStatus] without the buyer's payout address). */
 data class EscrowRunView(
@@ -610,12 +610,17 @@ class LiveTradeViewModel(
         escrowNotHere = noRunHere.asStateFlow(),
     )
 
-    /** The refund taps under [actionLock], as the room's own actions and the cancel's: `busy` while another runs. */
+    /**
+     * The refund taps under [actionLock], as the room's own actions and the cancel's: `busy` while another runs. While a
+     * refund tap holds the lock the room is busy with [LiveTradeAction.REFUND], so its other buttons are off too.
+     */
     private suspend fun roomExclusive(block: suspend () -> LiveActionResult): LiveActionResult {
         if (!actionLock.tryLock()) return LiveActionResult.Refused("busy")
+        _state.update { it.copy(busy = LiveTradeAction.REFUND) }
         return try {
             block()
         } finally {
+            _state.update { it.copy(busy = null) }
             actionLock.unlock()
         }
     }

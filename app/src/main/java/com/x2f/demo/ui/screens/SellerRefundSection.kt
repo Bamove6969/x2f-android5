@@ -96,6 +96,7 @@ fun SellerRefundSection(
                 Notice("Check your bank account first. If ${ui.name}'s ${ui.methodName} payment did arrive, release instead of cancelling.", x2f.escrow, Icons.Filled.Info)
                 if (ui.error) Notice(com.x2f.demo.core.state.SellerRefundCopy.TRY_AGAIN, x2f.danger, Icons.Filled.Warning)
                 ui.cancelLockedText?.let { Notice(it, x2f.caution, Icons.Filled.Warning) }
+                ui.busyLine?.let { Notice(it, x2f.caution, Icons.Filled.Info) }
                 Button(
                     onClick = onCancel,
                     enabled = ui.cancelEnabled,
@@ -135,8 +136,10 @@ fun SellerRefundSection(
                 LateDisputeCard(ui.name, ui.owedXmr)
                 if (ui.retry) {
                     Notice(com.x2f.demo.core.state.SellerRefundCopy.TRY_AGAIN, x2f.danger, Icons.Filled.Warning)
+                    ui.busyLine?.let { Notice(it, x2f.caution, Icons.Filled.Info) }
                     Button(
                         onClick = onRetry,
+                        enabled = ui.retryEnabled,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = x2f.monero, contentColor = x2f.onMonero),

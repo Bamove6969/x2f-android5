@@ -77,11 +77,15 @@ data class SellerRefundState(
     val pending: RefundPending = RefundPending.NONE,
     /** The refund's confirmations (refunded view), or null before the first answer. */
     val confirmations: TradeConfirmationsDto? = null,
+    /** The last refund tap was refused `busy` (another room action held the room's lock): [SellerRefundCopy.ROOM_BUSY]. */
+    val busyRefused: Boolean = false,
 )
 
 /** The screens' words (web SellerRefund.tsx, refundUi.ts, ui/cantDoCodes.ts). */
 object SellerRefundCopy {
     const val TRY_AGAIN = "That did not work. Try again."
+    /** The room's own line for a `busy` refusal (TradeRoomLiveModel errorTextOf). */
+    const val ROOM_BUSY = "Another action is still running."
     const val NUDGE_SENT = "Nudge sent."
     const val EXTEND_TITLE = "You can't give more time"
     const val NUDGE_TITLE = "You can't nudge yet"
@@ -195,19 +199,26 @@ class SellerRefundController(
     fun dismissNudgeLimit() = _state.update { it.copy(nudgeLimit = null) }
 
     /** Cancel and get refund: only while the rules (server clock) and the attested timer check allow it. */
-    suspend fun cancelAndRefund(): LiveActionResult = exclusive {
-        val v = view ?: return@exclusive LiveActionResult.Refused("not-loaded")
-        val now = serverNowMs() ?: return@exclusive LiveActionResult.Refused("no-clock")
-        if (!SellerRefundRules.canRequestRefund(v, now)) return@exclusive LiveActionResult.Refused("not-allowed")
-        SellerRefundRules.refundTimerCheck(v, attestedPayWindowMin(), deviceNowMs())?.let { return@exclusive LiveActionResult.Refused(it) }
+    suspend fun cancelAndRefund(): LiveActionResult = tap {
+        val v = view ?: return@tap LiveActionResult.Refused("not-loaded")
+        val now = serverNowMs() ?: return@tap LiveActionResult.Refused("no-clock")
+        if (!SellerRefundRules.canRequestRefund(v, now)) return@tap LiveActionResult.Refused("not-allowed")
+        SellerRefundRules.refundTimerCheck(v, attestedPayWindowMin(), deviceNowMs())?.let { return@tap LiveActionResult.Refused(it) }
         go(RefundBusy.REFUND) { SellerRefundRuns.refundRun(code, deps) }
     }
 
+    /** A refund tap under the room's lock ([exclusive]); a `busy` refusal is shown ([SellerRefundState.busyRefused]). */
+    private suspend fun tap(block: suspend () -> LiveActionResult): LiveActionResult {
+        val r = exclusive(block)
+        _state.update { it.copy(busyRefused = r == LiveActionResult.Refused("busy")) }
+        return r
+    }
+
     /** Give 30 more min: only while the rules (server clock) allow it. */
-    suspend fun extend(): LiveActionResult = exclusive {
-        val v = view ?: return@exclusive LiveActionResult.Refused("not-loaded")
-        val now = serverNowMs() ?: return@exclusive LiveActionResult.Refused("no-clock")
-        if (!SellerRefundRules.canExtend(v, now)) return@exclusive LiveActionResult.Refused("not-allowed")
+    suspend fun extend(): LiveActionResult = tap {
+        val v = view ?: return@tap LiveActionResult.Refused("not-loaded")
+        val now = serverNowMs() ?: return@tap LiveActionResult.Refused("no-clock")
+        if (!SellerRefundRules.canExtend(v, now)) return@tap LiveActionResult.Refused("not-allowed")
         go(RefundBusy.EXTEND) {
             val r = extendRun
             if (r == null || r.done()) SellerRefundFlow.extendSteps(deps).also { extendRun = it } else r
@@ -273,10 +284,10 @@ class SellerRefundController(
     }
 
     /** Retry on the refund-in-progress view (web Refunding's Retry). */
-    suspend fun retryRefund(): LiveActionResult = exclusive {
-        val v = view ?: return@exclusive LiveActionResult.Refused("not-loaded")
-        val now = serverNowMs() ?: return@exclusive LiveActionResult.Refused("no-clock")
-        if (SellerRefundRules.slotOf(v, now) != SellerRefundSlot.REFUNDING) return@exclusive LiveActionResult.Refused("not-refunding")
+    suspend fun retryRefund(): LiveActionResult = tap {
+        val v = view ?: return@tap LiveActionResult.Refused("not-loaded")
+        val now = serverNowMs() ?: return@tap LiveActionResult.Refused("no-clock")
+        if (SellerRefundRules.slotOf(v, now) != SellerRefundSlot.REFUNDING) return@tap LiveActionResult.Refused("not-refunding")
         resume()
     }
 

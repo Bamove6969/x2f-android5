@@ -373,6 +373,49 @@ class SellerRefundControllerTest {
     }
 
     @Test
+    fun aBusyRefusalIsShownUntilTheNextTapGetsThrough() = runBlocking {
+        val c = controller()
+        val now = payBy + 1
+        c.onTrade(RefundFixtures.view(serverNow = now))
+        roomLockHeld = true
+        assertEquals(LiveActionResult.Refused("busy"), c.extend())
+        assertTrue(c.state.value.busyRefused)
+        val ended = sellerRefundUiOf(RefundFixtures.view(serverNow = now), runView(), c.state.value, now, now) as SellerRefundUi.WindowEnded
+        assertEquals(SellerRefundCopy.ROOM_BUSY, ended.busyLine)
+        roomLockHeld = false
+        assertEquals(LiveActionResult.Done, c.extend())
+        assertFalse(c.state.value.busyRefused)
+        val after = sellerRefundUiOf(RefundFixtures.view(serverNow = now), runView(), c.state.value, now, now) as SellerRefundUi.WindowEnded
+        assertNull(after.busyLine)
+        // A refusal by the card's own rules is not a busy room.
+        roomLockHeld = true
+        c.extend()
+        roomLockHeld = false
+        c.onTrade(RefundFixtures.view(extensions = 2, serverNow = now))
+        assertEquals(LiveActionResult.Refused("not-allowed"), c.extend())
+        assertFalse(c.state.value.busyRefused)
+    }
+
+    @Test
+    fun retryIsOffWhileTheRoomIsBusyAndSaysWhyWhenRefused() {
+        val v = RefundFixtures.view(state = "settling", settling = "auto-refund")
+        val failed = SellerRefundState(pending = RefundPending.FAILED)
+        val free = sellerRefundUiOf(v, null, failed, 0, 0) as SellerRefundUi.Refunding
+        assertTrue(free.retry)
+        assertTrue(free.retryEnabled)
+        assertNull(free.busyLine)
+        val busy = sellerRefundUiOf(v, null, failed, 0, 0, roomBusy = true) as SellerRefundUi.Refunding
+        assertTrue(busy.retry)
+        assertFalse(busy.retryEnabled)
+        val blocked = sellerRefundUiOf(v, null, failed, 0, 0, sessionBlocked = true) as SellerRefundUi.Refunding
+        assertFalse(blocked.retryEnabled)
+        val running = sellerRefundUiOf(v, null, SellerRefundState(pending = RefundPending.RUNNING), 0, 0) as SellerRefundUi.Refunding
+        assertFalse(running.retryEnabled)
+        val refused = sellerRefundUiOf(v, null, failed.copy(busyRefused = true), 0, 0) as SellerRefundUi.Refunding
+        assertEquals(SellerRefundCopy.ROOM_BUSY, refused.busyLine)
+    }
+
+    @Test
     fun noRunOnThisDeviceSaysToOpenTheTradeWhereTheEscrowIs() {
         val now = payBy + 1
         val here = sellerRefundUiOf(RefundFixtures.view(serverNow = now), null, SellerRefundState(), now, now) as SellerRefundUi.WindowEnded
