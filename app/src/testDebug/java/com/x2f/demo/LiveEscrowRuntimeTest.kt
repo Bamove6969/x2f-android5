@@ -2299,15 +2299,74 @@ class LiveEscrowRuntimeTest {
         assertFalse(r.paidSeen)
     }
 
+    /**
+     * PR #69 N1 (mutant "Paid undo restores intent with no guard"): the buyer's own release settle finishes and marks
+     * its intent done while an "I've paid" save is failing. The undo puts back only what the tap set: the intent marked
+     * done meanwhile stays done, never the not-done one read before the tap.
+     */
+    @Test
+    fun aFailedPaidSaveNeverBringsBackTheIntentASettleMarkedDoneMeanwhile() = bounded {
+        val (buyer, seller, b) = standingCosign()
+        mining()
+        val runKey = EscrowRunStore.KEY_PREFIX + code
+        // The buyer's settle of its standing co-sign is held as the party answers, before the intent is marked done.
+        val atMark = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val mark = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val once = java.util.concurrent.atomic.AtomicBoolean()
+        b.settleDoneGate = {
+            if (once.compareAndSet(false, true)) {
+                atMark.complete(Unit)
+                mark.await()
+            }
+        }
+        // The seller releases at the take amount (doctored: it fixed it), and the release lands.
+        seller.runtime.closeAll()
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(acceptedAtomic = take.toString(), paidSeen = true))
+        val s = seller.restart()
+        until("seller ready again") { s.status.value.escrowAddress != null }
+        s.act(EscrowRunAction.Release)
+        withTimeout(25_000) { atMark.await() }
+        val before = memoryOf(b).intent!!
+        assertEquals("release", before.kind)
+        assertFalse(before.done)
+        // The tap's save: the settle marks the intent done while it is under way, then it fails.
+        val failed = java.util.concurrent.atomic.AtomicBoolean()
+        buyer.vault.beforeWrite = { k, v ->
+            if (k == runKey && "\"paidSeen\":true" in v && failed.compareAndSet(false, true)) {
+                mark.complete(Unit)
+                val until = System.currentTimeMillis() + 10_000
+                while (memoryOf(b).intent?.done != true && System.currentTimeMillis() < until) Thread.sleep(5)
+                throw java.io.IOException("write failed")
+            }
+        }
+        val tap = runCatching { b.act(EscrowRunAction.Paid(maxFiat)) }.exceptionOrNull()
+        buyer.vault.beforeWrite = null
+        assertTrue("the tap's save was reached", failed.get())
+        assertEquals("not-saved", (tap as? EscrowRunRefused)?.reason)
+        // The undo kept the intent the settle marked done (and dropped what the tap set).
+        val now = memoryOf(b)
+        assertEquals("release", now.intent?.kind)
+        assertTrue("the done intent stays done", now.intent!!.done)
+        assertFalse(now.paidSeen)
+        assertNull(now.acceptedAtomic)
+        until("the done intent is stored") { buyer.record()!!.intent?.done == true }
+        b.settleDoneGate = null
+    }
+
     // ── the tap's save (persistTap): under the save lock, never cancelled half-way ──
 
-    /** The run's record in memory (private `current`). */
-    private fun memoryOf(run: TradeEscrowRun): EscrowRunRecord =
-        TradeEscrowRun::class.java.getDeclaredMethod("current").apply { isAccessible = true }.invoke(run) as EscrowRunRecord
+    /** The run's record in memory. */
+    private fun memoryOf(run: TradeEscrowRun): EscrowRunRecord = run.recordInMemory()
 
-    /** A change to the run's record from elsewhere (private `mutate`), as a settle's completion or a tick makes one. */
+    /** A change to the run's record from elsewhere, as a settle's completion or a tick makes one. */
     private fun mutateRun(run: TradeEscrowRun, change: (EscrowRunRecord) -> EscrowRunRecord) {
-        TradeEscrowRun::class.java.getDeclaredMethod("mutate", Function1::class.java).apply { isAccessible = true }.invoke(run, change)
+        run.mutateInMemory(change)
+    }
+
+    /** Waits until [n] more of [run]'s ticks finished (the first may have been under way: [n] >= 2 for a whole one). */
+    private suspend fun ticksOver(run: TradeEscrowRun, n: Int = 2) {
+        val from = run.ticksDone
+        until("$n ticks over it") { run.ticksDone >= from + n }
     }
 
     /**
@@ -3056,7 +3115,7 @@ class LiveEscrowRuntimeTest {
                 releaseRebound = true,
             )
         }
-        delay(400) // ticks over it: nothing hands B over, the party keeps A
+        ticksOver(b) // nothing hands B over, the party keeps A
         val r = memoryOf(b)
         assertEquals(a, r.releasePrior?.outcome)
         assertFalse(r.releaseRebindRefused)
@@ -3101,7 +3160,7 @@ class LiveEscrowRuntimeTest {
         settling = null
         open.complete(Unit)
         until("the rebound intent is back (${buyer.record()!!.intent})") { buyer.record()!!.intent?.let { it.kind == "release" && it.outcome == rebound.outcome } == true }
-        delay(400) // the closed ticks after it
+        ticksOver(b) // the closed ticks after it
         val r = buyer.record()!!
         assertFalse("a refused ruling is not a refused rebind", r.releaseRebindRefused)
         assertEquals(take.toString(), r.releasePrior?.boundAtomic)

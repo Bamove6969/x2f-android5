@@ -574,6 +574,12 @@ class TradeEscrowRun internal constructor(
 
     private fun current(): EscrowRunRecord = synchronized(recLock) { rec }
 
+    /** Tests only: the record in memory ([current]). */
+    internal fun recordInMemory(): EscrowRunRecord = current()
+
+    /** Tests only: a change to the record in memory, as the run's own code makes one ([mutate]: a settle's completion, a tick). */
+    internal fun mutateInMemory(change: (EscrowRunRecord) -> EscrowRunRecord): EscrowRunRecord = mutate(change)
+
     private suspend fun persist() = saveLock.withLock {
         if (forgotten) return@withLock
         val snap = current()
@@ -910,7 +916,17 @@ class TradeEscrowRun internal constructor(
     }
 
     /** One pass. Public for tests (the loop runs it every pollMs). */
-    suspend fun tick() = tickLock.withLock { tickLocked() }
+    suspend fun tick() = tickLock.withLock {
+        try {
+            tickLocked()
+        } finally {
+            ticksDone++
+        }
+    }
+
+    /** Tests only: the ticks ([tick]) finished so far, early returns included (counted under [tickLock]). */
+    @Volatile internal var ticksDone = 0L
+        private set
 
     private suspend fun tickLocked() {
         val c = channel ?: return
