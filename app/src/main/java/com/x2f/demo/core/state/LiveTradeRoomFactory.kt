@@ -436,6 +436,7 @@ class LiveTradeGraph(
      * full session that is not a member's, the member's ([memberRoomFor]) for a member's, and nothing at
      * all otherwise: no stored record retried, no escrow run, no stream.
      */
+    @Synchronized // the kind and the room in one step: a member seen in between never reaches [roomFor]'s refusal
     fun openRoom(tradeCode: String, phase: LiveAuthPhase): LiveRoomOpen = when (roomKind(phase)) {
         LiveRoomKind.WAIT -> LiveRoomOpen.Wait
         LiveRoomKind.NONE -> LiveRoomOpen.None
@@ -446,11 +447,13 @@ class LiveTradeGraph(
     /**
      * The one running room, for [tradeCode]: the same instance while the code stays the same (it survives
      * recomposition and rotation, as the graph lives in the app ViewModel); a new one for another code,
-     * after cancelling the previous room's scope.
+     * after cancelling the previous room's scope. Refused ([OwnerRoomRefused]) on a member's session ([roomKind] saw
+     * one, or [memberRoomFor] opened), whoever asks: the owner's escrow never opens there, even past [openRoom].
      */
     @Synchronized
     fun roomFor(tradeCode: String): LiveTradeViewModel {
         check(!closed) { "closed" }
+        if (memberSeen) throw OwnerRoomRefused()
         val code = normalizeTradeCode(tradeCode) ?: throw IllegalArgumentException("not a trade code")
         retryUnstored() // a kept record is stored again before the room's escrow looks for it
         current?.let { if (it.code == code) return it.vm }
@@ -498,6 +501,7 @@ class LiveTradeGraph(
     fun factory(tradeCode: String): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             require(modelClass.isAssignableFrom(LiveTradeViewModel::class.java)) { "unknown ViewModel ${modelClass.name}" }
+            if (synchronized(this@LiveTradeGraph) { memberSeen }) throw OwnerRoomRefused()
             @Suppress("UNCHECKED_CAST")
             return newRoom(tradeCode, null) as T
         }
@@ -732,3 +736,9 @@ class FailedEscrowRuns(private val localStore: LocalEscrowStore) : EscrowRunSour
         fun runtimeFailed(role: String?): EscrowRunStatus = EscrowRunStatus(phase = EscrowRunPhase.ERROR, error = "escrow-failed", retryable = false, role = role)
     }
 }
+
+/**
+ * The owner's room was asked for on a team member's session ([LiveTradeGraph.roomFor], [LiveTradeGraph.factory]): refused,
+ * so the owner's escrow (run, wallet, stored record) never opens there. [LiveTradeGraph.openRoom] never meets it.
+ */
+class OwnerRoomRefused : IllegalStateException("a member's session: the owner's room is refused")
