@@ -1172,7 +1172,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     } else {
                         LoginBackupScreen(::navigate, ::popBack)
                     }
-                    DemoRoute.DEVICES -> DevicesScreen(::navigate, ::popBack)
+                    DemoRoute.DEVICES -> if (appState.liveMode) com.x2f.demo.ui.screens.LiveDevicesRoute(appViewModel.endpoints, signedIn, appState.serverUrl, { liveAuth.launch { logout() } }, { navigate(DemoRoute.LOGIN) }, { popBack() }) else DevicesScreen(::navigate, ::popBack)
                     DemoRoute.SESSION_LENGTH -> SessionLengthScreen(::navigate, ::popBack)
                     DemoRoute.SESSION_EXTEND -> SessionExtendScreen(::navigate, ::popBack)
                     DemoRoute.JABBER_SETUP -> JabberSetupScreen(::navigate, ::popBack)
