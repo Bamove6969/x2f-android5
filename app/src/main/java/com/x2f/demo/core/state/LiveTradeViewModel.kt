@@ -37,6 +37,7 @@ import com.x2f.demo.core.security.toVerifiedRuling
 import com.x2f.demo.core.security.verifyRulingStatement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -334,6 +335,8 @@ data class EscrowRunView(
     val restitution: Restitution? = null,
     /** Web TradeFund `planOf(escrow.deal, …)` (seller only): what to fund, from the verified attested terms; null otherwise. */
     val sellerFunding: SellerFundingFacts? = null,
+    /** The run's verified ruling pays this device's own address: its last 4 characters (else null). */
+    val rulingPaysOwnEnd: String? = null,
 ) {
     override fun toString(): String =
         "EscrowRunView(phase=$phase, error=$error, refusal=$refusal, ready=${escrowAddress != null}, instructionsMismatch=$instructionsMismatch)"
@@ -342,7 +345,7 @@ data class EscrowRunView(
         fun of(s: EscrowRunStatus) = EscrowRunView(
             s.phase, s.error, s.retryable, s.refusal, s.escrowAddress, s.receivedAtomic, s.confirmedAtomic, s.amountAtomic, s.fiatCents,
             s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner, s.paymentInstructions, s.instructionsMismatch, s.restitution,
-            s.sellerFunding,
+            s.sellerFunding, s.rulingPaysOwnEnd,
         )
     }
 }
@@ -415,8 +418,8 @@ data class LiveTradeUiState(
      */
     val disputeOutcome: String? = null,
     /**
-     * Gap 12: the dispute's status, round and outcome as last read (either side, a trade with a dispute mark), for the
-     * rating's re-read only (web DisputeRuling `watch`); null otherwise.
+     * Gap 12: the dispute's status, round and outcome from the dispute room's last read (either side, a trade with a
+     * dispute), for the rating's re-read only (web DisputeRuling `watch`); null otherwise.
      */
     val disputeWatch: DisputeWatch? = null,
     /** A payment proof is being sent from this view model: the form stays busy (also when it is shown again mid-send). */
@@ -520,6 +523,8 @@ class LiveTradeViewModel(
     private val proofSender: PaymentProofSender = api.asPaymentProofSender(),
     /** How often the seller's dispute outcome is read again while the trade's dispute mark and state stay the same. */
     private val disputeReadMs: Long = DISPUTE_READ_MS,
+    /** How often the open dispute room reads the trade and the dispute again (web seams.ts POLL_MS). */
+    private val disputePollMs: Long = DISPUTE_POLL_MS,
     /** The clock of that interval, and the device clock under the server's ([serverNow]). */
     private val clockMs: () -> Long = System::currentTimeMillis,
     /** `POST /v1/trades/:code/dispute` (web dispute/api.ts `openDispute`). */
@@ -528,6 +533,8 @@ class LiveTradeViewModel(
     private val fundMarks: FundMarkStore = FundMarkStore(),
     /** The trade marks (TradeLocalMarks.kt): the self-destruct purge and the "once per trade" warnings; null: neither. */
     localMarks: TradeLocalMarks? = null,
+    /** `GET /v1/trades/:code/dispute` and `POST /v1/trades/:code/appeal` for the dispute room ([disputeRoom]). */
+    disputeCalls: DisputeRoomCalls = api.asDisputeRoomCalls(),
     /** The finished trade's rating (web TradeReview.tsx); null: no rating card in this room. */
     reviewApi: TradeReviewApi? = null,
     /** The first wait before [EscrowRunSource.open] is asked again after it failed (doubling, capped; EscrowRunOpen.kt). */
@@ -542,10 +549,22 @@ class LiveTradeViewModel(
     val state: StateFlow<LiveTradeUiState> = _state.asStateFlow()
 
     private val loadLock = Mutex()
-    /** Serializes the seller's dispute reads (outside [loadLock]); declared before init starts any load. */
-    private val disputeLock = Mutex()
-    private var disputeReadFor: String? = null
-    private var disputeReadAt: Long? = null
+
+    /**
+     * The live dispute room, its ruling and the appeal (web DisputeSlot): the one reader of the dispute, read outside
+     * [loadLock], again with each trade view (at most once per [disputeReadMs] while the trade's dispute mark and
+     * state stay the same); declared before init starts any load.
+     */
+    val disputeRoom: LiveDisputeRoom = LiveDisputeRoom(
+        code = code,
+        calls = disputeCalls,
+        trade = { _state.value.trade },
+        serverNow = { serverNow() },
+        refresh = { reloadTradeOnly() },
+        ownAddressEnd = { role -> localFacts(role)?.ownPayoutAddress?.takeLast(4) },
+        minReadMs = disputeReadMs,
+        clockMs = clockMs,
+    )
     /** [sendPaymentProof] is running. */
     private val proofInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val chatLock = Mutex()
@@ -709,8 +728,21 @@ class LiveTradeViewModel(
 
     // ----- UI entry points (fire and forget) ------------------------------------------------
 
+    /** The user's (or a sent proof's) refresh: the dispute is read again too, whatever its interval. */
     fun refresh() {
-        scope.launch { reload() }
+        scope.launch { reload(forceDispute = true) }
+    }
+
+    /**
+     * Web DisputeScreen `setInterval(reload, POLL_MS)`: while the dispute room shows (the screen runs this in its
+     * composition and cancels it on leaving), the trade and the dispute are read again every [disputePollMs]; a
+     * moderator's join or ruling may have no live event of its own.
+     */
+    suspend fun pollDisputeWhileShown() {
+        while (true) {
+            delay(disputePollMs)
+            reloadTradeOnly(forceDispute = true)
+        }
     }
 
     fun onMarkPaid() {
@@ -768,8 +800,8 @@ class LiveTradeViewModel(
 
     // ----- Loading --------------------------------------------------------------------------
 
-    /** Reloads the trade, the chat (new envelopes) and, while disputed, the ruling statement. */
-    suspend fun reload() {
+    /** Reloads the trade, the chat (new envelopes) and, while disputed, the ruling statement; [forceDispute] reads the dispute whatever its interval. */
+    suspend fun reload(forceDispute: Boolean = false) {
         val ok = loadLock.withLock {
             val trade = fetchTrade() ?: run {
                 _state.update { it.copy(loading = false) }
@@ -781,13 +813,13 @@ class LiveTradeViewModel(
             true
         }
         if (ok) {
-            loadDisputeOutcome()
+            loadDisputeOutcome(forceDispute)
             loadChat()
         }
     }
 
-    private suspend fun reloadTradeOnly() {
-        if (loadLock.withLock { fetchTrade()?.let { applyTradeLocked(it) } } != null) loadDisputeOutcome()
+    private suspend fun reloadTradeOnly(forceDispute: Boolean = false) {
+        if (loadLock.withLock { fetchTrade()?.let { applyTradeLocked(it) } } != null) loadDisputeOutcome(forceDispute)
     }
 
     /** Writes [trade] and the escrow view under [loadLock], so a stale read never overwrites a newer one. */
@@ -805,44 +837,24 @@ class LiveTradeViewModel(
     }
 
     /**
-     * The seller of a disputed trade (web DisputeScreen): the latest ruling's outcome, for the pay form only. Read
-     * outside [loadLock] (a slow dispute read never holds up the trade's own loads), at most once per
-     * [DISPUTE_READ_MS] while the trade's dispute mark and state stay the same; any change reads it at once.
+     * The dispute room reads the dispute for the trade view just applied ([LiveDisputeRoom.onTrade]); the seller of a
+     * trade with a dispute gets the latest ruling's outcome from it (web DisputeScreen), for the pay form only. A
+     * failed re-read keeps the last, as the web keeps its last view.
      */
-    private suspend fun loadDisputeOutcome() = disputeLock.withLock {
-        val trade = _state.value.trade ?: return@withLock
-        // The seller reads it for the pay form; with a rating card in this room, either side reads it for the rating's
-        // re-read (gap 12). The outcome itself is only ever the seller's.
-        val reads = trade.role == ROLE_SELLER || (tradeReview != null && trade.role == "buyer")
-        if (!reads || (trade.dispute == null && trade.state != "disputed")) {
-            disputeReadFor = null
-            _state.update { it.copy(disputeOutcome = null, disputeWatch = null) }
-            return@withLock
-        }
-        val mark = "${trade.state}|${trade.dispute}"
-        val t = clockMs()
-        val last = disputeReadAt
-        if (mark == disputeReadFor && last != null && t - last in 0 until disputeReadMs) return@withLock
-        val read = try {
-            api.disputes.get(code).also {
-                disputeReadFor = mark
-                disputeReadAt = t
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null // kept on a failed re-read, as the web keeps its last view
-        }
-        if (read == null) return@withLock
-        val outcome = read.ruling?.outcome
+    private suspend fun loadDisputeOutcome(force: Boolean = false) {
+        val trade = _state.value.trade ?: return
+        disputeRoom.onTrade(trade, force)
+        // One read path (the dispute room, both roles): the outcome is only ever the seller's (pay form); the rating's
+        // re-read watches the dispute's status, round and outcome for either side (gap 12, web DisputeRuling `watch`).
+        val d = if (DisputeRoomRules.hasDispute(trade)) disputeRoom.state.value.dispute else null
+        val outcome = d?.ruling?.outcome
         _state.update {
             it.copy(
                 disputeOutcome = if (trade.role == ROLE_SELLER) outcome else null,
-                disputeWatch = DisputeWatch(read.status, read.round, outcome),
+                disputeWatch = d?.let { v -> DisputeWatch(v.status, v.round, outcome) },
             )
         }
     }
-
 
     private suspend fun fetchTrade(): TradeViewDto? = try {
         api.trades.get(code)
@@ -1199,8 +1211,9 @@ class LiveTradeViewModel(
         when (event) {
             is X2fLiveEvent.Trade -> if (sameTrade(event.code)) reloadTradeOnly()
             is X2fLiveEvent.Accepted -> if (sameTrade(event.code)) reloadTradeOnly()
-            is X2fLiveEvent.ModeratorJoined -> if (sameTrade(event.code)) reloadTradeOnly()
-            is X2fLiveEvent.ProofRequested -> if (sameTrade(event.code)) reloadTradeOnly()
+            // The trade's state and dispute mark stay the same: the dispute is read whatever its interval.
+            is X2fLiveEvent.ModeratorJoined -> if (sameTrade(event.code)) reloadTradeOnly(forceDispute = true)
+            is X2fLiveEvent.ProofRequested -> if (sameTrade(event.code)) reloadTradeOnly(forceDispute = true)
             is X2fLiveEvent.Chat -> if (event.chat == _state.value.chatId) loadChat()
             else -> Unit
         }
@@ -1225,7 +1238,9 @@ class LiveTradeViewModel(
     suspend fun openDispute(reason: String, note: String): LiveActionResult = action(LiveTradeAction.OPEN_DISPUTE) {
         val trade = _state.value.trade ?: return@action LiveActionResult.Refused("not-loaded")
         val now = serverNow() ?: return@action LiveActionResult.Refused("not-loaded")
-        if (DisputeOpenRules.entry(trade, now) != DisputeOpenRules.Entry.Open) return@action LiveActionResult.Refused("dispute-not-open")
+        if (DisputeOpenRules.entry(trade, now) != DisputeOpenRules.Entry.Open) {
+            return@action LiveActionResult.Refused(if (DisputeOpenRules.refundWindowClosed(trade, now)) "too-late" else "dispute-not-open")
+        }
         if (DisputeOpenRules.reasonsFor(trade.role).none { it.first == reason }) return@action LiveActionResult.Refused("bad-reason")
         if (note.length > DisputeOpenRules.NOTE_MAX) return@action LiveActionResult.Refused("note-too-long")
         val opened = try {
@@ -1829,3 +1844,6 @@ class LiveTradeViewModel(
 
 /** How often the seller's dispute outcome is read again while the trade's dispute mark and state stay the same. */
 internal const val DISPUTE_READ_MS = 15_000L
+
+/** Web trade/seams.ts POLL_MS: the open dispute room's re-read. */
+internal const val DISPUTE_POLL_MS = 15_000L

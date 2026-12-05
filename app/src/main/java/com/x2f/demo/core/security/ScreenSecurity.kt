@@ -31,6 +31,12 @@ val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
     // Live Add a new address: the full payout address typed, and the PGP confirm's challenge.
     DemoRoute.LIVE_ADD_WALLET,
     DemoRoute.TRADE_ROOM,
+    // Disputes: the escrow amount, the ruling, the payout address ending and the appeal (the live room shows them
+    // inside TRADE_ROOM; these are the routes of their own).
+    DemoRoute.DISPUTE_OPEN,
+    DemoRoute.DISPUTE_ROOM,
+    DemoRoute.DISPUTE_RULING,
+    DemoRoute.APPEAL_NOTICE,
     DemoRoute.REFUNDED,
     DemoRoute.SELF_DESTRUCT,
     DemoRoute.OWNER_KEYS,

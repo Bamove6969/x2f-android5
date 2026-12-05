@@ -212,6 +212,11 @@ data class EscrowRunStatus(
     val handedOff: Boolean = false,
     /** The verified ruling's winner, or null. */
     val rulingWinner: String? = null,
+    /**
+     * The last 4 characters of this device's own address (its confirmed payout or refund address) when the ruling
+     * statement this run verified pays it; null otherwise (none verified in this run, or it pays elsewhere).
+     */
+    val rulingPaysOwnEnd: String? = null,
     /** Null while the view carries no instructions (before the escrow is secured, or before any check ran). */
     val instructions: InstructionsCheck? = null,
     /**
@@ -574,6 +579,12 @@ class TradeEscrowRun internal constructor(
 
     private fun current(): EscrowRunRecord = synchronized(recLock) { rec }
 
+    /** Tests only: the record in memory ([current]). */
+    internal fun recordInMemory(): EscrowRunRecord = current()
+
+    /** Tests only: a change to the record in memory, as the run's own code makes one ([mutate]: a settle's completion, a tick). */
+    internal fun mutateInMemory(change: (EscrowRunRecord) -> EscrowRunRecord): EscrowRunRecord = mutate(change)
+
     private suspend fun persist() = saveLock.withLock {
         if (forgotten) return@withLock
         val snap = current()
@@ -910,7 +921,17 @@ class TradeEscrowRun internal constructor(
     }
 
     /** One pass. Public for tests (the loop runs it every pollMs). */
-    suspend fun tick() = tickLock.withLock { tickLocked() }
+    suspend fun tick() = tickLock.withLock {
+        try {
+            tickLocked()
+        } finally {
+            ticksDone++
+        }
+    }
+
+    /** Tests only: the ticks ([tick]) finished so far, early returns included (counted under [tickLock]). */
+    @Volatile internal var ticksDone = 0L
+        private set
 
     private suspend fun tickLocked() {
         val c = channel ?: return
@@ -1895,6 +1916,7 @@ class TradeEscrowRun internal constructor(
                 intentKind = i?.takeIf { x -> !x.auto }?.kind,
                 handedOff = handed,
                 rulingWinner = ruling?.winner ?: r.rulingWinner,
+                rulingPaysOwnEnd = ruling?.takeIf { confirmed.ownAddress in it.paysTo }?.let { confirmed.ownAddress.takeLast(4) },
                 instructions = instructions,
                 restitution = restitutionNow(),
             )

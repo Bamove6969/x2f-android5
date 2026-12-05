@@ -44,6 +44,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import com.x2f.demo.core.state.DisputeOpenRules
+import com.x2f.demo.core.state.DisputeRoomRules
+import com.x2f.demo.core.state.verifiedFactsOf
 import com.x2f.demo.core.state.TradeReviewFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -600,6 +602,21 @@ fun TradeRoomScreen(
         return
     }
     val entry = if (trade != null && now != null) DisputeOpenRules.entry(trade, now) else DisputeOpenRules.Entry.None
+    val disputeRoom by viewModel.disputeRoom.state.collectAsStateWithLifecycle()
+    // web DisputeSlot / FileAppeal: the dispute, its ruling (verified outcomes only) and the appeal, above the chat.
+    val disputeSection: (@Composable () -> Unit)? = trade?.takeIf { DisputeRoomRules.hasDispute(it) || it.appealUntil != null }?.let { t ->
+        {
+            LiveDisputeSection(
+                trade = t,
+                room = disputeRoom,
+                trust = { d -> DisputeRoomRules.rulingTrust(d, t.role, verifiedFactsOf(state, disputeRoom.ownAddressEnd)) },
+                serverNow = viewModel::serverNow,
+                onAppeal = viewModel.disputeRoom::appeal,
+                onPoll = viewModel::pollDisputeWhileShown,
+                onRetry = viewModel::refresh,
+            )
+        }
+    }
     // The cancel's server clock (web serverClock), ticking as BuyerWaitFund's useTick(5_000).
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -633,6 +650,7 @@ fun TradeRoomScreen(
         onOpenDispute = if (trade != null && now != null) ({ disputing = true }) else null,
         modifier = modifier,
         dispute = if (trade != null && now != null) LiveDisputeSlot(trade, entry, now) else null,
+        disputeSection = disputeSection,
         onDraftReturned = viewModel::onReturnedDraftTaken,
         onSendPaymentProof = viewModel::onSendPaymentProof,
         onOpenWallet = { uri ->
@@ -691,6 +709,8 @@ fun TradeRoomLiveContent(
     onFundStarted: () -> Unit = {},
     /** The seller's cancel on the funding card (walk-away or propose-cancel). */
     onCancelTrade: () -> Unit = {},
+    /** The live room's dispute, ruling and appeal (web DisputeSlot), shown under the connection notice. */
+    disputeSection: (@Composable () -> Unit)? = null,
     /** Gap 12 (web TradeReview.tsx): the finished trade's rating; null: none. */
     review: TradeReviewFlow? = null,
     /** The buyer's cancel and the mutual cancel (TradeRoomCancel.kt); null shows none. */
@@ -741,6 +761,8 @@ fun TradeRoomLiveContent(
         ui.connectionNotice?.let { notice ->
             LiveNotice(text = notice, tint = if (ui.sessionBlocked) x2f.danger else x2f.caution)
         }
+
+        disputeSection?.invoke()
 
         ui.step?.let { current ->
             Surface(

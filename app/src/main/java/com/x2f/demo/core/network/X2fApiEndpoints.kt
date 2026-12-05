@@ -736,6 +736,8 @@ data class DisputeViewDto(
     /** Poster only: `poster-pays` | `none` | `waits`, or null before a ruling. */
     val fee: String? = null,
     val serverNow: String,
+    /** The 1% this side still owes for the trade (atomic), sent only to the side that owes it (web `feeOwedAtomic`). */
+    val feeOwedAtomic: String? = null,
 )
 
 /**
@@ -2001,6 +2003,8 @@ class X2fApiEndpoints(
     val sessionProof = SessionProofApi(traderTransport)
     val webauthn = WebAuthnApi(traderTransport)
     val account = AccountAuthApi(traderTransport)
+    /** Escrow-key sync (EscrowKeysApi.kt). */
+    val escrowKeys = EscrowKeysApi(traderTransport)
     val staff = StaffApi(staffTransport)
     val escrowBackup = EscrowBackupApi(traderTransport)
 

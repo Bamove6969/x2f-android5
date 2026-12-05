@@ -543,12 +543,14 @@ class ApiLiveChatSessionSource(
     /**
      * web engine.ts `grant` (design build task 6): reads the chat as a sync does, then this trader's signed grant of
      * TK to the ATTESTED moderator ([ChatPrivateLanes.makeChatGrant], over the participants the attestation names,
-     * never the API's). Throws [LiveChatUnavailableException] `not-ready` while there is no session (no key yet).
+     * never the API's). Throws [LiveChatUnavailableException] with the chat's problem ([LiveChatProblem]: a pending
+     * or refused attestation, a security problem, a purged chat…), or `not-ready` while there is simply no session yet.
      */
     suspend fun grant(chat: String, disputeAt: String): JsonObject {
         val status = refresh(chat)
         val s = session(chat)
-        if (status.problem != null || s == null) throw LiveChatUnavailableException(GRANT_NOT_READY)
+        status.problem?.let { throw LiveChatUnavailableException(it) }
+        if (s == null) throw LiveChatUnavailableException(GRANT_NOT_READY)
         return ChatPrivateLanes.makeChatGrant(s.channel, s.role, s.tk, disputeAt, s.identity, s.participants)
     }
 
