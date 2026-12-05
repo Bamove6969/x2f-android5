@@ -19,12 +19,12 @@ import com.x2f.demo.model.DemoSection
 /**
  * Routes that render demo escrow state ([com.x2f.demo.model.DemoFixtures] trades, deposit addresses,
  * rulings, refunds, liens): every Escrow-section route except [DemoRoute.TRADE_ROOM], which has its own
- * live pane ([tradeRoomPaneOf]), plus [DemoRoute.LIENS] (fixture lien balances tied to demo trades).
- * Section-derived so a new escrow route is blocked in live mode by default.
+ * live pane ([tradeRoomPaneOf]). Section-derived so a new escrow route is blocked in live mode by default.
+ * [DemoRoute.LIENS] is not one: in live mode it is the live lien screen (LiveLiensScreen, gaps row 6), never the
+ * fixture balances.
  */
 val DEMO_ESCROW_ROUTES: Set<DemoRoute> =
-    DemoRoute.entries.filterTo(mutableSetOf()) { it.section == DemoSection.ESCROW && it != DemoRoute.TRADE_ROOM } +
-        DemoRoute.LIENS
+    DemoRoute.entries.filterTo(mutableSetOf()) { it.section == DemoSection.ESCROW && it != DemoRoute.TRADE_ROOM }
 
 /** What a route renders with respect to demo escrow data. */
 enum class EscrowRouteGate {

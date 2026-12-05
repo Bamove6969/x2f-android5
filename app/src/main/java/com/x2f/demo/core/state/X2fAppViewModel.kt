@@ -120,6 +120,12 @@ class X2fAppViewModel(application: Application) : AndroidViewModel(application) 
     /** The payout addresses typed on this device (Keystore vault), checked against the API's wallet list by the live quote. */
     val walletRecords: WalletRecordStore by lazy { WalletRecordStore(vault.asWalletRecordVault(), liveTrade.payoutPins) }
 
+    /**
+     * Lien recovery (Liens.kt, Q2): signs "pay my recoveries to this wallet" with this device's identity from the
+     * disputed trade, read from that trade's escrow record in the Keystore vault (never written here).
+     */
+    val recoveryAddressSigner: RecoveryAddressSigner by lazy { VaultRecoveryAddressSigner(EscrowRunStore(vault.asSignalsVault())) }
+
     /** The quote's single-use pending take (PendingTake.kt), in the Keystore vault so it survives process death. */
     val pendingTakes: PendingTakes by lazy { VaultPendingTakes(vault.asPendingTakeVault()) }
 

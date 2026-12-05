@@ -189,6 +189,33 @@ class EscrowRunStore(private val vault: SignalsVault) {
 
     private fun key(code: String): String = KEY_PREFIX + (normalizeTradeCode(code) ?: throw IllegalArgumentException("not a trade code"))
 
+    /**
+     * The stored record of [code] whichever role this device had (lien recovery, web runtime.ts `signRecoveryAddress`
+     * reads `store.load(code)`), null only when none exists. Throws `bad-record`, or a transient vault failure.
+     */
+    fun loadEitherRole(code: String): EscrowRunRecord? {
+        val role = peekRole(code) ?: return null
+        return load(code, role)
+    }
+
+    private fun peekRole(code: String): String? {
+        val k = key(code)
+        val text = vault.read(k)
+        if (text == null) {
+            if (vault.contains(k)) throw LocalEscrowException(LocalEscrowException.BAD_RECORD)
+            return null
+        }
+        val role = try {
+            requireJsonTextDepth(text)
+            ((Json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject)?.get("role") as? kotlinx.serialization.json.JsonPrimitive)
+                ?.takeIf { it.isString }?.content
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        // Anything but a known role is a bad record (load checks the rest, as for a run).
+        return role?.takeIf { it == "buyer" || it == "seller" } ?: throw LocalEscrowException(LocalEscrowException.BAD_RECORD)
+    }
+
     /** The stored record of [code], null only when none exists. Throws `bad-record`, or a transient vault failure. */
     fun load(code: String, role: String): EscrowRunRecord? {
         val k = key(code)

@@ -205,6 +205,9 @@ import com.x2f.demo.core.state.requoteCodeOf
 import com.x2f.demo.core.state.asReviewApi
 import com.x2f.demo.core.state.asBlockedApi
 import com.x2f.demo.core.state.BlockedUsersViewModel
+import com.x2f.demo.core.state.LiensModel
+import com.x2f.demo.core.state.asLiensScreenApi
+import com.x2f.demo.ui.screens.LiveLiensScreen
 import com.x2f.demo.ui.screens.LiveBlockedUsersScreen
 import com.x2f.demo.ui.screens.LiveProfileScreen
 import com.x2f.demo.ui.screens.LiveDisputeReviewScreen
@@ -1199,10 +1202,24 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                         nightTheme = nightTheme,
                         onToggleTheme = { nightTheme = it },
                     )
-                    DemoRoute.LIENS -> LiensScreen(
-                        liens = DemoFixtures.liens,
-                        onBack = { popBack() },
-                    )
+                    DemoRoute.LIENS -> if (appState.liveMode) {
+                        // Live: never the fixture balances (LiveDemoEscrowGuard). Signed out, there is nothing to read.
+                        if (!signedIn) {
+                            LiveTradeStartPlaceholder(onBack = { popBack() })
+                        } else {
+                            val api = remember(appState.serverUrl) { appViewModel.endpoints.asLiensScreenApi() }
+                            val model = remember(appState.serverUrl, signedIn) {
+                                LiensModel(api, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+                            }
+                            DisposableEffect(model) { onDispose { model.close() } }
+                            LiveLiensScreen(model = model, api = api, signer = appViewModel.recoveryAddressSigner, onBack = { popBack() })
+                        }
+                    } else {
+                        LiensScreen(
+                            liens = DemoFixtures.liens,
+                            onBack = { popBack() },
+                        )
+                    }
                     DemoRoute.ALERTS -> AlertsScreen(::navigate, ::popBack)
                     DemoRoute.SETTINGS -> SettingsScreen(
                         nightTheme = nightTheme,
