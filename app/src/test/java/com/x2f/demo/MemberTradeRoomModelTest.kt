@@ -1,5 +1,6 @@
 package com.x2f.demo
 
+import com.x2f.demo.core.state.GRANT_UNAVAILABLE
 import com.x2f.demo.core.network.ApiErrorBody
 import com.x2f.demo.core.network.DisputeViewDto
 import com.x2f.demo.core.network.OpenDisputeRequest
@@ -362,7 +363,7 @@ class MemberTradeRoomModelTest {
         assertEquals(listOf(OpenDisputeRequest("paid", "note")), api.disputes)
         // A chat key the member's device cannot grant: refused once, never sent again with a grant.
         api.dispute = { throw X2fApiException(400, X2fApiError.from(ApiErrorBody(error = "grant-required"), null), ApiErrorBody(error = "grant-required"), "POST", "/d") }
-        assertEquals(LiveActionResult.Failed("grant-required"), kotlinx.coroutines.runBlocking { m.openDispute("paid", "") })
+        assertEquals(LiveActionResult.Failed(GRANT_UNAVAILABLE), kotlinx.coroutines.runBlocking { m.openDispute("paid", "") })
         assertEquals(2, api.disputes.size)
         assertTrue(api.disputes.all { it.grant == null })
         // Checked before anything is sent.
