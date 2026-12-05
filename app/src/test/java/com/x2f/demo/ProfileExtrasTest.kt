@@ -466,6 +466,19 @@ class ProfileExtrasTest {
         assertEquals("the question stays after a refusal", "n9", flow.state.value.asking)
     }
 
+    @Test
+    fun deleteRefusesWithoutRemove_evenWithTheQuestionOpen() {
+        // #72 review: askDelete also guards this, so check delete's own gate with the question already open.
+        val api = FakeNotes(listOf(old))
+        val member = TraderNotesFlow("sam", NotesAccess(view = true, add = true, remove = false), api, scope)
+        member.toggle()
+        member.seed(member.state.value.copy(asking = "n0"))
+        member.delete("n0")
+        assertTrue(synchronized(api.calls) { api.calls.none { it.startsWith("delete") } })
+        assertFalse(member.state.value.busy)
+        assertEquals(listOf("n0"), (member.state.value.load as NotesLoad.Ok).notes.map { it.id })
+    }
+
     // ── the signed record ───────────────────────────────────
 
     private class FakeRecord : RecordApi {

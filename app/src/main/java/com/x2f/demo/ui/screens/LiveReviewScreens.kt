@@ -212,6 +212,7 @@ fun LiveProfileView(
     onRecordSettings: (() -> Unit)? = null,
     onPublicRecord: ((String) -> Unit)? = null,
     theirActions: (@Composable () -> Unit)? = null,
+    onMyOffers: (() -> Unit)? = null,
 ) {
     val x2f = LocalX2fColors.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -267,7 +268,12 @@ fun LiveProfileView(
                 }
             }
         }
-        Text(if (p.self) ProfileCopy.myOffers(p.offers) else ProfileCopy.offers(p.offers), color = x2f.inkMuted, fontSize = 13.sp)
+        if (p.self && onMyOffers != null) {
+            // Profile.tsx own-links: "My offers (N)" opens My offers (/profile/offers).
+            X2fSecondaryButton(ProfileCopy.myOffers(p.offers), onClick = onMyOffers, modifier = Modifier.fillMaxWidth())
+        } else {
+            Text(if (p.self) ProfileCopy.myOffers(p.offers) else ProfileCopy.offers(p.offers), color = x2f.inkMuted, fontSize = 13.sp)
+        }
         if (p.self) {
             if (onRecordSettings != null) X2fSecondaryButton(RecordCopy.TITLE, onClick = onRecordSettings, modifier = Modifier.fillMaxWidth())
         } else {
@@ -287,6 +293,7 @@ fun LiveProfileScreen(
     onRecordSettings: (() -> Unit)? = null,
     onPublicRecord: ((String) -> Unit)? = null,
     theirActions: (@Composable (TraderProfile) -> Unit)? = null,
+    onMyOffers: (() -> Unit)? = null,
 ) {
     val x2f = LocalX2fColors.current
     val load by flow.state.collectAsState()
@@ -309,6 +316,7 @@ fun LiveProfileScreen(
                 onRecordSettings,
                 onPublicRecord,
                 theirActions?.let { slot -> { slot(l.profile) } },
+                onMyOffers,
             )
         }
     }

@@ -618,6 +618,12 @@ class TraderNotesFlow(
 
     fun cantDoClosed() = _state.update { it.copy(cantDo = null) }
 
+    /** Tests only: a state no public step reaches (a delete question open on a session without `remove`). */
+    @androidx.annotation.VisibleForTesting
+    internal fun seed(state: TraderNotesState) {
+        _state.value = state
+    }
+
     fun close() {
         scope.cancel()
     }

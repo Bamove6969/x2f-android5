@@ -119,7 +119,7 @@ fun X2fInfoLine(line: LinkedLine, onLink: (() -> Unit)?) {
  * OK, the scrim, a swipe down and back close it. [onLink] opens the line's address (null: no live screen for it).
  */
 @Composable
-fun CantDoThat(sheet: CantDoSheet, onClose: () -> Unit, onLink: ((href: String) -> Unit)? = null) {
+fun CantDoThat(sheet: CantDoSheet, onClose: () -> Unit, onLink: ((href: String) -> Unit)? = null, items: List<String> = emptyList()) {
     val x2f = LocalX2fColors.current
     X2fSheet(
         title = sheet.shownTitle,
@@ -136,6 +136,8 @@ fun CantDoThat(sheet: CantDoSheet, onClose: () -> Unit, onLink: ((href: String) 
         },
     ) {
         Text(sheet.body, color = x2f.ink, fontSize = 15.sp)
+        // CantDoThat.tsx `items`: a line per thing the refusal covers (My offers: each offer kept off).
+        items.forEach { Text("• $it", color = x2f.ink, fontSize = 14.sp) }
         X2fInfoLine(sheet.line, onLink?.let { go -> { go(sheet.lineHref) } })
         X2fPrimaryButton("OK", onClick = onClose, modifier = Modifier.fillMaxWidth())
     }
