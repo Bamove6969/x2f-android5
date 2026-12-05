@@ -582,37 +582,50 @@ class TradeEscrowRun internal constructor(
     }
 
     /**
-     * Web act `save()` for a tap: [persist], and when that save fails, [undo] puts back the fields the tap set (only
-     * those nobody changed meanwhile) and the restored record is saved again behind it, a second failure ignored. Both
-     * happen before [saveLock] is let go, so no save queued behind the failed one (a signals seq, a tick) ever stores a
-     * tap whose message never left. Throws the first failure.
+     * Web act `save()` for a tap. Under [saveLock]: [apply] changes the record (so no other save, a signals seq or a
+     * tick, can store the tap before the tap's own save does), and the record is saved. When that save fails, [undo]
+     * gets the record now, as it was right before the tap, and right after it, and puts back the fields the tap set
+     * (only those nobody changed meanwhile); the restored record is saved again behind it, a second failure ignored.
+     * All of it runs before [saveLock] is let go, so no save queued behind the failed one ever stores a tap whose
+     * message never left, and under [NonCancellable], so a cancelled caller never leaves a tap applied but not undone.
+     * Throws the first failure.
      */
-    private suspend fun persistTap(undo: (EscrowRunRecord) -> EscrowRunRecord) {
-        val failure = saveLock.withLock {
-            if (forgotten) return@withLock null
-            val snap = current()
-            try {
-                withContext(deps.ioDispatcher) { runStore.save(snap) }
-                saved = snap
-                null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val restored = mutate(undo)
+    private suspend fun persistTap(
+        apply: (EscrowRunRecord) -> EscrowRunRecord,
+        undo: (now: EscrowRunRecord, prior: EscrowRunRecord, mine: EscrowRunRecord) -> EscrowRunRecord,
+    ) {
+        tapSaveGate?.invoke()
+        val failure: Exception = saveLock.withLock {
+            withContext(NonCancellable) {
+                var prior: EscrowRunRecord? = null
+                val mine = mutate { r -> apply(r).also { prior = r } }
+                if (forgotten) return@withContext null
+                val snap = current()
                 try {
-                    withContext(deps.ioDispatcher) { runStore.save(restored) }
-                    saved = restored
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (_: Exception) {
-                    // The restored record holds no tap; the next save stores it.
+                    withContext(deps.ioDispatcher) { runStore.save(snap) }
+                    saved = snap
+                    null
+                } catch (e: Exception) {
+                    val restored = mutate { undo(it, prior!!, mine) }
+                    try {
+                        withContext(deps.ioDispatcher) { runStore.save(restored) }
+                        saved = restored
+                    } catch (_: Exception) {
+                        // The restored record holds no tap; the next save stores it.
+                    }
+                    e
                 }
-                e
             }
         } ?: return
         tapSaveFailedGate?.invoke()
         throw failure
     }
+
+    /** Tests only: runs once a settle the party finished is about to be marked done (a tap may land here). */
+    @Volatile internal var settleDoneGate: (suspend () -> Unit)? = null
+
+    /** Tests only: runs in [persistTap] before it takes [saveLock] (another save may run here). */
+    @Volatile internal var tapSaveGate: (suspend () -> Unit)? = null
 
     /** Tests only: runs once a tap's failed save has let go of [saveLock], before the tap throws (a queued save runs). */
     @Volatile internal var tapSaveFailedGate: (suspend () -> Unit)? = null
@@ -1517,7 +1530,9 @@ class TradeEscrowRun internal constructor(
         scope.launch {
             try {
                 pending.await()
-                current().intent?.let { i -> mutate { it.copy(intent = i.copy(outcome = OutcomeRecord.of(o), done = true)) } }
+                settleDoneGate?.invoke()
+                // Read and changed in one step (web: one synchronous turn): a tap landing meanwhile is never overwritten.
+                mutate { r -> r.intent?.let { i -> r.copy(intent = i.copy(outcome = OutcomeRecord.of(o), done = true)) } ?: r }
                 persist()
                 synchronized(inflight) { inflight -= k }
                 refresh()
@@ -1918,12 +1933,10 @@ class TradeEscrowRun internal constructor(
                 loadView()
                 val v = view ?: throw EscrowRunRefused("not-loaded")
                 if (!viewSupports("release", v)) throw EscrowRunRefused("wrong-state")
-                val before = current().intent
                 val tap = IntentRecord("release", null, done = false, auto = false)
-                mutate { it.copy(intent = tap) }
                 try {
                     // On a failed save only the intent this tap set goes back, before any queued save can store it.
-                    persistTap { r -> if (r.intent === tap) r.copy(intent = before) else r }
+                    persistTap({ it.copy(intent = tap) }) { now, prior, _ -> if (now.intent === tap) now.copy(intent = prior.intent) else now }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -1976,9 +1989,8 @@ class TradeEscrowRun internal constructor(
                 if (r.releaseRebindRefused) throw EscrowRunRefused("amount-changed")
                 // Review M1: after any rebind, the party must also say it is committed to nothing.
                 if (r.releaseRebound && !partyUncommitted()) throw EscrowRunRefused("amount-changed")
-                // Web act `save()`: the fields this tap sets, as they were right before it (restored on a failed save).
-                val prior = current()
-                val mine = mutate {
+                // Web act `save()`: the fields this tap sets, applied under the save lock (restored on a failed save).
+                val tapFields: (EscrowRunRecord) -> EscrowRunRecord = {
                     it.copy(
                         acceptedAtomic = it.acceptedAtomic ?: amount.toString(),
                         paidSeen = true,
@@ -1992,7 +2004,7 @@ class TradeEscrowRun internal constructor(
                 try {
                     // Fixed before the signal leaves. On a failed save each field this tap set goes back to its value
                     // before the tap, unless someone else changed it meanwhile, before any queued save can store it.
-                    persistTap { cur ->
+                    persistTap(tapFields) { cur, prior, mine ->
                         cur.copy(
                             intent = if (cur.intent === mine.intent) prior.intent else cur.intent,
                             paidSeen = if (cur.paidSeen == mine.paidSeen) prior.paidSeen else cur.paidSeen,
@@ -2032,13 +2044,11 @@ class TradeEscrowRun internal constructor(
         val v = view ?: throw EscrowRunRefused("not-loaded")
         if (!viewSupports(kind, v)) throw EscrowRunRefused("wrong-state")
         val s = if (buyerCancel) signals ?: throw EscrowRunRefused("escrow-not-running") else null
-        val before = current().intent
         val tap = IntentRecord(kind, null, done = false, auto = false)
-        mutate { it.copy(intent = tap) }
         try {
             // The intent is saved before trade.cancel leaves: a restart still builds the refund. On a failed save only
             // the intent this tap set goes back (an intent someone else set meanwhile is left alone).
-            persistTap { r -> if (r.intent === tap) r.copy(intent = before) else r }
+            persistTap({ it.copy(intent = tap) }) { now, prior, _ -> if (now.intent === tap) now.copy(intent = prior.intent) else now }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
