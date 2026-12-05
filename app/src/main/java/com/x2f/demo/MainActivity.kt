@@ -172,6 +172,10 @@ import com.x2f.demo.ui.screens.TradeRoomScreen
 import com.x2f.demo.ui.screens.TradeTechIssueScreen
 import com.x2f.demo.ui.screens.TraderProfileScreen
 import com.x2f.demo.ui.screens.WalletsScreen
+import com.x2f.demo.ui.screens.LiveWalletsScreen
+import com.x2f.demo.ui.screens.WalletsOwnerOnly
+import com.x2f.demo.core.state.WalletsViewModel
+import com.x2f.demo.core.state.asWalletsScreenApi
 import com.x2f.demo.ui.screens.WarnPaidScreen
 import com.x2f.demo.ui.screens.WarnReleaseScreen
 import androidx.compose.runtime.collectAsState
@@ -226,6 +230,7 @@ import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import com.x2f.demo.core.state.LiveTradeStartBack
 import com.x2f.demo.core.state.LiveTradeStartEntry
 import com.x2f.demo.core.state.LiveTradeStartPane
@@ -1195,10 +1200,25 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     }
 
                     // 5. Wallets, Liens & Account (8)
-                    DemoRoute.WALLETS -> WalletsScreen(
-                        nightTheme = nightTheme,
-                        onToggleTheme = { nightTheme = it },
-                    )
+                    DemoRoute.WALLETS -> if (!appState.liveMode) {
+                        WalletsScreen(
+                            nightTheme = nightTheme,
+                            onToggleTheme = { nightTheme = it },
+                        )
+                    } else if (!signedIn) {
+                        LiveTradeStartPlaceholder(onBack = { popBack() })
+                    } else if ((liveAuthState.phase as? LiveAuthPhase.SignedIn)?.me?.isOwner == false) {
+                        // settings/OwnerOnly.tsx: payout wallets are the account owner's (the API answers 403 owner-only).
+                        WalletsOwnerOnly(onClose = { popBack() })
+                    } else {
+                        // Settings, Your wallets (web Wallets.tsx): a new list for each session and server.
+                        val walletsScope = remember(signedIn, appState.serverUrl) { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+                        val vm = remember(walletsScope) {
+                            WalletsViewModel(appViewModel.endpoints.asWalletsScreenApi(), appViewModel.walletRecords, walletsScope)
+                        }
+                        DisposableEffect(walletsScope) { onDispose { walletsScope.cancel() } }
+                        LiveWalletsScreen(vm = vm, onBack = { popBack() })
+                    }
                     DemoRoute.LIENS -> LiensScreen(
                         liens = DemoFixtures.liens,
                         onBack = { popBack() },
