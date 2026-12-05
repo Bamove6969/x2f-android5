@@ -224,7 +224,6 @@ import com.x2f.demo.core.state.backStackAfterRedirect
 import com.x2f.demo.core.state.backStackAfterSignIn
 import com.x2f.demo.core.state.LiveAccount
 import com.x2f.demo.core.state.LiveRoomKind
-import com.x2f.demo.core.state.liveRoomKindOf
 import com.x2f.demo.core.state.liveRouteOf
 import com.x2f.demo.core.state.liveTradeStartBackOf
 import com.x2f.demo.core.state.liveTradeStartEntryOf
@@ -910,7 +909,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 // team member's room (memberRoomFor), which never opens the escrow. Until the session is
                                 // known neither starts (web TradeRoom: the owner's escrow never boots on a member's device).
                                 is TradeRoomPane.Live -> key(pane.tradeCode) {
-                                    when (liveRoomKindOf(liveAuthState.phase)) {
+                                    when (appViewModel.liveTrade.roomKind(liveAuthState.phase)) {
                                         LiveRoomKind.WAIT -> {
                                             LaunchedEffect(Unit) { liveAuth.launch { refresh() } }
                                             LiveTradeRoomWaiting()

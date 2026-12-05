@@ -14,6 +14,13 @@ import com.x2f.demo.core.state.MemberTradeLoad
 import com.x2f.demo.core.state.MemberTradeRoomState
 import com.x2f.demo.core.state.TeamMemberSession
 import com.x2f.demo.core.state.actsOf
+import com.x2f.demo.ui.screens.memberCancelConfirmUiOf
+import com.x2f.demo.ui.screens.sellerWaitingMemberUiOf
+import com.x2f.demo.core.state.LiveTradeCancelState
+import com.x2f.demo.core.state.LiveTradeAction
+import com.x2f.demo.core.state.sellerRefundOpen
+import com.x2f.demo.core.state.memberSlotOf
+import com.x2f.demo.core.state.MemberSlot
 import com.x2f.demo.core.state.boxesOf
 import com.x2f.demo.core.state.liveRoomKindOf
 import com.x2f.demo.core.state.memberOf
@@ -185,6 +192,83 @@ class MemberActsTest {
         assertNull(memberSettleLine(view(state = "settling", settling = "release", settleBy = "2026-12-01T00:00:00Z"), now))
         assertNull(memberSettleLine(view(state = "settling", settling = "release", settleBy = "not a date"), now))
         assertNull(memberSettleLine(view(state = "settling", settling = "release"), now))
+    }
+
+    // ── slice 2 ──
+
+    private val t0 = Instant.parse("2026-12-01T00:00:00Z").toEpochMilli()
+
+    @Test
+    fun theMemberScreenFollowsTheWebsSlots() {
+        val waiting = view(state = "secured").copy(payBy = "2026-12-01T00:30:00Z")
+        assertEquals(MemberSlot.SELLER_WAITING, memberSlotOf(waiting, t0))
+        // At payBy still waiting (strictly past it the refund slot wins, which has no member screen).
+        val at = Instant.parse("2026-12-01T00:30:00Z").toEpochMilli()
+        assertEquals(MemberSlot.SELLER_WAITING, memberSlotOf(waiting, at))
+        assertNull(memberSlotOf(waiting, at + 1))
+        // Paused, paid, or no readable payBy: the refund cannot be asked for, so the waiting screen stays.
+        assertEquals(MemberSlot.SELLER_WAITING, memberSlotOf(waiting.copy(pausedAt = "2026-12-01T00:10:00Z"), at + 1))
+        assertEquals(MemberSlot.SELLER_WAITING, memberSlotOf(waiting.copy(paidAt = "2026-12-01T00:10:00Z"), at + 1))
+        assertEquals(MemberSlot.SELLER_WAITING, memberSlotOf(waiting.copy(payBy = null), at + 1))
+        assertEquals(MemberSlot.SELLER_WAITING, memberSlotOf(waiting.copy(payBy = "soon"), at + 1))
+        assertNull(memberSlotOf(waiting.copy(role = "buyer"), t0))
+        for (st in listOf("setup", "funding", "securing", "paid", "released", "disputed")) assertNull(memberSlotOf(view(state = st), t0))
+        // SellerCancelConfirm: the seller after a buyer's cancel before "I've paid", settling or refunded.
+        for (st in listOf("settling", "refunded")) {
+            assertEquals(MemberSlot.SELLER_CANCEL_CONFIRM, memberSlotOf(view(state = st, settling = "buyer-cancel"), t0))
+            assertNull(memberSlotOf(view(state = st, settling = "buyer-cancel").copy(paidAt = "2026-12-01T00:00:00Z"), t0))
+            assertNull(memberSlotOf(view(state = st, settling = "auto-refund"), t0))
+            assertNull(memberSlotOf(view(role = "buyer", state = st, settling = "buyer-cancel"), t0))
+        }
+        assertEquals(false, sellerRefundOpen(waiting.copy(role = "buyer"), at + 1))
+        assertEquals(false, sellerRefundOpen(waiting.copy(state = "paid"), at + 1))
+        assertEquals(true, sellerRefundOpen(waiting, at + 1))
+    }
+
+    @Test
+    fun aMembersSessionStaysTheMembersRoomThroughATransition() {
+        val member = LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct", member = json("""{"name":"Sam"}""")))
+        val owner = LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))
+        for (p in listOf(LiveAuthPhase.Unknown, LiveAuthPhase.LoggedOut, owner, member, LiveAuthPhase.SecondMethodRequired)) {
+            assertEquals(LiveRoomKind.MEMBER, liveRoomKindOf(p, wasMember = true))
+        }
+        assertEquals(LiveRoomKind.MEMBER, liveRoomKindOf(member, wasMember = false))
+        assertEquals(LiveRoomKind.OWNER, liveRoomKindOf(owner, wasMember = false))
+        assertEquals(LiveRoomKind.WAIT, liveRoomKindOf(LiveAuthPhase.Unknown, wasMember = false))
+    }
+
+    @Test
+    fun theWaitingScreensWordsAndWithdraw() {
+        val v = view(state = "secured").copy(payBy = "2026-12-01T00:52:00Z", cancelProposedBy = "seller")
+        val ui = sellerWaitingMemberUiOf(v, MemberTradeRoomState(MemberTradeLoad.Ready(v)), t0)
+        assertEquals("Selling to bob", ui.title)
+        assertEquals("Waiting for bob to pay", ui.waitTitle)
+        assertEquals("Time to pay 52 min", ui.timeToPay)
+        assertEquals("You proposed cancelling. Waiting for bob.", ui.withdrawText)
+        assertEquals(true, ui.withdrawEnabled)
+        assertNull(ui.errorText)
+        val busy = sellerWaitingMemberUiOf(v, MemberTradeRoomState(MemberTradeLoad.Ready(v), busy = LiveTradeAction.CANCEL, cancel = LiveTradeCancelState(error = "no")), t0)
+        assertEquals(false, busy.withdrawEnabled)
+        assertEquals("no", busy.errorText)
+        val none = sellerWaitingMemberUiOf(v.copy(cancelProposedBy = null, payBy = null), MemberTradeRoomState(), t0)
+        assertNull(none.withdrawText)
+        assertNull(none.timeToPay)
+        assertNull(sellerWaitingMemberUiOf(v.copy(cancelProposedBy = "buyer"), MemberTradeRoomState(), t0).withdrawText)
+        assertEquals("Selling to tag", sellerWaitingMemberUiOf(v.copy(counterparty = TraderSummaryDto(tradeTag = "tag", displayName = "bob")), MemberTradeRoomState(), t0).title)
+    }
+
+    @Test
+    fun theConfirmScreenIsTheOwnersCardAndNothingElse() {
+        val v = view(state = "refunded", settling = "buyer-cancel").copy(cancelConfirmableAt = "2026-12-01T00:00:00Z")
+        val ui = memberCancelConfirmUiOf(v, MemberTradeRoomState(MemberTradeLoad.Ready(v)), t0, java.time.ZoneOffset.UTC)
+        val c = ui.sellerConfirm!!
+        assertEquals("Cancelling: returning the XMR to you", c.title)
+        assertEquals(true, c.buttonEnabled)
+        assertEquals("Your input is needed to cancel this trade. If you don't confirm, it closes as cancelled by itself on 3 Dec 2026, 00:00.", c.inputNeeded)
+        assertNull(ui.withdrawText)
+        assertEquals(false, ui.showBuyerCancel)
+        assertEquals(false, memberCancelConfirmUiOf(v, MemberTradeRoomState(busy = LiveTradeAction.CANCEL), t0).sellerConfirm!!.buttonEnabled)
+        assertEquals("x", memberCancelConfirmUiOf(v, MemberTradeRoomState(cancel = LiveTradeCancelState(error = "x")), t0).errorText)
     }
 
     companion object {

@@ -28,6 +28,11 @@ import com.x2f.demo.core.state.LiveChatUnavailableException
 import com.x2f.demo.core.state.LiveTradeConfig
 import com.x2f.demo.core.state.LiveTradeEventSource
 import com.x2f.demo.core.state.LiveTradeGraph
+import com.x2f.demo.core.network.AccountMeDto
+import com.x2f.demo.core.state.LiveAccount
+import com.x2f.demo.core.state.LiveSessionKey
+import com.x2f.demo.core.state.LiveRoomKind
+import com.x2f.demo.core.state.LiveAuthPhase
 import com.x2f.demo.core.state.MemberActs
 import com.x2f.demo.core.state.MemberRoomScreen
 import com.x2f.demo.core.state.LiveTradeViewModel
@@ -496,6 +501,30 @@ class LiveTradeWiringTest {
             fail("demo code")
         } catch (_: IllegalArgumentException) {
         }
+    }
+
+    @Test
+    fun roomKind_keepsAMembersSessionAMembersUntilTheSessionChanges() {
+        val g = graph()
+        val member = LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct", member = kotlinx.serialization.json.Json.parseToJsonElement("""{"name":"Sam"}""")))
+        val key = LiveSessionKey(true, "https://x2f.example", true, LiveAccount.Known("acct"))
+        assertFalse(g.bindSession(key))
+        assertEquals(LiveRoomKind.WAIT, g.roomKind(LiveAuthPhase.Unknown))
+        assertEquals(LiveRoomKind.OWNER, g.roomKind(LiveAuthPhase.LoggedOut))
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(member))
+        // On the way out (or a re-read): never the owner's room for this session.
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(LiveAuthPhase.LoggedOut))
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(LiveAuthPhase.Unknown))
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))))
+        // The same session bound again keeps it; a new one clears it.
+        assertFalse(g.bindSession(key))
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(LiveAuthPhase.LoggedOut))
+        assertTrue(g.bindSession(key.copy(signedIn = false, account = LiveAccount.NotSignedIn)))
+        assertEquals(LiveRoomKind.OWNER, g.roomKind(LiveAuthPhase.LoggedOut))
+        // A member room opened marks the session too.
+        g.memberRoomFor(CODE)
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(LiveAuthPhase.LoggedOut))
+        g.close()
     }
 
     @Test

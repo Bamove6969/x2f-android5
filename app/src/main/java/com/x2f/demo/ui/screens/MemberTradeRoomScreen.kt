@@ -26,16 +26,27 @@ import com.x2f.demo.core.network.TradeViewDto
 import com.x2f.demo.core.state.DisputeOpenRules
 import com.x2f.demo.core.state.MemberRoomScreen
 import com.x2f.demo.core.state.MemberTradeRoomModel
-import com.x2f.demo.core.state.ServerClock
 import com.x2f.demo.core.state.memberRoomScreenOf
 import com.x2f.demo.ui.components.X2fCard
+import java.time.ZoneId
+import com.x2f.demo.core.state.memberSlotOf
+import com.x2f.demo.core.state.MemberTradeRoomState
+import com.x2f.demo.core.state.MemberSlot
+import com.x2f.demo.core.state.LiveTradeUiState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Row
+import androidx.activity.compose.BackHandler
 import com.x2f.demo.ui.theme.LocalX2fColors
 import kotlinx.coroutines.delay
 
 /*
- * A team member's trade room (web TradeRoom.tsx `MemberRoom`, slice 1): the room's bare states, then the status card
- * with the member's settle line and the waiting notice. No escrow action, no step, no chat: a member's device never
- * signs. Shown under the TRADE_ROOM route, which is FLAG_SECURE (SENSITIVE_ROUTES).
+ * A team member's trade room (web TradeRoom.tsx `MemberRoom`): the room's bare states, then the slot's member screen
+ * where one exists (the seller's SellerWaitingMember with Withdraw, SellerCancelConfirm), else the status card with the
+ * member's settle line and the waiting notice; then the dispute entry, whose form opens in the room's place. No escrow
+ * action, no step, no chat: a member's device never signs. Not ported: FileAppeal and the trader notes (Android has
+ * no appeal page or notes API yet). Shown under the TRADE_ROOM route, which is FLAG_SECURE (SENSITIVE_ROUTES).
  */
 
 /** web settings/teamCopy.ts `MEMBER_TRADE_COPY.roomWaiting`. */
@@ -71,15 +82,106 @@ internal fun memberSettleLine(view: TradeViewDto, nowMs: Long): String? {
     return "Being signed, ${minutesText(ends - nowMs)} left"
 }
 
+/** web BuyerPay.tsx `SellerWaitingMember`, as plain data: no device total, escrow status or chat. */
+data class SellerWaitingMemberUi(
+    /** The TradeHeader title. */
+    val title: String,
+    val waitTitle: String,
+    /** "Time to pay {minutes}" while `payBy` is readable; null otherwise. */
+    val timeToPay: String?,
+    /** SellerCancelControls (the seller's standing proposal); null hides it. */
+    val withdrawText: String?,
+    val withdrawEnabled: Boolean,
+    val errorText: String?,
+)
+
+/** web `publicName(view.counterparty)`, as the room's cancel copy reads it. */
+private fun counterpartyName(view: TradeViewDto): String = view.counterparty.tradeTag.ifEmpty { view.counterparty.displayName }
+
+/** The member's cancel copy and buttons, from the owner room's own rules ([cancelUiOf]) with no escrow run. */
+internal fun memberCancelUiOf(view: TradeViewDto, state: MemberTradeRoomState, nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): TradeRoomCancelUi =
+    cancelUiOf(
+        LiveTradeUiState(tradeCode = view.code, loading = false, trade = view, cancel = state.cancel, busy = state.busy),
+        nowMs,
+        zone,
+    )
+
+/** web `SellerWaitingMember` for [view] at the server time [nowMs]. */
+internal fun sellerWaitingMemberUiOf(view: TradeViewDto, state: MemberTradeRoomState, nowMs: Long): SellerWaitingMemberUi {
+    val name = counterpartyName(view)
+    val cancel = memberCancelUiOf(view, state, nowMs)
+    return SellerWaitingMemberUi(
+        title = "Selling to $name",
+        waitTitle = "Waiting for $name to pay",
+        timeToPay = view.payBy?.let(DisputeOpenRules::ms)?.let { "Time to pay ${minutesText(it - nowMs)}" },
+        withdrawText = cancel.withdrawText,
+        withdrawEnabled = cancel.withdrawEnabled,
+        errorText = cancel.errorText,
+    )
+}
+
+/** web SellerCancelConfirm for a member: its card and Confirm cancel only (the owner room's [cancelUiOf]). */
+internal fun memberCancelConfirmUiOf(view: TradeViewDto, state: MemberTradeRoomState, nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): TradeRoomCancelUi {
+    val c = memberCancelUiOf(view, state, nowMs, zone)
+    return TradeRoomCancelUi(sellerConfirm = c.sellerConfirm, errorText = c.errorText)
+}
+
 @Composable
 fun MemberTradeRoomScreen(viewModel: MemberTradeRoomModel, modifier: Modifier = Modifier) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val screen = remember(state) { memberRoomScreenOf(state.load, viewModel.tradeCode) }
-    MemberTradeRoomContent(screen, modifier)
+    // The server's clock, read again every MEMBER_TICK_MS and on each new state.
+    var nowMs by remember { mutableLongStateOf(viewModel.serverNowMs()) }
+    LaunchedEffect(state) {
+        while (true) {
+            nowMs = viewModel.serverNowMs()
+            delay(MEMBER_TICK_MS)
+        }
+    }
+    // The open form (web /trade/:code/dispute) in the room's place, under the room's FLAG_SECURE route.
+    var disputing by rememberSaveable(viewModel.tradeCode) { mutableStateOf(false) }
+    val view = (screen as? MemberRoomScreen.Ready)?.view
+    if (disputing && view != null) {
+        BackHandler { disputing = false }
+        LiveDisputeOpenForm(
+            trade = view,
+            nowMs = nowMs,
+            escrowRun = null,
+            busy = state.busy != null,
+            onOpen = viewModel::onOpenDispute,
+            onBack = { disputing = false },
+            modifier = modifier,
+        )
+        return
+    }
+    MemberTradeRoomContent(
+        screen = screen,
+        state = state,
+        nowMs = nowMs,
+        actions = MemberRoomActions(
+            onWithdraw = viewModel::onWithdraw,
+            onConfirmCancel = viewModel::onConfirmCancel,
+            onOpenDispute = { disputing = true },
+        ),
+        modifier = modifier,
+    )
 }
 
+/** The member room's callbacks. */
+class MemberRoomActions(
+    val onWithdraw: () -> Unit = {},
+    val onConfirmCancel: () -> Unit = {},
+    val onOpenDispute: () -> Unit = {},
+)
+
 @Composable
-internal fun MemberTradeRoomContent(screen: MemberRoomScreen, modifier: Modifier = Modifier) {
+internal fun MemberTradeRoomContent(
+    screen: MemberRoomScreen,
+    state: MemberTradeRoomState,
+    nowMs: Long,
+    actions: MemberRoomActions,
+    modifier: Modifier = Modifier,
+) {
     val x2f = LocalX2fColors.current
     Column(
         modifier = modifier
@@ -94,23 +196,57 @@ internal fun MemberTradeRoomContent(screen: MemberRoomScreen, modifier: Modifier
             MemberRoomScreen.Missing -> Text(MEMBER_ROOM_MISSING, color = x2f.ink, fontSize = 15.sp)
             MemberRoomScreen.Failed -> Text(MEMBER_ROOM_FAILED, color = x2f.ink, fontSize = 15.sp)
             MemberRoomScreen.Mismatch -> Text(MEMBER_ROOM_MISMATCH, color = x2f.danger, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            is MemberRoomScreen.Ready -> MemberRoomReady(screen.view)
+            is MemberRoomScreen.Ready -> MemberRoomReady(screen.view, state, nowMs, actions)
         }
     }
 }
 
 @Composable
-private fun MemberRoomReady(view: TradeViewDto) {
+private fun MemberRoomReady(view: TradeViewDto, state: MemberTradeRoomState, nowMs: Long, actions: MemberRoomActions) {
+    when (memberSlotOf(view, nowMs)) {
+        MemberSlot.SELLER_WAITING -> SellerWaitingMember(sellerWaitingMemberUiOf(view, state, nowMs), view, actions)
+        MemberSlot.SELLER_CANCEL_CONFIRM -> {
+            MemberHeader("Selling to ${counterpartyName(view)}", view)
+            TradeRoomCancelSection(memberCancelConfirmUiOf(view, state, nowMs), TradeRoomCancelActions(onConfirm = actions.onConfirmCancel))
+        }
+        null -> MemberStatus(view, nowMs)
+    }
+    // web `data-part="member-dispute"`: Open dispute (or the wait before one) whenever the state machine allows it.
+    LiveDisputeEntry(view, DisputeOpenRules.entry(view, nowMs), nowMs, onOpen = actions.onOpenDispute)
+}
+
+/** web TradeHeader: the title and the trade's code. */
+@Composable
+private fun MemberHeader(title: String, view: TradeViewDto) {
     val x2f = LocalX2fColors.current
-    val clock = remember(view.serverNow) { ServerClock.of(view.serverNow, System::currentTimeMillis) }
-    var nowMs by remember(clock) { mutableLongStateOf(clock?.now() ?: System.currentTimeMillis()) }
-    LaunchedEffect(clock) {
-        while (true) {
-            nowMs = clock?.now() ?: System.currentTimeMillis()
-            delay(MEMBER_TICK_MS)
+    Column {
+        Text("Trade ${view.code}", fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = x2f.inkMuted)
+        Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = x2f.ink)
+    }
+}
+
+@Composable
+private fun SellerWaitingMember(ui: SellerWaitingMemberUi, view: TradeViewDto, actions: MemberRoomActions) {
+    val x2f = LocalX2fColors.current
+    MemberHeader(ui.title, view)
+    X2fCard {
+        Text(ui.waitTitle, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = x2f.ink)
+        ui.timeToPay?.let { Text(it, fontSize = 13.sp, color = x2f.inkMuted, modifier = Modifier.padding(top = 4.dp)) }
+    }
+    Text(MEMBER_ROOM_WAITING, fontSize = 13.sp, color = x2f.inkMuted)
+    ui.errorText?.let { Text(it, color = x2f.danger, fontSize = 13.sp) }
+    ui.withdrawText?.let { text ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(text, color = x2f.ink, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(top = 12.dp))
+            TextButton(onClick = actions.onWithdraw, enabled = ui.withdrawEnabled) { Text("Withdraw", color = x2f.inkMuted) }
         }
     }
-    // web StatusCard(member).
+}
+
+/** web MemberRoom's plain view: StatusCard(member) and the waiting notice. */
+@Composable
+private fun MemberStatus(view: TradeViewDto, nowMs: Long) {
+    val x2f = LocalX2fColors.current
     X2fCard {
         Text("Trade ${view.code}", fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = x2f.inkMuted)
         Text(memberStateLine(view.state), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = x2f.ink)

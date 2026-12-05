@@ -398,9 +398,23 @@ class LiveTradeGraph(
             return false
         }
         session = key
+        memberSeen = false
         releaseRoom()
         releaseTradeStart()
         return true
+    }
+
+    /** This live session was seen as a team member's ([roomKind]); cleared when the session changes ([bindSession]). */
+    private var memberSeen = false
+
+    /**
+     * Which room a live trade opens for [phase] ([liveRoomKindOf]), remembering a member's session until the session
+     * changes, so a phase passed through on the way out (or a re-read's Unknown) never builds the owner's room.
+     */
+    @Synchronized
+    fun roomKind(phase: LiveAuthPhase): LiveRoomKind {
+        if (phase is LiveAuthPhase.SignedIn && memberOf(phase.me) != null) memberSeen = true
+        return liveRoomKindOf(phase, memberSeen)
     }
 
     /** [bindSession], then the flow the screen shows now ([LiveSessionBinding]); what MainActivity applies. */
@@ -456,6 +470,7 @@ class LiveTradeGraph(
     fun memberRoomFor(tradeCode: String): MemberTradeRoomModel {
         check(!closed) { "closed" }
         val code = normalizeTradeCode(tradeCode) ?: throw IllegalArgumentException("not a trade code")
+        memberSeen = true
         currentMember?.let { if (it.code == code) return it.vm }
         releaseRoom()
         startStream()
