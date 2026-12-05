@@ -2,7 +2,6 @@ package com.x2f.demo.core.state
 
 import com.x2f.demo.core.escrow.BackupKey
 import com.x2f.demo.core.escrow.EscrowBackupException
-import com.x2f.demo.core.escrow.EscrowBackupLedgerStore
 import com.x2f.demo.core.escrow.EscrowBackupUploadApi
 import com.x2f.demo.core.escrow.EscrowBackupUploader
 import com.x2f.demo.core.escrow.LocalEscrowStore
@@ -91,12 +90,7 @@ class EscrowBackupService(
         },
         pin = { pinStore.get() },
         read = { code, skipClosed -> storedBackupContent(vault, passwordVault, code, skipClosed) },
-        ledger = object : EscrowBackupLedgerStore {
-            override fun last(code: String): String? = ledger.last(code)
-            override fun mark(code: String, digest: String) = ledger.mark(code, digest)
-            override fun failed(): Set<String> = ledger.failed()
-            override fun saveFailed(codes: Set<String>) = ledger.saveFailed(codes)
-        },
+        ledger = ledger,
         // Vault reads and the PGP encryption never on the caller's (main) thread.
         scope = CoroutineScope(scope.coroutineContext + io),
     )

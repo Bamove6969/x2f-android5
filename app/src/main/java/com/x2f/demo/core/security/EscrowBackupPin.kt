@@ -1,5 +1,7 @@
 package com.x2f.demo.core.security
 
+import com.x2f.demo.core.escrow.EscrowBackupLedgerStore
+
 /*
  * Web apps/web/src/escrow/backupPin.ts (Plan 6 Task 18): the PGP key this device backs escrow keys up to, pinned by
  * its fingerprint. The settings screen pins it only after showing the whole fingerprint to the user ("Back up to
@@ -56,10 +58,10 @@ class EscrowBackupPin(private val vault: BackupPinVault) {
 }
 
 /** Web backupLedger(): per trade, the digest of what this device last backed up (only a SHA-256 hex). */
-class EscrowBackupLedger(private val vault: BackupPinVault) {
-    fun last(code: String): String? = vault.read(LEDGER_PREFIX + code)?.takeIf { DIGEST.matches(it) }
+class EscrowBackupLedger(private val vault: BackupPinVault) : EscrowBackupLedgerStore {
+    override fun last(code: String): String? = vault.read(LEDGER_PREFIX + code)?.takeIf { DIGEST.matches(it) }
 
-    fun mark(code: String, digest: String) {
+    override fun mark(code: String, digest: String) {
         require(DIGEST.matches(digest)) { "not a digest" }
         vault.write(LEDGER_PREFIX + code, digest)
     }
@@ -81,10 +83,10 @@ class EscrowBackupLedger(private val vault: BackupPinVault) {
      * honest across restarts: trade codes only, one per line. A stored value that does not read, or a line that is
      * not a trade code, is left out.
      */
-    fun failed(): Set<String> = vault.read(FAILED_KEY)?.split('\n')?.filter { it.isNotEmpty() && normalizeTradeCode(it) == it }?.toSet().orEmpty()
+    override fun failed(): Set<String> = vault.read(FAILED_KEY)?.split('\n')?.filter { it.isNotEmpty() && normalizeTradeCode(it) == it }?.toSet().orEmpty()
 
     /** Durable before it returns; an empty set removes the entry. */
-    fun saveFailed(codes: Set<String>) {
+    override fun saveFailed(codes: Set<String>) {
         val clean = codes.filter { normalizeTradeCode(it) == it }.sorted()
         if (clean.isEmpty()) vault.remove(FAILED_KEY) else vault.write(FAILED_KEY, clean.joinToString("\n"))
     }

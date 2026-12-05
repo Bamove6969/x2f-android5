@@ -366,6 +366,23 @@ class EscrowBackupTest {
     }
 
     @Test
+    fun aWeakDirectKeySignatureVouchesForNothing() {
+        // N1 for a primary whose only self-signature is a direct-key one (no user ID certification).
+        val c = content()
+        val k = ring()
+        val p = k.publicRing.publicKey
+        val stripped = p.userIDs.asSequence().toList().fold(p) { acc, id -> PGPPublicKey.removeCertification(acc, id) ?: acc }
+        fun direct(hash: Int): PGPPublicKeyRing {
+            val g = PGPSignatureGenerator(BcPGPContentSignerBuilder(k.primary.publicKey.algorithm, hash), k.primary.publicKey)
+            g.init(PGPSignature.DIRECT_KEY, k.primary.privateKey)
+            g.setHashedSubpackets(PGPSignatureSubpacketGenerator().apply { setSignatureCreationTime(false, Date()) }.generate())
+            return PGPPublicKeyRing.insertPublicKey(k.publicRing, PGPPublicKey.addCertification(stripped, g.generateCertification(stripped)))
+        }
+        assertEquals(k.subkey.keyID, recipient(makeBackup(c, armored(direct(HashAlgorithmTags.SHA256)), k.fingerprint)))
+        assertEquals(EscrowBackupException.BAD_KEY, backupCode { makeBackup(c, armored(direct(HashAlgorithmTags.SHA1)), k.fingerprint) })
+    }
+
+    @Test
     fun aSelfSignatureOfARevokedUserIdVouchesForNothing() {
         // N2: the primary revoked its only user ID; its certification of that ID no longer counts.
         val c = content()
@@ -790,6 +807,13 @@ class EscrowBackupTest {
             override fun failed(): Set<String> = throw IllegalStateException("vault")
         }
         assertEquals(emptySet<String>(), EscrowBackupUploader(api, { "aa".repeat(20) }, { _, _ -> content() }, broken, this).failed.value)
+        // The app's ledger (KeystoreVault) is the store itself.
+        val vault = Vault()
+        api.fail = status(400)
+        val kept = EscrowBackupUploader(api, { "aa".repeat(20) }, { _, _ -> content() }, EscrowBackupLedger(vault), this)
+        kept.schedule(code)
+        runCurrent()
+        assertEquals(setOf(code), EscrowBackupUploader(api, { "aa".repeat(20) }, { _, _ -> content() }, EscrowBackupLedger(vault), this).failed.value)
     }
 
     @Test
