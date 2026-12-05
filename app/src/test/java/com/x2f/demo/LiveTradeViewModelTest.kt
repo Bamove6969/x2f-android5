@@ -54,6 +54,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -1064,6 +1065,49 @@ class LiveTradeViewModelTest {
     )
 
     @Test
+    fun aTradeViewThatLeavesTheDisputeNeverShowsBesideTheSellersOldOutcome() {
+        tradeJson = tradeView(role = "seller", state = "disputed")
+        disputeJson = disputeWith("seller-sends-xmr")
+        val restitution = com.x2f.demo.core.state.Restitution(BUYER_PAYOUT, java.math.BigInteger(AMOUNT.toString()))
+        // The room's own scope on one thread (as Main): its collectors run only when that thread is free.
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val roomScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+        try {
+            val vm = LiveTradeViewModel(
+                CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
+                FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = roomScope,
+                escrowRuns = FakeRuns(FakeRun(EscrowRunStatus(phase = EscrowRunPhase.DONE, role = "seller", restitution = restitution))),
+                proofSender = { _, _, _ -> "accepted" }, clockMs = { disputeClock },
+            )
+            runBlocking { vm.reload() }
+            awaitState(vm, "the form is due") { it.paymentProofDue && it.disputeOutcome == "seller-sends-xmr" && it.disputeWatch != null }
+            // The room's thread is busy: whatever the trade view's own update wrote is what the room shows now.
+            val busy = java.util.concurrent.CountDownLatch(1)
+            val free = java.util.concurrent.CountDownLatch(1)
+            executor.execute { busy.countDown(); free.await() }
+            busy.await()
+            tradeJson = tradeView(role = "seller", state = "refunded") // the dispute left the view
+            val reload = CoroutineScope(Dispatchers.Default).async { vm.reload() }
+            try {
+                // Off the room's thread: the new view is applied (what follows may wait for that thread).
+                awaitState(vm, "the new view applied") { it.trade?.state == "refunded" }
+                val st = vm.state.value
+                assertEquals("refunded", st.trade?.state)
+                assertNull("no outcome beside a trade without a dispute", st.disputeOutcome)
+                assertNull(st.disputeWatch)
+                assertFalse("no payment proof due", st.paymentProofDue)
+            } finally {
+                free.countDown()
+            }
+            runBlocking { withTimeout(5_000) { reload.await() } }
+            awaitState(vm, "settled") { it.trade?.state == "refunded" && it.disputeOutcome == null && !it.paymentProofDue }
+        } finally {
+            roomScope.cancel()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
     fun aSecondProofWhileOneIsSendingIsRefusedAndTheFormShowsItBusy() {
         tradeJson = tradeView(role = "seller", state = "disputed")
         disputeJson = disputeWith("seller-sends-xmr")
@@ -1081,7 +1125,8 @@ class LiveTradeViewModelTest {
         // The form left the screen and came back (its own busy flag is gone): the view model refuses a second send.
         val second = runBlocking { withTimeout(5_000) { vm.sendPaymentProof(hash, key) } }
         assertEquals("in-flight", (second as com.x2f.demo.core.state.PaymentProofResult.Refused).code)
-        assertEquals(1, sent.get())
+        // The busy flag is set before the first send reaches the sender (on another thread): wait for it, then once.
+        awaitTrue("the first send reached the sender") { sent.get() == 1 }
         gate.complete(Unit)
         assertEquals(com.x2f.demo.core.state.PaymentProofResult.Sent("accepted"), runBlocking { first.await() })
         awaitState(vm, "sent") { !it.paymentProofSending }
@@ -1151,6 +1196,137 @@ class LiveTradeViewModelTest {
         awaitState(vm, "round 2") { it.disputeWatch?.round == 2 }
         awaitTrue("the rating state read for round 2") { reviews.views.get() == views + 2 }
         assertNull(vm.state.value.disputeOutcome)
+    }
+
+    // ----- the dispute facts derive from the dispute room's state and the trade (its own re-reads too) -----
+
+    /** The dispute room's calls, answering [current]; [readGate] holds the next read (once). */
+    private class RoomCalls(@Volatile var current: com.x2f.demo.core.network.DisputeViewDto?) : com.x2f.demo.core.state.DisputeRoomCalls {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        @Volatile var onAppeal: () -> com.x2f.demo.core.network.DisputeViewDto? = { null }
+        @Volatile var readGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        override suspend fun read(code: String): com.x2f.demo.core.network.DisputeViewDto? {
+            reads.incrementAndGet()
+            readGate?.let { g ->
+                readGate = null
+                g.await()
+            }
+            return current
+        }
+        override suspend fun appeal(code: String, why: String): com.x2f.demo.core.network.DisputeViewDto? = onAppeal()
+    }
+
+    /** A round's ruling whose appeal window is open by the trade view's server clock (2026-11-01T00:30Z). */
+    private fun roomDispute(status: String, outcome: String, round: Int = 1, appealedBy: String? = null) =
+        Json { ignoreUnknownKeys = true }.decodeFromString(
+            com.x2f.demo.core.network.DisputeViewDto.serializer(),
+            """{"incidentId":"i1","openedBy":"buyer","reason":"paid","openedAt":"t","afterRefund":false,"goalAt":"t","replyDueAt":"t","round":$round,"status":"$status","ruling":{"round":$round,"outcome":"$outcome","reason":"r","moderatorName":"m","ruledAt":"t","appealUntil":"2026-11-03T00:00:00.000Z"},"appeal":${appealedBy?.let { """{"by":"$it","at":"t"}""" } ?: "null"},"serverNow":"t"}""",
+        )
+
+    private fun roomVm(calls: RoomCalls) = LiveTradeViewModel(
+        CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
+        FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, clockMs = { disputeClock }, disputeCalls = calls,
+    )
+
+    /** Every disputeOutcome the buyer's state ever held (it must hold none). */
+    private fun outcomesSeen(vm: LiveTradeViewModel): MutableList<String> {
+        val seen = Collections.synchronizedList(mutableListOf<String>())
+        scope.launch { vm.state.collect { s -> s.disputeOutcome?.let { seen += it } } }
+        return seen
+    }
+
+    @Test
+    fun a204AppealsOwnReReadReachesTheWatchAndTheBuyerNeverHoldsTheOutcome() {
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        val calls = RoomCalls(roomDispute("ruled", "release-to-buyer"))
+        val vm = roomVm(calls)
+        val seen = outcomesSeen(vm)
+        loaded(vm)
+        awaitState(vm, "the ruling") { it.disputeWatch == com.x2f.demo.core.state.DisputeWatch("ruled", 1, "release-to-buyer") }
+        val reads = calls.reads.get()
+        // A 204 (no view): the room reads the dispute again itself; the trade's own re-read keeps to the interval.
+        calls.onAppeal = {
+            calls.current = roomDispute("appealed", "release-to-buyer", appealedBy = "buyer")
+            null
+        }
+        assertEquals(LiveActionResult.Done, runBlocking { vm.disputeRoom.appeal("a good long reason") })
+        assertEquals("only the room's forced read", reads + 1, calls.reads.get())
+        awaitState(vm, "the appeal reached the watch") { it.disputeWatch?.status == "appealed" }
+        assertNull(vm.state.value.disputeOutcome)
+        assertEquals(emptyList<String>(), seen.toList())
+    }
+
+    @Test
+    fun a409AppealsReReadReachesTheSellersWatchAndOutcome() {
+        tradeJson = tradeView(role = "seller", state = "disputed")
+        val calls = RoomCalls(roomDispute("ruled", "no-action"))
+        val vm = roomVm(calls)
+        loaded(vm)
+        awaitState(vm, "the ruling") { it.disputeWatch?.status == "ruled" && it.disputeOutcome == "no-action" }
+        calls.onAppeal = {
+            calls.current = roomDispute("ruled", "seller-sends-xmr", round = 2)
+            throw com.x2f.demo.core.network.X2fApiException(
+                409,
+                com.x2f.demo.core.network.X2fApiError.from(com.x2f.demo.core.network.ApiErrorBody(error = "wrong-state"), null),
+                com.x2f.demo.core.network.ApiErrorBody(error = "wrong-state"),
+                "POST",
+                "/v1/trades/$CODE/appeal",
+            )
+        }
+        assertEquals(LiveActionResult.Failed("wrong-state"), runBlocking { vm.disputeRoom.appeal("a good long reason") })
+        awaitState(vm, "the 409's re-read reached the watch") { it.disputeWatch == com.x2f.demo.core.state.DisputeWatch("ruled", 2, "seller-sends-xmr") }
+        assertEquals("seller-sends-xmr", vm.state.value.disputeOutcome)
+    }
+
+    @Test
+    fun anAppealWhoseTradeRefreshFailsStillReachesTheWatch() {
+        tradeJson = tradeView(role = "buyer", state = "disputed")
+        val calls = RoomCalls(roomDispute("ruled", "release-to-buyer"))
+        val vm = roomVm(calls)
+        val seen = outcomesSeen(vm)
+        loaded(vm)
+        awaitState(vm, "the ruling") { it.disputeWatch?.status == "ruled" }
+        val answered = roomDispute("appealed", "release-to-buyer", appealedBy = "buyer")
+        calls.onAppeal = { answered }
+        tradeStatus = HttpStatusCode.ServiceUnavailable
+        tradeError = """{"error":"down"}"""
+        assertEquals(LiveActionResult.Done, runBlocking { vm.disputeRoom.appeal("a good long reason") })
+        tradeStatus = HttpStatusCode.OK
+        awaitState(vm, "the appeal's answer reached the watch") { it.disputeWatch?.status == "appealed" }
+        assertEquals(emptyList<String>(), seen.toList())
+    }
+
+    @Test
+    fun aSlowDisputeReadCompletingAfterANewerViewNeverLeavesTheWatchNullOrStale() {
+        tradeJson = tradeView(role = "seller", state = "disputed")
+        val calls = RoomCalls(roomDispute("ruled", "no-action"))
+        val vm = roomVm(calls)
+        loaded(vm)
+        awaitState(vm, "the ruling") { it.disputeWatch?.status == "ruled" }
+        // Every state this room shows: never a watch or an outcome beside a trade with no dispute.
+        val strays = Collections.synchronizedList(mutableListOf<String>())
+        scope.launch {
+            vm.state.collect { st ->
+                val t = st.trade
+                if (t != null && t.state != "disputed" && t.dispute == null && (st.disputeWatch != null || st.disputeOutcome != null)) strays += "${t.state}: ${st.disputeWatch} ${st.disputeOutcome}"
+            }
+        }
+        // A forced read is held on its way; a newer trade view (same dispute) queues behind it.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        calls.readGate = gate
+        val slow = scope.async { vm.reload(forceDispute = true) }
+        awaitTrue("the slow read started") { gate.isActive && calls.readGate == null }
+        val newer = scope.async { vm.reload() }
+        calls.current = roomDispute("ruled", "seller-sends-xmr", round = 2)
+        gate.complete(Unit)
+        runBlocking { slow.await(); newer.await() }
+        awaitState(vm, "the latest read") { it.disputeWatch == com.x2f.demo.core.state.DisputeWatch("ruled", 2, "seller-sends-xmr") }
+        assertEquals("seller-sends-xmr", vm.state.value.disputeOutcome)
+        // The trade leaves its dispute: no watch, no outcome, whatever completes later.
+        tradeJson = tradeView(role = "seller", state = "released")
+        runBlocking { vm.reload() }
+        awaitState(vm, "no dispute") { it.disputeWatch == null && it.disputeOutcome == null }
+        assertEquals(emptyList<String>(), strays.toList())
     }
 
     @Test

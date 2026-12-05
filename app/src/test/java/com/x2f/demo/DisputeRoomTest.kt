@@ -730,10 +730,17 @@ class DisputeRoomTest {
         while (postsOf(calls).count { it == "read" } < 2) yield()
         val answered = dispute(status = "appealed", ruling = ruling(), appeal = AppealMarkDto("buyer", NOW))
         calls.appealAnswer = { answered }
-        assertEquals(LiveActionResult.Done, r.appeal("a good long reason"))
+        // The answer waits for the read under way (its epoch check and update are one step under the read lock).
+        val sent = async { r.appeal("a good long reason") }
+        while (postsOf(calls).none { it.startsWith("appeal:") }) yield()
+        repeat(20) { yield() }
+        assertTrue("the answer is not applied while a read is under way", r.state.value.appealing)
+        assertEquals("ruled", r.state.value.dispute?.status)
         gate.complete(Unit)
         stale.await()
+        assertEquals(LiveActionResult.Done, sent.await())
         assertEquals(answered, r.state.value.dispute)
+        assertFalse(r.state.value.appealing)
         // A read that starts after the answer is taken as usual.
         val later = answered.copy(status = "final")
         calls.reads.addLast { later }
