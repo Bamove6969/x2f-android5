@@ -36,6 +36,7 @@ import com.x2f.demo.core.state.FEEDBACK_LINE
 import com.x2f.demo.core.state.REVIEW_PENDING_CODE
 import com.x2f.demo.core.state.RateFirstCopy
 import com.x2f.demo.core.state.RateFirstFlow
+import com.x2f.demo.core.state.ReviewCardActions
 import com.x2f.demo.core.state.ReviewCardState
 import com.x2f.demo.core.state.ReviewCopy
 import com.x2f.demo.core.state.STAR_MAX
@@ -81,7 +82,7 @@ fun RateFirstSheet(flow: RateFirstFlow, onClose: () -> Unit, onLink: ((String) -
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReviewCard(c: ReviewCardState, flow: RateFirstFlow) {
+internal fun ReviewCard(c: ReviewCardState, flow: ReviewCardActions) {
     val x2f = LocalX2fColors.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.semantics { contentDescription = ReviewCopy.rateLabel(c.counterparty) }) {
         Text(ReviewCopy.title(c.counterparty), color = x2f.ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)

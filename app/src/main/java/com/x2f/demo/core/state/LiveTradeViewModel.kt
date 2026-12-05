@@ -414,6 +414,11 @@ data class LiveTradeUiState(
      * [EscrowRunView.restitution] alone (attested terms and a statement verified on this device).
      */
     val disputeOutcome: String? = null,
+    /**
+     * Gap 12: the dispute's status, round and outcome as last read (either side, a trade with a dispute mark), for the
+     * rating's re-read only (web DisputeRuling `watch`); null otherwise.
+     */
+    val disputeWatch: DisputeWatch? = null,
     /** A payment proof is being sent from this view model: the form stays busy (also when it is shown again mid-send). */
     val paymentProofSending: Boolean = false,
     /** The buyer's cancel and the mutual cancel (TradeCancel.kt). */
@@ -523,6 +528,8 @@ class LiveTradeViewModel(
     private val fundMarks: FundMarkStore = FundMarkStore(),
     /** The trade marks (TradeLocalMarks.kt): the self-destruct purge and the "once per trade" warnings; null: neither. */
     localMarks: TradeLocalMarks? = null,
+    /** The finished trade's rating (web TradeReview.tsx); null: no rating card in this room. */
+    reviewApi: TradeReviewApi? = null,
     /** The first wait before [EscrowRunSource.open] is asked again after it failed (doubling, capped; EscrowRunOpen.kt). */
     private val escrowOpenRetryMs: Long = ESCROW_OPEN_RETRY_MS,
 ) : ViewModel() {
@@ -593,6 +600,20 @@ class LiveTradeViewModel(
      * room's earlier (wallet-direct) path never runs.
      */
     private val runMode = escrowRuns != null
+
+    /**
+     * Gap 12 (web TradeReview.tsx): the rating under a released trade, and on a disputed one once the API says it may be
+     * rated. Fed every trade view (and the dispute outcome read) this room shows; null without [reviewApi].
+     */
+    val tradeReview: TradeReviewFlow? = reviewApi?.let { reviews ->
+        TradeReviewFlow(code, reviews, this.scope).also { flow ->
+            this.scope.launch {
+                state.map { s -> s.trade?.takeUnless { roomIntegrityFailed(s) }?.let { tradeReviewMountOf(it, s.disputeWatch) } }
+                    .distinctUntilChanged()
+                    .collect { flow.mount(it) }
+            }
+        }
+    }
 
     /** [EscrowRunSource.open] answered that this device holds no run for the trade (run mode only). */
     private val noRunHere = MutableStateFlow(false)
@@ -790,26 +811,36 @@ class LiveTradeViewModel(
      */
     private suspend fun loadDisputeOutcome() = disputeLock.withLock {
         val trade = _state.value.trade ?: return@withLock
-        if (trade.role != ROLE_SELLER || (trade.dispute == null && trade.state != "disputed")) {
+        // The seller reads it for the pay form; with a rating card in this room, either side reads it for the rating's
+        // re-read (gap 12). The outcome itself is only ever the seller's.
+        val reads = trade.role == ROLE_SELLER || (tradeReview != null && trade.role == "buyer")
+        if (!reads || (trade.dispute == null && trade.state != "disputed")) {
             disputeReadFor = null
-            _state.update { it.copy(disputeOutcome = null) }
+            _state.update { it.copy(disputeOutcome = null, disputeWatch = null) }
             return@withLock
         }
         val mark = "${trade.state}|${trade.dispute}"
         val t = clockMs()
         val last = disputeReadAt
         if (mark == disputeReadFor && last != null && t - last in 0 until disputeReadMs) return@withLock
-        val outcome = try {
-            api.disputes.get(code).ruling?.outcome.also {
+        val read = try {
+            api.disputes.get(code).also {
                 disputeReadFor = mark
                 disputeReadAt = t
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            _state.value.disputeOutcome // kept on a failed re-read, as the web keeps its last view
+            null // kept on a failed re-read, as the web keeps its last view
         }
-        _state.update { it.copy(disputeOutcome = outcome) }
+        if (read == null) return@withLock
+        val outcome = read.ruling?.outcome
+        _state.update {
+            it.copy(
+                disputeOutcome = if (trade.role == ROLE_SELLER) outcome else null,
+                disputeWatch = DisputeWatch(read.status, read.round, outcome),
+            )
+        }
     }
 
 
