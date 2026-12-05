@@ -54,6 +54,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -1062,6 +1063,49 @@ class LiveTradeViewModelTest {
         FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = scope, escrowRuns = FakeRuns(run), proofSender = sender,
         clockMs = { disputeClock },
     )
+
+    @Test
+    fun aTradeViewThatLeavesTheDisputeNeverShowsBesideTheSellersOldOutcome() {
+        tradeJson = tradeView(role = "seller", state = "disputed")
+        disputeJson = disputeWith("seller-sends-xmr")
+        val restitution = com.x2f.demo.core.state.Restitution(BUYER_PAYOUT, java.math.BigInteger(AMOUNT.toString()))
+        // The room's own scope on one thread (as Main): its collectors run only when that thread is free.
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val roomScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+        try {
+            val vm = LiveTradeViewModel(
+                CODE, api(), events, wallet, FakeEscrow(buyerFacts(pinned = true), releaseSet()), FakeCodec(), MOD_PUBLIC_HEX,
+                FeeWallets(FEE_WALLET, PAYROLL), payoutPins = pins, scope = roomScope,
+                escrowRuns = FakeRuns(FakeRun(EscrowRunStatus(phase = EscrowRunPhase.DONE, role = "seller", restitution = restitution))),
+                proofSender = { _, _, _ -> "accepted" }, clockMs = { disputeClock },
+            )
+            runBlocking { vm.reload() }
+            awaitState(vm, "the form is due") { it.paymentProofDue && it.disputeOutcome == "seller-sends-xmr" && it.disputeWatch != null }
+            // The room's thread is busy: whatever the trade view's own update wrote is what the room shows now.
+            val busy = java.util.concurrent.CountDownLatch(1)
+            val free = java.util.concurrent.CountDownLatch(1)
+            executor.execute { busy.countDown(); free.await() }
+            busy.await()
+            tradeJson = tradeView(role = "seller", state = "refunded") // the dispute left the view
+            val reload = CoroutineScope(Dispatchers.Default).async { vm.reload() }
+            try {
+                // Off the room's thread: the new view is applied (what follows may wait for that thread).
+                awaitState(vm, "the new view applied") { it.trade?.state == "refunded" }
+                val st = vm.state.value
+                assertEquals("refunded", st.trade?.state)
+                assertNull("no outcome beside a trade without a dispute", st.disputeOutcome)
+                assertNull(st.disputeWatch)
+                assertFalse("no payment proof due", st.paymentProofDue)
+            } finally {
+                free.countDown()
+            }
+            runBlocking { withTimeout(5_000) { reload.await() } }
+            awaitState(vm, "settled") { it.trade?.state == "refunded" && it.disputeOutcome == null && !it.paymentProofDue }
+        } finally {
+            roomScope.cancel()
+            executor.shutdownNow()
+        }
+    }
 
     @Test
     fun aSecondProofWhileOneIsSendingIsRefusedAndTheFormShowsItBusy() {

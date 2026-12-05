@@ -843,7 +843,9 @@ class LiveTradeViewModel(
     private suspend fun applyTradeLocked(trade: TradeViewDto) {
         // web useServerClock: a new `serverNow` re-anchors the clock deadlines are read against.
         ServerClock.of(trade.serverNow, clockMs)?.let { serverClock = it }
-        _state.update { it.copy(trade = trade) }
+        // The trade and the dispute facts it allows in one update: no state ever pairs this view with facts from the
+        // last (a view without a dispute beside the seller's old outcome would let a payment proof through).
+        _state.update { withDisputeFacts(it.copy(trade = trade), disputeRoom.state.value.dispute) }
         cancelFlow.onTrade(trade)
         updateEscrowView(trade)
     }
