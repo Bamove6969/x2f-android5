@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -108,6 +109,15 @@ fun LiveTradeRoomPlaceholder(pane: TradeRoomPane, modifier: Modifier = Modifier)
         Text(title, color = x2f.ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Spacer(Modifier.height(8.dp))
         Text(body, color = x2f.inkMuted, fontSize = 14.sp)
+    }
+}
+
+/** A live trade picked while the session is not known yet (LiveRoomKind.WAIT): no room starts until it is. */
+@Composable
+fun LiveTradeRoomWaiting(modifier: Modifier = Modifier) {
+    val x2f = LocalX2fColors.current
+    Column(modifier = modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+        CircularProgressIndicator(color = x2f.moneroInk)
     }
 }
 

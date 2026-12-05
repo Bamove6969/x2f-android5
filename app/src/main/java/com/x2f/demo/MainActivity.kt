@@ -179,6 +179,8 @@ import com.x2f.demo.core.state.EscrowRouteGate
 import com.x2f.demo.core.state.escrowRouteGateOf
 import com.x2f.demo.core.state.tradeRoomPaneOf
 import com.x2f.demo.ui.screens.LiveTradeRoomPlaceholder
+import com.x2f.demo.ui.screens.LiveTradeRoomWaiting
+import com.x2f.demo.ui.screens.MemberTradeRoomScreen
 import com.x2f.demo.ui.screens.LiveTradeStartPlaceholder
 import com.x2f.demo.ui.screens.LiveAddWalletPlaceholder
 import com.x2f.demo.ui.screens.LiveTradeStartScreen
@@ -221,6 +223,8 @@ import com.x2f.demo.core.state.backStackAfterHandoff
 import com.x2f.demo.core.state.backStackAfterRedirect
 import com.x2f.demo.core.state.backStackAfterSignIn
 import com.x2f.demo.core.state.LiveAccount
+import com.x2f.demo.core.state.LiveRoomKind
+import com.x2f.demo.core.state.liveRoomKindOf
 import com.x2f.demo.core.state.liveRouteOf
 import com.x2f.demo.core.state.liveTradeStartBackOf
 import com.x2f.demo.core.state.liveTradeStartEntryOf
@@ -902,12 +906,23 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             // open room's chat draft and hold-to-release progress, or a hold started on
                             // one trade could finish and release the other.
                             when (val pane = tradeRoomPaneOf(appState.liveMode, liveTradeCode, appViewModel.liveTrade.config)) {
-                                // A real trade in live API mode: the one running live room (LiveTradeGraph.roomFor).
+                                // A real trade in live API mode: the one running live room (LiveTradeGraph.roomFor), or a
+                                // team member's room (memberRoomFor), which never opens the escrow. Until the session is
+                                // known neither starts (web TradeRoom: the owner's escrow never boots on a member's device).
                                 is TradeRoomPane.Live -> key(pane.tradeCode) {
-                                    TradeRoomScreen(
-                                        viewModel = remember(pane.tradeCode) { appViewModel.liveTrade.roomFor(pane.tradeCode) },
-                                        confirmUser = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag,
-                                    )
+                                    when (liveRoomKindOf(liveAuthState.phase)) {
+                                        LiveRoomKind.WAIT -> {
+                                            LaunchedEffect(Unit) { liveAuth.launch { refresh() } }
+                                            LiveTradeRoomWaiting()
+                                        }
+                                        LiveRoomKind.MEMBER -> MemberTradeRoomScreen(
+                                            viewModel = remember(pane.tradeCode) { appViewModel.liveTrade.memberRoomFor(pane.tradeCode) },
+                                        )
+                                        LiveRoomKind.OWNER -> TradeRoomScreen(
+                                            viewModel = remember(pane.tradeCode) { appViewModel.liveTrade.roomFor(pane.tradeCode) },
+                                            confirmUser = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag,
+                                        )
+                                    }
                                 }
                                 TradeRoomPane.PickATrade, TradeRoomPane.UnconfiguredBuild -> LiveTradeRoomPlaceholder(pane)
                                 TradeRoomPane.Demo -> key(tradeRoomKey(activeTrade)) {

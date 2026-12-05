@@ -141,6 +141,13 @@ class AccountAuthApi internal constructor(private val t: X2fTransport) {
     /** 401 `not-authenticated` without a session; 401 `session-proof-required` for a bound session without a fresh proof. */
     suspend fun me(): AccountMeDto = t.get(listOf("v1", "account", "me"), AccountMeDto.serializer())
 
+    /**
+     * `GET /v1/team/me` (web authApi `myTeamAccess`): a team member's own access, `{ name, chatLabel, lead, preset,
+     * groups: [{ id, label, boxes: [{ id, label, does, always, ready }] }], serverNow }`. Kept raw: read it with
+     * [com.x2f.demo.core.state.boxesOf], which fails closed on anything unexpected.
+     */
+    suspend fun teamMe(): JsonElement = t.get(listOf("v1", "team", "me"), JsonElement.serializer())
+
     /** `POST /v1/confirm/pgp/start { action }` → the challenge to decrypt (confirm-it's-you with the account's PGP key). */
     suspend fun confirmPgpStart(action: JsonObject): PgpChallengeDto =
         t.send(

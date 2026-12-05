@@ -431,12 +431,36 @@ class LiveTradeGraph(
         return newRoom(code, scope).also { current = Room(code, it, scope) }
     }
 
-    /** Stops the running room, if any (leaving live mode, or before another one starts). */
+    /** Stops the running room, if any (leaving live mode, or before another one starts), the member's room too. */
     @Synchronized
     fun releaseRoom() {
         current?.vm?.closeEscrow() // the room's escrow party stops (channel.stop()) with the room
         current?.scope?.cancel()
         current = null
+        currentMember?.scope?.cancel()
+        currentMember = null
+    }
+
+    private class MemberRoom(val code: String, val vm: MemberTradeRoomModel, val scope: CoroutineScope?)
+
+    private var currentMember: MemberRoom? = null
+
+    /**
+     * The one running room of a team member's session, for [tradeCode] (web TradeRoom `MemberRoom`): the same
+     * instance while the code stays the same, a new one for another code. Opening it stops the owner's room, if
+     * any, and it never touches the escrow: no run is opened, no record stored, no wallet made.
+     */
+    @Synchronized
+    fun memberRoomFor(tradeCode: String): MemberTradeRoomModel {
+        check(!closed) { "closed" }
+        val code = normalizeTradeCode(tradeCode) ?: throw IllegalArgumentException("not a trade code")
+        currentMember?.let { if (it.code == code) return it.vm }
+        releaseRoom()
+        startStream()
+        val scope = newRoomScope?.invoke()
+        val vm = MemberTradeRoomModel(code, api.asMemberTradeRoomApi(), events, scope)
+        currentMember = MemberRoom(code, vm, scope)
+        return vm
     }
 
     /** A [ViewModelProvider.Factory] for a room of [tradeCode] on its own viewModelScope. */
