@@ -242,6 +242,12 @@ internal class LiveTradeCancelFlow(
     private var pollKey: String? = null
     private var pollJob: Job? = null
 
+    /** Tests only: runs (blocking) in [onTrade] between the key check and the new key, while [pollLock] is held. */
+    @Volatile internal var pollStartGate: (() -> Unit)? = null
+
+    /** Tests only: runs (blocking, so not cancellable) once a poll has an answer, before it is checked against the key. */
+    @Volatile internal var pollAnswerGate: (() -> Unit)? = null
+
     private fun error(text: String?) = host.update { it.copy(error = text) }
 
     /** The server's clock now (web serverClock). */
@@ -253,6 +259,7 @@ internal class LiveTradeCancelFlow(
         val key = if (TradeCancelRules.sellerConfirms(t) && TradeCancelRules.confirmationsAskable(t)) "${t.code}|${t.txHash}" else null
         synchronized(pollLock) {
             if (key == pollKey) return
+            pollStartGate?.invoke()
             pollKey = key
             pollJob?.cancel()
             // Another refund (or none): an earlier tx's count must never make Confirm cancel look ready.
@@ -283,6 +290,7 @@ internal class LiveTradeCancelFlow(
             } catch (_: Exception) {
                 // Not reachable: asked again.
             }
+            if (next != null) pollAnswerGate?.invoke()
             // Only while this poll's key is still the current one (a cancelled poll's late answer is dropped).
             if (next != null) synchronized(pollLock) { if (pollKey == key) host.update { it.copy(confirmations = next) } else return }
             if (next?.confirmations != null && next.confirmations >= next.target) return

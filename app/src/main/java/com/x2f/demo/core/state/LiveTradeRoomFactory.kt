@@ -519,6 +519,7 @@ class LiveTradeGraph(
             escrowRuns = runSource,
             fundMarks = fundMarks,
             localMarks = localMarks,
+            reviewApi = api.asTradeReviewApi(),
         )
     }
 
