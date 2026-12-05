@@ -1646,6 +1646,45 @@ class ReviewsApi internal constructor(private val t: X2fTransport) {
 class TradersApi internal constructor(private val t: X2fTransport) {
     /** `GET /v1/traders/:name`, raw: parsed strictly by [com.x2f.demo.core.state.parseProfile]. */
     suspend fun profile(name: String): JsonElement = t.get(seg("v1", "traders", name), JsonElement.serializer())
+
+    /** `GET /v1/traders/:name/record` `{ text }`: a trader's public signed record (profile/api.ts `fetchPublicRecord`). */
+    suspend fun publicRecord(name: String): JsonElement = t.get(seg("v1", "traders", name, "record"), JsonElement.serializer())
+
+    /** `GET /v1/account/badges` (profile/api.ts `fetchBadgeSettings`), raw. */
+    suspend fun badges(): JsonElement = t.get(seg("v1", "account", "badges"), JsonElement.serializer())
+
+    /** `PUT /v1/account/badges { id, level }` → the settings as the server now has them, plus `notice` (`chooseBadge`). */
+    suspend fun chooseBadge(id: String, level: String): JsonElement = t.send(
+        HttpMethod.Put,
+        seg("v1", "account", "badges"),
+        JsonObject(mapOf("id" to JsonPrimitive(id), "level" to JsonPrimitive(level))),
+        JsonElement.serializer(),
+    )
+
+    /** `GET /v1/account/record[?pgp=1]` `{ text }`: my own signed record, once a minute (`fetchMyRecord`). */
+    suspend fun myRecord(withPgp: Boolean): JsonElement =
+        t.get(seg("v1", "account", "record"), JsonElement.serializer(), if (withPgp) listOf("pgp" to "1") else emptyList())
+
+    /** `PUT /v1/account/record/public { on }` → `{ on }` (`setRecordPublic`). */
+    suspend fun setRecordPublic(on: Boolean): JsonElement =
+        t.send(HttpMethod.Put, seg("v1", "account", "record", "public"), JsonObject(mapOf("on" to JsonPrimitive(on))), JsonElement.serializer())
+}
+
+/** The account's private notes on traders (web settings/teamApi.ts; apps/api/src/team/notes.ts). Kept on the server. */
+class NotesApi internal constructor(private val t: X2fTransport) {
+    /** `GET /v1/account/notes/:tradeTag`, raw: a list parsed strictly by [com.x2f.demo.core.state.parseNotes]. */
+    suspend fun list(tradeTag: String): JsonElement = t.get(seg("v1", "account", "notes", tradeTag), JsonElement.serializer())
+
+    /** `POST /v1/account/notes { about, text }` → the note saved. */
+    suspend fun add(about: String, text: String): JsonElement = t.send(
+        HttpMethod.Post,
+        seg("v1", "account", "notes"),
+        JsonObject(mapOf("about" to JsonPrimitive(about), "text" to JsonPrimitive(text))),
+        JsonElement.serializer(),
+    )
+
+    /** `DELETE /v1/account/notes/:id` (the account owner only). */
+    suspend fun delete(id: String) = t.sendUnit(HttpMethod.Delete, seg("v1", "account", "notes", id))
 }
 
 /** Trader liens: `/v1/account/liens/...`. */
@@ -1956,6 +1995,7 @@ class X2fApiEndpoints(
     val blocks = BlocksApi(traderTransport)
     val reviews = ReviewsApi(traderTransport)
     val traders = TradersApi(traderTransport)
+    val notes = NotesApi(traderTransport)
     val alerts = AlertsApi(traderTransport, seg("v1"))
     val offers = OffersApi(traderTransport)
     val market = MarketApi(traderTransport)
