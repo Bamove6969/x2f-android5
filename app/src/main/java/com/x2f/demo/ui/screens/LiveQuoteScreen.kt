@@ -430,7 +430,7 @@ private fun LiveQuoteBands(offer: QuoteOffer, q: Quote?, market: MarketNow?) {
 
 /** BlockAction.tsx on the quote: asks once (with an optional private note), then blocks. */
 @Composable
-private fun LiveQuoteBlock(
+internal fun LiveQuoteBlock(
     name: String,
     ui: BlockUi,
     onAsk: () -> Unit,
