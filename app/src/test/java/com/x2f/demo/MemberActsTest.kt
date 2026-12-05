@@ -4,7 +4,9 @@ import com.x2f.demo.core.network.AccountMeDto
 import com.x2f.demo.core.network.LockedRateDto
 import com.x2f.demo.core.network.TradeViewDto
 import com.x2f.demo.core.network.TraderSummaryDto
+import com.x2f.demo.core.state.LiveAuthError
 import com.x2f.demo.core.state.LiveAuthPhase
+import com.x2f.demo.core.state.LiveAuthUiState
 import com.x2f.demo.core.state.LiveRoomKind
 import com.x2f.demo.core.state.MEMBER_KEYS_BOX
 import com.x2f.demo.core.state.MemberActs
@@ -23,6 +25,7 @@ import com.x2f.demo.core.state.memberSlotOf
 import com.x2f.demo.core.state.MemberSlot
 import com.x2f.demo.core.state.boxesOf
 import com.x2f.demo.core.state.liveRoomKindOf
+import com.x2f.demo.core.state.liveRoomWaitFailed
 import com.x2f.demo.core.state.memberOf
 import com.x2f.demo.core.state.memberRoomScreenOf
 import com.x2f.demo.core.state.memberStep
@@ -32,6 +35,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.time.Instant
@@ -118,8 +123,23 @@ class MemberActsTest {
         assertEquals(LiveRoomKind.OWNER, liveRoomKindOf(LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))))
         assertEquals(LiveRoomKind.OWNER, liveRoomKindOf(LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct", member = JsonNull))))
         assertEquals(LiveRoomKind.MEMBER, liveRoomKindOf(LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct", member = json("""{"name":"Sam"}""")))))
-        assertEquals(LiveRoomKind.OWNER, liveRoomKindOf(LiveAuthPhase.LoggedOut))
-        assertEquals(LiveRoomKind.OWNER, liveRoomKindOf(LiveAuthPhase.SecondMethodRequired))
+        // Without a full session there is no room at all: a member's session passes through these too.
+        assertEquals(LiveRoomKind.NONE, liveRoomKindOf(LiveAuthPhase.LoggedOut))
+        assertEquals(LiveRoomKind.NONE, liveRoomKindOf(LiveAuthPhase.SecondMethodRequired))
+    }
+
+    @Test
+    fun everyPhaseButAFullOwnerSessionKeepsTheOwnersRoomShut() {
+        for (phase in NO_SESSION_PHASES) assertEquals("$phase", LiveRoomKind.NONE, liveRoomKindOf(phase))
+    }
+
+    @Test
+    fun theWaitPaneOffersARetryOnlyWhenTheOneSessionReadFailedAndNothingRuns() {
+        val failed = LiveAuthUiState(error = LiveAuthError("network"))
+        assertTrue(liveRoomWaitFailed(failed))
+        assertFalse(liveRoomWaitFailed(failed.copy(busy = true)))
+        assertFalse(liveRoomWaitFailed(LiveAuthUiState()))
+        assertFalse(liveRoomWaitFailed(failed.copy(phase = LiveAuthPhase.LoggedOut)))
     }
 
     // ── the room's view ──
@@ -235,6 +255,10 @@ class MemberActsTest {
         assertEquals(LiveRoomKind.MEMBER, liveRoomKindOf(member, wasMember = false))
         assertEquals(LiveRoomKind.OWNER, liveRoomKindOf(owner, wasMember = false))
         assertEquals(LiveRoomKind.WAIT, liveRoomKindOf(LiveAuthPhase.Unknown, wasMember = false))
+        for (p in NO_SESSION_PHASES) {
+            assertEquals("$p", LiveRoomKind.NONE, liveRoomKindOf(p, wasMember = false))
+            assertEquals("$p", LiveRoomKind.MEMBER, liveRoomKindOf(p, wasMember = true))
+        }
     }
 
     @Test
@@ -276,3 +300,14 @@ class MemberActsTest {
         const val OTHER = "WXYZ-2345-6789-ABCD"
     }
 }
+
+/** Every phase short of a full session: a member's session can be in any of them (afterSession, 403 terms-required, 401). */
+internal val NO_SESSION_PHASES: List<LiveAuthPhase> = listOf(
+    LiveAuthPhase.LoggedOut,
+    LiveAuthPhase.TermsRequired("2026-01"),
+    LiveAuthPhase.SecondMethodRequired,
+    LiveAuthPhase.RecoveryCodeMissing,
+    LiveAuthPhase.AwaitingApproval("ap1", 42, null),
+    LiveAuthPhase.TotpEnrol("ch1", "otpauth://totp/x", "SECRET"),
+    LiveAuthPhase.RecoveryCode("code"),
+)

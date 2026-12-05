@@ -180,6 +180,7 @@ import com.x2f.demo.core.state.escrowRouteGateOf
 import com.x2f.demo.core.state.tradeRoomPaneOf
 import com.x2f.demo.ui.screens.LiveTradeRoomPlaceholder
 import com.x2f.demo.ui.screens.LiveTradeRoomWaiting
+import com.x2f.demo.ui.screens.LiveTradeRoomNoSession
 import com.x2f.demo.ui.screens.MemberTradeRoomScreen
 import com.x2f.demo.ui.screens.LiveTradeStartPlaceholder
 import com.x2f.demo.ui.screens.LiveAddWalletPlaceholder
@@ -223,7 +224,8 @@ import com.x2f.demo.core.state.backStackAfterHandoff
 import com.x2f.demo.core.state.backStackAfterRedirect
 import com.x2f.demo.core.state.backStackAfterSignIn
 import com.x2f.demo.core.state.LiveAccount
-import com.x2f.demo.core.state.LiveRoomKind
+import com.x2f.demo.core.state.LiveRoomOpen
+import com.x2f.demo.core.state.liveRoomWaitFailed
 import com.x2f.demo.core.state.liveRouteOf
 import com.x2f.demo.core.state.liveTradeStartBackOf
 import com.x2f.demo.core.state.liveTradeStartEntryOf
@@ -909,16 +911,22 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 // team member's room (memberRoomFor), which never opens the escrow. Until the session is
                                 // known neither starts (web TradeRoom: the owner's escrow never boots on a member's device).
                                 is TradeRoomPane.Live -> key(pane.tradeCode) {
-                                    when (appViewModel.liveTrade.roomKind(liveAuthState.phase)) {
-                                        LiveRoomKind.WAIT -> {
+                                    // OWNER only for a full session that is not a member's (LiveTradeGraph.openRoom):
+                                    // a member's session passing through Terms, a second method or a 401 opens nothing.
+                                    // A session seen as a member's stays one until it changes (LiveTradeGraph.roomKind).
+                                    val kind = appViewModel.liveTrade.roomKind(liveAuthState.phase)
+                                    when (val open = remember(pane.tradeCode, kind) { appViewModel.liveTrade.openRoom(pane.tradeCode, liveAuthState.phase) }) {
+                                        LiveRoomOpen.Wait -> {
                                             LaunchedEffect(Unit) { liveAuth.launch { refresh() } }
-                                            LiveTradeRoomWaiting()
+                                            LiveTradeRoomWaiting(
+                                                failed = liveRoomWaitFailed(liveAuthState),
+                                                onRetry = { liveAuth.launch { refresh() } },
+                                            )
                                         }
-                                        LiveRoomKind.MEMBER -> MemberTradeRoomScreen(
-                                            viewModel = remember(pane.tradeCode) { appViewModel.liveTrade.memberRoomFor(pane.tradeCode) },
-                                        )
-                                        LiveRoomKind.OWNER -> TradeRoomScreen(
-                                            viewModel = remember(pane.tradeCode) { appViewModel.liveTrade.roomFor(pane.tradeCode) },
+                                        LiveRoomOpen.None -> LiveTradeRoomNoSession()
+                                        is LiveRoomOpen.Member -> MemberTradeRoomScreen(viewModel = open.vm)
+                                        is LiveRoomOpen.Owner -> TradeRoomScreen(
+                                            viewModel = open.vm,
                                             confirmUser = (liveAccountOf(liveAuthState.phase) as? LiveAccount.Known)?.tradeTag,
                                         )
                                     }
