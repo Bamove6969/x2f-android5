@@ -38,6 +38,9 @@ val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
     // Not listed on purpose (gap 12): the live TRADER_PROFILE / REVIEWS (what any signed-in trader reads at /u/:name)
     // and LIVE_REVIEW_DISPUTE (my own public review and the reason typed) show no key, code, address or escrow detail.
     // A finished trade's rating card shows inside TRADE_ROOM, which is listed.
+    // Also not listed (profile gaps): BADGE_SETTINGS, LIVE_RECORD_EXPORT and LIVE_PUBLIC_RECORD (a reputation summary
+    // signed by X2F; at most a public PGP fingerprint, never a key or an amount), and the private trader notes on a
+    // profile (team notes on another trader, no key, code, address or escrow detail).
 )
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

@@ -55,6 +55,10 @@ enum class DemoRoute(val title: String, val section: DemoSection) {
     MY_TRADES("My Trades", DemoSection.MARKETPLACE),
     TRADER_PROFILE("Trader Profile", DemoSection.MARKETPLACE),
     BADGE_SETTINGS("Badge Visibility", DemoSection.MARKETPLACE),
+    /** Live API only: Settings → Signed record (web /settings/record, Record.tsx `RecordExport`). */
+    LIVE_RECORD_EXPORT("Signed record", DemoSection.MARKETPLACE),
+    /** Live API only: a trader's public signed record (web /u/:name/record), from "Verify" on their profile. */
+    LIVE_PUBLIC_RECORD("Public signed record", DemoSection.MARKETPLACE),
     PROFILE_VISIBILITY("Profile Visibility", DemoSection.MARKETPLACE),
     REVIEWS("Trader Reviews", DemoSection.MARKETPLACE),
     FEEDBACK("Send Feedback", DemoSection.MARKETPLACE),
