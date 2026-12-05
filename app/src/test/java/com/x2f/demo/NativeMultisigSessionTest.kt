@@ -83,7 +83,8 @@ class NativeMultisigSessionContractTest : MultisigSessionContract() {
         return engine.createMultisigSession()
     }
 
-    override suspend fun resume(saved: SavedMultisigSession): MultisigSession = engine.resumeMultisigSession(saved)
+    override suspend fun resume(saved: SavedMultisigSession, keysOnlyAllowed: Boolean): MultisigSession =
+        engine.resumeMultisigSession(saved, keysOnlyAllowed)
 
     override fun signerOf(prepared: String): String = kexSignerKey(prepared)!!.joinToString("") { "%02x".format(it) }
 
