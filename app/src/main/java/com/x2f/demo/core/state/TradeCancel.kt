@@ -168,6 +168,27 @@ object TradeCancelRules {
     }
 }
 
+/** The three routes the cancel steps use (a seam: the owner's room passes the endpoints, the member's room its own). */
+interface TradeCancelApi {
+    /** `GET /v1/trades/:code`. Throws X2fApiException. */
+    suspend fun trade(code: String): TradeViewDto
+
+    /** `POST /v1/trades/:code/events`. Throws X2fApiException. */
+    suspend fun postEvent(code: String, event: TradeEventRequest): TradeViewDto
+
+    /** `GET /v1/trades/:code/confirmations`. Throws X2fApiException. */
+    suspend fun confirmations(code: String): TradeConfirmationsDto
+}
+
+fun X2fApiEndpoints.asTradeCancelApi(): TradeCancelApi {
+    val api = this
+    return object : TradeCancelApi {
+        override suspend fun trade(code: String): TradeViewDto = api.trades.get(code)
+        override suspend fun postEvent(code: String, event: TradeEventRequest): TradeViewDto = api.trades.postEvent(code, event)
+        override suspend fun confirmations(code: String): TradeConfirmationsDto = api.trades.confirmations(code)
+    }
+}
+
 /**
  * The cancel's part of the room's state. [error] is the last cancel step's sentence (web: the screen's own error line),
  * [declined] the buyer dismissed the seller's proposal on this screen (web CancelProposalCard's local state),
@@ -187,13 +208,22 @@ data class LiveTradeCancelState(
  */
 internal class LiveTradeCancelFlow(
     private val code: String,
-    private val api: X2fApiEndpoints,
+    private val api: TradeCancelApi,
     private val host: Host,
     private val scope: CoroutineScope,
     private val clockMs: () -> Long,
     /** The confirmations poll's wait (tests pass a gate). */
     private val sleep: suspend (Long) -> Unit = { delay(it) },
 ) {
+    constructor(
+        code: String,
+        api: X2fApiEndpoints,
+        host: Host,
+        scope: CoroutineScope,
+        clockMs: () -> Long,
+        sleep: suspend (Long) -> Unit = { delay(it) },
+    ) : this(code, api.asTradeCancelApi(), host, scope, clockMs, sleep)
+
     interface Host {
         fun trade(): TradeViewDto?
         fun run(): EscrowRunHandle?
@@ -252,7 +282,7 @@ internal class LiveTradeCancelFlow(
         while (true) {
             var next: TradeConfirmationsDto? = null
             try {
-                next = api.trades.confirmations(code)
+                next = api.confirmations(code)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: X2fApiException) {
@@ -269,7 +299,7 @@ internal class LiveTradeCancelFlow(
         }
     }
 
-    private suspend fun post(type: String): TradeViewDto = api.trades.postEvent(code, TradeEventRequest(type = type))
+    private suspend fun post(type: String): TradeViewDto = api.postEvent(code, TradeEventRequest(type = type))
 
     /** The escrow step; null when it went through, else the run's refusal reason. */
     private suspend fun escrowStep(action: EscrowRunAction): String? {
@@ -311,7 +341,7 @@ internal class LiveTradeCancelFlow(
             return LiveActionResult.Done
         }
         val fresh = try {
-            api.trades.get(code)
+            api.trade(code)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -28,9 +28,12 @@ import com.x2f.demo.core.state.LiveChatUnavailableException
 import com.x2f.demo.core.state.LiveTradeConfig
 import com.x2f.demo.core.state.LiveTradeEventSource
 import com.x2f.demo.core.state.LiveTradeGraph
+import com.x2f.demo.core.network.AccountMeDto
+import com.x2f.demo.core.state.LiveAccount
+import com.x2f.demo.core.state.LiveSessionKey
+import com.x2f.demo.core.state.LiveRoomKind
 import com.x2f.demo.core.state.LiveAuthPhase
 import com.x2f.demo.core.state.LiveRoomOpen
-import com.x2f.demo.core.network.AccountMeDto
 import kotlinx.serialization.json.Json
 import com.x2f.demo.core.state.MemberActs
 import com.x2f.demo.core.state.MemberRoomScreen
@@ -470,11 +473,13 @@ class LiveTradeWiringTest {
             assertEquals("$phase: no stream", 0, streamStarts)
             g.close()
         }
-        // The two full sessions: a member's gets the member room only, an owner's the owner's room.
+        // The two full sessions: an owner's gets the owner's room, a member's the member room only (and,
+        // being sticky, the member room even for the owner's phase after it: roomKind).
         val g = graph()
+        assertTrue(g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))) is LiveRoomOpen.Owner)
         val member = g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct", member = Json.parseToJsonElement("""{"name":"Sam"}"""))))
         assertTrue(member is LiveRoomOpen.Member)
-        assertTrue(g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))) is LiveRoomOpen.Owner)
+        assertTrue(g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))) is LiveRoomOpen.Member)
         g.close()
     }
 
@@ -531,6 +536,38 @@ class LiveTradeWiringTest {
             fail("demo code")
         } catch (_: IllegalArgumentException) {
         }
+    }
+
+    @Test
+    fun roomKind_keepsAMembersSessionAMembersUntilTheSessionChanges() {
+        val g = graph()
+        val member = LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct", member = kotlinx.serialization.json.Json.parseToJsonElement("""{"name":"Sam"}""")))
+        val key = LiveSessionKey(true, "https://x2f.example", true, LiveAccount.Known("acct"))
+        assertFalse(g.bindSession(key))
+        assertEquals(LiveRoomKind.WAIT, g.roomKind(LiveAuthPhase.Unknown))
+        // Before a member is seen: no room without a full session, the owner's only for a full non-member one.
+        for (phase in NO_SESSION_PHASES) assertEquals("$phase", LiveRoomKind.NONE, g.roomKind(phase))
+        assertEquals(LiveRoomKind.OWNER, g.roomKind(LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))))
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(member))
+        // On the way out (or a re-read): never the owner's room for this session.
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(LiveAuthPhase.LoggedOut))
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(LiveAuthPhase.Unknown))
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))))
+        // The same session bound again keeps it; a new one clears it.
+        assertFalse(g.bindSession(key))
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(LiveAuthPhase.LoggedOut))
+        // The sticky flag wins over every phase, and openRoom follows it: the member room, never the owner's.
+        for (phase in NO_SESSION_PHASES) assertEquals("$phase", LiveRoomKind.MEMBER, g.roomKind(phase))
+        assertTrue(g.openRoom(CODE, LiveAuthPhase.LoggedOut) is LiveRoomOpen.Member)
+        assertTrue(g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))) is LiveRoomOpen.Member)
+        assertTrue(g.openRoom(CODE, LiveAuthPhase.Unknown) is LiveRoomOpen.Member)
+        assertTrue(g.bindSession(key.copy(signedIn = false, account = LiveAccount.NotSignedIn)))
+        assertEquals(LiveRoomKind.NONE, g.roomKind(LiveAuthPhase.LoggedOut))
+        assertEquals(LiveRoomOpen.None, g.openRoom(CODE, LiveAuthPhase.LoggedOut))
+        // A member room opened marks the session too.
+        g.memberRoomFor(CODE)
+        assertEquals(LiveRoomKind.MEMBER, g.roomKind(LiveAuthPhase.LoggedOut))
+        g.close()
     }
 
     @Test
