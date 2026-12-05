@@ -879,7 +879,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     }
                     DemoRoute.MY_OFFERS -> if (appState.liveMode) {
                         // Web /profile/offers (MyOffers.tsx): read anew each time the screen opens and on resume.
-                        // TODO(after #72 lands): open this from the live profile's "My offers (N)" count line.
+                        // Also opened from my own live profile's "My offers (N)" (Profile.tsx own-links).
                         val flow = remember(signedIn, appState.serverUrl) {
                             LiveMyOffersFlow(appViewModel.endpoints.asMyOffersApi(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
                         }
@@ -1005,6 +1005,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 onBack = { popBack() },
                                 onChooseBadges = { navigate(DemoRoute.BADGE_SETTINGS) },
                                 onRecordSettings = { navigate(DemoRoute.LIVE_RECORD_EXPORT) },
+                                onMyOffers = { navigate(DemoRoute.MY_OFFERS) },
                                 onPublicRecord = { who ->
                                     livePublicRecordName = who
                                     navigate(DemoRoute.LIVE_PUBLIC_RECORD)

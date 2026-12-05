@@ -17,8 +17,7 @@ import java.math.BigInteger
  * for the ticked ones; a trading hold, a refusal and a hidden offer each said in the row. The words are the web's
  * (COPY-UNSIGNED there).
  *
- * TODO(after #72 lands): link the live profile's own "My offers (N)" count line (ProfileCopy.myOffers) to this
- * screen, as the web's Profile.tsx own-links do.
+ * My own live profile's "My offers (N)" opens it, as the web's Profile.tsx own-links do.
  */
 
 // ── the API (myoffers/api.ts) ───────────────────────────────────
