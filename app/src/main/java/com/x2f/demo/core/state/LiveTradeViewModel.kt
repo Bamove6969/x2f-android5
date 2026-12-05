@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filterNotNull
@@ -565,6 +566,15 @@ class LiveTradeViewModel(
         minReadMs = disputeReadMs,
         clockMs = clockMs,
     )
+
+    init {
+        // Derived, never sampled: every dispute the room reads (its own re-reads after an appeal's 204 or 409 too) and
+        // every trade view reach the UI state; each update reads both as they are then, so no late one leaves a stale pair.
+        this.scope.launch {
+            combine(disputeRoom.state.map { it.dispute }.distinctUntilChanged(), _state.map { it.trade }.distinctUntilChanged()) { _, _ -> }
+                .collect { _state.update { s -> withDisputeFacts(s, disputeRoom.state.value.dispute) } }
+        }
+    }
     /** [sendPaymentProof] is running. */
     private val proofInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val chatLock = Mutex()
@@ -844,16 +854,21 @@ class LiveTradeViewModel(
     private suspend fun loadDisputeOutcome(force: Boolean = false) {
         val trade = _state.value.trade ?: return
         disputeRoom.onTrade(trade, force)
-        // One read path (the dispute room, both roles): the outcome is only ever the seller's (pay form); the rating's
-        // re-read watches the dispute's status, round and outcome for either side (gap 12, web DisputeRuling `watch`).
-        val d = if (DisputeRoomRules.hasDispute(trade)) disputeRoom.state.value.dispute else null
-        val outcome = d?.ruling?.outcome
-        _state.update {
-            it.copy(
-                disputeOutcome = if (trade.role == ROLE_SELLER) outcome else null,
-                disputeWatch = d?.let { v -> DisputeWatch(v.status, v.round, outcome) },
-            )
-        }
+    }
+
+    /**
+     * The dispute facts of the UI state, from [s]'s own trade and the dispute room's last read [d] (one read path, both
+     * roles). The outcome is only ever the seller's (pay form; the buyer never holds it); the rating's re-read watches
+     * the dispute's status, round and outcome for either side (gap 12, web DisputeRuling `watch`). Both only while the
+     * trade has a dispute.
+     */
+    private fun withDisputeFacts(s: LiveTradeUiState, d: DisputeViewDto?): LiveTradeUiState {
+        val trade = s.trade
+        val v = if (trade != null && DisputeRoomRules.hasDispute(trade)) d else null
+        val outcome = v?.ruling?.outcome
+        val disputeOutcome = if (trade?.role == ROLE_SELLER) outcome else null
+        val disputeWatch = v?.let { DisputeWatch(it.status, it.round, outcome) }
+        return if (s.disputeOutcome == disputeOutcome && s.disputeWatch == disputeWatch) s else s.copy(disputeOutcome = disputeOutcome, disputeWatch = disputeWatch)
     }
 
     private suspend fun fetchTrade(): TradeViewDto? = try {

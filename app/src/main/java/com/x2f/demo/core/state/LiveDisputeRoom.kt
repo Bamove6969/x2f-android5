@@ -144,8 +144,12 @@ class LiveDisputeRoom(
                 if ((e as? X2fApiException)?.status == 409) onTrade(t, force = true)
                 return LiveActionResult.Failed(c)
             }
-            appealEpoch++
-            if (answer != null) _state.update { it.copy(dispute = answer, appealing = false, appealError = null) } else _state.update { it.copy(appealing = false, appealError = null) }
+            // Under [readLock]: a read under way finishes (its epoch check and update are one step) before the answer
+            // lands, and any read after it starts from the new epoch, so no stale read ever replaces the answer.
+            readLock.withLock {
+                appealEpoch++
+                if (answer != null) _state.update { it.copy(dispute = answer, appealing = false, appealError = null) } else _state.update { it.copy(appealing = false, appealError = null) }
+            }
             try {
                 refresh()
             } catch (e: CancellationException) {
