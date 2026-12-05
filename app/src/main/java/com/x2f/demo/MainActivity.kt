@@ -245,7 +245,6 @@ import com.x2f.demo.core.state.backStackAfterSignIn
 import com.x2f.demo.core.state.LiveAccount
 import com.x2f.demo.core.state.LiveRoomOpen
 import com.x2f.demo.core.state.liveRoomWaitFailed
-import com.x2f.demo.core.state.liveRoomKindOf
 import com.x2f.demo.core.state.liveRouteOf
 import com.x2f.demo.core.state.liveTradeStartBackOf
 import com.x2f.demo.core.state.liveTradeStartEntryOf
@@ -942,7 +941,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                                 is TradeRoomPane.Live -> key(pane.tradeCode) {
                                     // OWNER only for a full session that is not a member's (LiveTradeGraph.openRoom):
                                     // a member's session passing through Terms, a second method or a 401 opens nothing.
-                                    val kind = liveRoomKindOf(liveAuthState.phase)
+                                    // A session seen as a member's stays one until it changes (LiveTradeGraph.roomKind).
+                                    val kind = appViewModel.liveTrade.roomKind(liveAuthState.phase)
                                     when (val open = remember(pane.tradeCode, kind) { appViewModel.liveTrade.openRoom(pane.tradeCode, liveAuthState.phase) }) {
                                         LiveRoomOpen.Wait -> {
                                             LaunchedEffect(Unit) { liveAuth.launch { refresh() } }
