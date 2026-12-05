@@ -418,6 +418,18 @@ class LiveTradeGraph(
     private var closed = false
 
     /**
+     * The room for [tradeCode] under [phase] ([liveRoomKindOf]): the owner's room ([roomFor]) only for a
+     * full session that is not a member's, the member's ([memberRoomFor]) for a member's, and nothing at
+     * all otherwise: no stored record retried, no escrow run, no stream.
+     */
+    fun openRoom(tradeCode: String, phase: LiveAuthPhase): LiveRoomOpen = when (liveRoomKindOf(phase)) {
+        LiveRoomKind.WAIT -> LiveRoomOpen.Wait
+        LiveRoomKind.NONE -> LiveRoomOpen.None
+        LiveRoomKind.MEMBER -> LiveRoomOpen.Member(memberRoomFor(tradeCode))
+        LiveRoomKind.OWNER -> LiveRoomOpen.Owner(roomFor(tradeCode))
+    }
+
+    /**
      * The one running room, for [tradeCode]: the same instance while the code stays the same (it survives
      * recomposition and rotation, as the graph lives in the app ViewModel); a new one for another code,
      * after cancelling the previous room's scope.
@@ -433,12 +445,36 @@ class LiveTradeGraph(
         return newRoom(code, scope).also { current = Room(code, it, scope) }
     }
 
-    /** Stops the running room, if any (leaving live mode, or before another one starts). */
+    /** Stops the running room, if any (leaving live mode, or before another one starts), the member's room too. */
     @Synchronized
     fun releaseRoom() {
         current?.vm?.closeEscrow() // the room's escrow party stops (channel.stop()) with the room
         current?.scope?.cancel()
         current = null
+        currentMember?.scope?.cancel()
+        currentMember = null
+    }
+
+    private class MemberRoom(val code: String, val vm: MemberTradeRoomModel, val scope: CoroutineScope?)
+
+    private var currentMember: MemberRoom? = null
+
+    /**
+     * The one running room of a team member's session, for [tradeCode] (web TradeRoom `MemberRoom`): the same
+     * instance while the code stays the same, a new one for another code. Opening it stops the owner's room, if
+     * any, and it never touches the escrow: no run is opened, no record stored, no wallet made.
+     */
+    @Synchronized
+    fun memberRoomFor(tradeCode: String): MemberTradeRoomModel {
+        check(!closed) { "closed" }
+        val code = normalizeTradeCode(tradeCode) ?: throw IllegalArgumentException("not a trade code")
+        currentMember?.let { if (it.code == code) return it.vm }
+        releaseRoom()
+        startStream()
+        val scope = newRoomScope?.invoke()
+        val vm = MemberTradeRoomModel(code, api.asMemberTradeRoomApi(), events, scope)
+        currentMember = MemberRoom(code, vm, scope)
+        return vm
     }
 
     /** A [ViewModelProvider.Factory] for a room of [tradeCode] on its own viewModelScope. */
@@ -468,6 +504,7 @@ class LiveTradeGraph(
             escrowRuns = runSource,
             fundMarks = fundMarks,
             localMarks = localMarks,
+            reviewApi = api.asTradeReviewApi(),
         )
     }
 
@@ -652,15 +689,13 @@ class LiveTradeGraph(
  * (the same build would fail the same way), and every action is refused. A trade it did not confirm gets none.
  */
 class FailedEscrowRuns(private val localStore: LocalEscrowStore) : EscrowRunSource {
+    /**
+     * Null only when this device confirmed no such trade (the room's "no run here", which lets the purge go on): a
+     * vault that cannot be read right now (`unavailable`) is thrown, and the room asks again (PR #67 review B1).
+     */
     override suspend fun open(code: String): EscrowRunHandle? {
         val c = normalizeTradeCode(code) ?: return null
-        val rec = try {
-            localStore.readConfirmed(c)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        } ?: return null
+        val rec = localStore.readConfirmed(c) ?: return null
         return Failed(rec.role)
     }
 

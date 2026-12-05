@@ -37,6 +37,7 @@ import com.x2f.demo.core.escrow.PolicyTrade
 import com.x2f.demo.core.escrow.SettledCheck
 import com.x2f.demo.core.escrow.SettledExpected
 import com.x2f.demo.core.escrow.SettledProof
+import com.x2f.demo.core.escrow.partyHasCache
 import com.x2f.demo.core.escrow.restoredForRun
 import com.x2f.demo.core.escrow.SignalDeal
 import com.x2f.demo.core.escrow.SignalType
@@ -212,6 +213,11 @@ data class EscrowRunStatus(
     val handedOff: Boolean = false,
     /** The verified ruling's winner, or null. */
     val rulingWinner: String? = null,
+    /**
+     * The last 4 characters of this device's own address (its confirmed payout or refund address) when the ruling
+     * statement this run verified pays it; null otherwise (none verified in this run, or it pays elsewhere).
+     */
+    val rulingPaysOwnEnd: String? = null,
     /** Null while the view carries no instructions (before the escrow is secured, or before any check ran). */
     val instructions: InstructionsCheck? = null,
     /**
@@ -228,6 +234,13 @@ data class EscrowRunStatus(
      * seller's attested lien recovery and owed fee, set with [escrowAddress]; null for the buyer and before then.
      */
     val sellerFunding: SellerFundingFacts? = null,
+    /**
+     * The after-refund ruling in force as this device verified it (either role, Android): the outcome and round of the
+     * moderation service's signed after-refund statement, verified here against the pinned key, this trade, this
+     * device's own accepted amount and the attested buyer payout, and never of a round below the highest verified here.
+     * Null: none verified (none served, refused, a lower round, or the amount or payout it was checked against changed).
+     */
+    val afterRefundRuling: VerifiedAfterRefund? = null,
 ) {
     /** Web EscrowStatus `paymentInstructions`: the text only when it is the attested one. */
     val paymentInstructions: String? get() = instructions?.takeIf { it.ok }?.text
@@ -242,6 +255,20 @@ data class EscrowRunStatus(
 data class Restitution(val address: String, val amountAtomic: BigInteger) {
     override fun toString(): String = "Restitution(<redacted>)"
 }
+
+/**
+ * An after-refund ruling verified on this device: its outcome (AFTER_REFUND_OUTCOMES), round, and the XMR amount the
+ * signed statement names (checked equal to this device's own accepted amount). [toString] leaves the amount out.
+ */
+data class VerifiedAfterRefund(val outcome: String, val round: Int, val amountAtomic: BigInteger) {
+    override fun toString(): String = "VerifiedAfterRefund(outcome=$outcome, round=$round)"
+}
+
+/**
+ * [LiveEscrowRuntime.open] after [LiveEscrowRuntime.shutdown]: the graph is closing, which says nothing about whether
+ * this device holds the trade, so it is never the "no run here" answer (null).
+ */
+class EscrowRuntimeShutException : IllegalStateException("escrow: runtime shut down")
 
 /** A tap on the trade room (web EscrowAction, the parts Android runs). */
 sealed interface EscrowRunAction {
@@ -347,28 +374,33 @@ class LiveEscrowRuntime(private val deps: EscrowRuntimeDeps, private val scope: 
      */
     private val runs = java.util.concurrent.ConcurrentHashMap<String, TradeEscrowRun>()
 
-    /** The running run of [code], starting it (resumed from its stores) when none runs. Null when this device confirmed no such trade. */
+    /**
+     * The running run of [code], starting it (resumed from its stores) when none runs. Null only when this device
+     * confirmed no such trade; see [open].
+     */
     override suspend fun open(code: String): TradeEscrowRun? = open(code, null)
 
     /**
      * The running run of [code], or a new one once the previous run's halt has fully finished (its party stopped
      * and its wallet closed). Never returns a run that is halting.
+     *
+     * Null is an answer: this device holds no confirmed trade for [code] (none, or a record that does not read:
+     * LocalEscrowStore.readConfirmed). The room takes it for "no run here", which lets the local purge go on without
+     * an integrity verdict, so nothing else may become null (PR #67 review B1): a vault that cannot be read right now
+     * ([LocalEscrowException.UNAVAILABLE]) or any other failure is thrown, and the room asks again
+     * (openEscrowRunRetrying). A runtime already shut down throws [EscrowRuntimeShutException], never null either.
      */
     suspend fun open(code: String, confirmed: ConfirmedTradeRecord?): TradeEscrowRun? = lock.withLock {
         val c = normalizeTradeCode(code) ?: return null
-        if (shut) return null
+        if (shut) throw EscrowRuntimeShutException()
         runs[c]?.let { prev ->
             if (!prev.halted) return prev
             prev.awaitStopped()
         }
-        val rec = confirmed ?: try {
-            withContext(deps.ioDispatcher) { deps.localStore.readConfirmed(c) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        } ?: return null
-        if (rec.code != c || shut) return null
+        // Throws UNAVAILABLE (and anything else) through: only "no record" is null.
+        val rec = confirmed ?: withContext(deps.ioDispatcher) { deps.localStore.readConfirmed(c) } ?: return null
+        if (rec.code != c) return null
+        if (shut) throw EscrowRuntimeShutException()
         val parent = scope.coroutineContext[Job]
         TradeEscrowRun(
             c, rec, deps,
@@ -470,6 +502,8 @@ class TradeEscrowRun internal constructor(
     /** Web afterRefund / afterRefundAskedAt: the pay form's target, only while a statement verified here (seller). */
     @Volatile private var afterRefund: Restitution? = null
     @Volatile private var afterRefundAskedAt: Long? = null
+    /** The verified after-refund ruling in force (either role), with the amount and payout it was verified against. */
+    @Volatile private var afterRefundVerified: Pair<VerifiedAfterRefund, Restitution>? = null
     @Volatile private var refusal: String? = null
     /** Web priorHanded: resumePrior handed the saved prior release to this run's party (once per run). */
     @Volatile private var priorHanded = false
@@ -571,6 +605,12 @@ class TradeEscrowRun internal constructor(
 
     private fun current(): EscrowRunRecord = synchronized(recLock) { rec }
 
+    /** Tests only: the record in memory ([current]). */
+    internal fun recordInMemory(): EscrowRunRecord = current()
+
+    /** Tests only: a change to the record in memory, as the run's own code makes one ([mutate]: a settle's completion, a tick). */
+    internal fun mutateInMemory(change: (EscrowRunRecord) -> EscrowRunRecord): EscrowRunRecord = mutate(change)
+
     private suspend fun persist() = saveLock.withLock {
         if (forgotten) return@withLock
         val snap = current()
@@ -579,40 +619,60 @@ class TradeEscrowRun internal constructor(
     }
 
     /**
-     * Web act `save()` for a tap: [persist], and when that save fails, [undo] puts back the fields the tap set (only
-     * those nobody changed meanwhile) and the restored record is saved again behind it, a second failure ignored. Both
-     * happen before [saveLock] is let go, so no save queued behind the failed one (a signals seq, a tick) ever stores a
-     * tap whose message never left. Throws the first failure.
+     * Web act `save()` for a tap. Under [saveLock]: [apply] changes the record (so no other save, a signals seq or a
+     * tick, can store the tap before the tap's own save does), and the record is saved. When that save fails, [undo]
+     * gets the record now, as it was right before the tap, and right after it, and puts back the fields the tap set
+     * (only those nobody changed meanwhile); the restored record is saved again behind it, a second failure ignored.
+     * All of it runs before [saveLock] is let go, so no save queued behind the failed one ever stores a tap whose
+     * message never left, and under [NonCancellable], so a cancelled caller never leaves a tap applied but not undone.
+     * Throws the first failure.
      */
-    private suspend fun persistTap(undo: (EscrowRunRecord) -> EscrowRunRecord) {
-        val failure = saveLock.withLock {
-            if (forgotten) return@withLock null
-            val snap = current()
-            try {
-                withContext(deps.ioDispatcher) { runStore.save(snap) }
-                saved = snap
-                null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val restored = mutate(undo)
+    private suspend fun persistTap(
+        apply: (EscrowRunRecord) -> EscrowRunRecord,
+        undo: (now: EscrowRunRecord, prior: EscrowRunRecord, mine: EscrowRunRecord) -> EscrowRunRecord,
+    ) {
+        tapSaveGate?.invoke()
+        val failure: Exception = saveLock.withLock {
+            withContext(NonCancellable) {
+                var prior: EscrowRunRecord? = null
+                val mine = mutate { r -> apply(r).also { prior = r } }
+                if (forgotten) return@withContext null
+                val snap = current()
                 try {
-                    withContext(deps.ioDispatcher) { runStore.save(restored) }
-                    saved = restored
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (_: Exception) {
-                    // The restored record holds no tap; the next save stores it.
+                    withContext(deps.ioDispatcher) { runStore.save(snap) }
+                    saved = snap
+                    null
+                } catch (e: Exception) {
+                    val restored = mutate { undo(it, prior!!, mine) }
+                    try {
+                        withContext(deps.ioDispatcher) { runStore.save(restored) }
+                        saved = restored
+                    } catch (_: Exception) {
+                        // The restored record holds no tap; the next save stores it.
+                    }
+                    e
                 }
-                e
             }
         } ?: return
         tapSaveFailedGate?.invoke()
         throw failure
     }
 
+    /** Tests only: runs once a settle the party finished is about to be marked done (a tap may land here). */
+    @Volatile internal var settleDoneGate: (suspend () -> Unit)? = null
+
+    /** Tests only: runs in [persistTap] before it takes [saveLock] (another save may run here). */
+    @Volatile internal var tapSaveGate: (suspend () -> Unit)? = null
+
     /** Tests only: runs once a tap's failed save has let go of [saveLock], before the tap throws (a queued save runs). */
     @Volatile internal var tapSaveFailedGate: (suspend () -> Unit)? = null
+
+    /**
+     * Tests only (null in the app): awaited in a tick's release binding with the amount it would bind, after
+     * priorTaken() and before mayRebindUp(), so a test can have the party take the rebound release in between (gap 2:
+     * one rebind at a time, web mayRebindUp's `releasePrior` check). The tick holds [tickLock] meanwhile.
+     */
+    @Volatile internal var rebindGate: (suspend (BigInteger) -> Unit)? = null
 
     /**
      * The record as last stored. Web `doneUnsaved` (apps/web/src/escrow/runtime.ts on main: declared at L549, set
@@ -648,6 +708,11 @@ class TradeEscrowRun internal constructor(
         if (stored?.restored == true) {
             rec = withContext(deps.ioDispatcher) { restoredForRun(deps.vault, stored) }
             saved = rec // as restoredForRun stored it
+        }
+        // N5: once the restored party stored its wallet's cache, an empty cache no longer opens (fail closed).
+        if (current().restoredKeysOnly && withContext(deps.ioDispatcher) { partyHasCache(deps.vault, code) }) {
+            mutate { it.copy(restoredKeysOnly = false) }
+            persist()
         }
         // Web run(): a record stopped for good stays stopped; an escrow-failed alarm for an unproven settlement stays
         // shown, but the run goes on (read-only: [tickLocked] does nothing but the proof) for its recheck window.
@@ -843,6 +908,7 @@ class TradeEscrowRun internal constructor(
                 }
             },
             resendMs = deps.partyResendMs,
+            keysOnlyResume = current().restoredKeysOnly,
         )
         // Adopted and started only if no halt began (atomically with beginHalt): a halt that begins afterwards finds
         // [channel] and stops it; one that began before never sees a party start (its wallet is never opened).
@@ -887,7 +953,17 @@ class TradeEscrowRun internal constructor(
     }
 
     /** One pass. Public for tests (the loop runs it every pollMs). */
-    suspend fun tick() = tickLock.withLock { tickLocked() }
+    suspend fun tick() = tickLock.withLock {
+        try {
+            tickLocked()
+        } finally {
+            ticksDone++
+        }
+    }
+
+    /** Tests only: the ticks ([tick]) finished so far, early returns included (counted under [tickLock]). */
+    @Volatile internal var ticksDone = 0L
+        private set
 
     private suspend fun tickLocked() {
         val c = channel ?: return
@@ -902,7 +978,8 @@ class TradeEscrowRun internal constructor(
             if (v.state !in CLOSED) return
         }
         // Web tick: before any early return but the open view's recheck above, so also while a closed trade is rechecked.
-        if (role == ChatRole.SELLER && (v.state in CLOSED || v.state == "disputed")) loadAfterRefund()
+        // Android: both roles verify the statement (the API serves it to either participant); only the seller's pays.
+        if (v.state in CLOSED || v.state == "disputed") loadAfterRefund()
         val f = try {
             c.funds()
         } catch (e: CancellationException) {
@@ -1010,6 +1087,7 @@ class TradeEscrowRun internal constructor(
                 // refused, whatever the intents did in between.
                 val bound = EscrowRunStore.big(current().releaseBoundAtomic)
                 val amount = BigInteger.valueOf(ctx.deal.amountAtomic)
+                rebindGate?.invoke(amount)
                 if (bound != null && amount != bound && mayRebindUp(v, bound, amount)) {
                     // Gap 2: growth before paid moves the bound up; saved below, with the prior bound and outcome,
                     // before the party gets the new outcome (I8, review M2).
@@ -1064,10 +1142,12 @@ class TradeEscrowRun internal constructor(
     }
 
     /**
-     * Web loadAfterRefund (review p4t22 M2; seller, trade closed or disputed): the moderation service's signed
-     * after-refund statement, verified here against the pinned key, this trade, this device's own accepted amount and
-     * the attested buyer payout. Only a `seller-sends-xmr` of the highest round verified here shows the pay form.
-     * Asked at most once per rulingPollMs; any failure leaves no form.
+     * Web loadAfterRefund (review p4t22 M2; trade closed or disputed): the moderation service's signed after-refund
+     * statement, verified here against the pinned key, this trade, this device's own accepted amount and the attested
+     * buyer payout. Only a `seller-sends-xmr` of the highest round verified here shows the pay form (seller).
+     * Android also runs it for the buyer, and keeps any outcome of the highest round verified here
+     * ([EscrowRunStatus.afterRefundRuling]), so the ruling card can show it. Asked at most once per rulingPollMs; a
+     * failed read keeps what was verified before, anything else verified nothing leaves neither.
      */
     private suspend fun loadAfterRefund() {
         val t = deps.now()
@@ -1085,6 +1165,7 @@ class TradeEscrowRun internal constructor(
         val buyerPayout = attested?.terms?.buyerPayout
         if (got == null || buyerPayout == null || amount == null) {
             afterRefund = null
+            afterRefundVerified = null
             return
         }
         val check = verifyAfterRefundStatement(got.statement, got.sig, deps.modSigningPublicHex, code, amount, buyerPayout)
@@ -1093,9 +1174,10 @@ class TradeEscrowRun internal constructor(
             persist()
             if (halted) return
         }
-        val pays = check is AfterRefundStatementCheck.Ok && check.statement.outcome == "seller-sends-xmr" &&
-            check.statement.round >= (current().afterRefundRound ?: 0)
+        val inForce = (check as? AfterRefundStatementCheck.Ok)?.statement?.takeIf { it.round >= (current().afterRefundRound ?: 0) }
+        val pays = inForce?.outcome == "seller-sends-xmr"
         afterRefund = if (pays) Restitution(buyerPayout, amount) else null
+        afterRefundVerified = inForce?.let { VerifiedAfterRefund(it.outcome, it.round, amount) to Restitution(buyerPayout, amount) }
     }
 
     // ── after the close: the settled-without-device proof (web afterClose, settled.ts) ──
@@ -1506,7 +1588,9 @@ class TradeEscrowRun internal constructor(
         scope.launch {
             try {
                 pending.await()
-                current().intent?.let { i -> mutate { it.copy(intent = i.copy(outcome = OutcomeRecord.of(o), done = true)) } }
+                settleDoneGate?.invoke()
+                // Read and changed in one step (web: one synchronous turn): a tap landing meanwhile is never overwritten.
+                mutate { r -> r.intent?.let { i -> r.copy(intent = i.copy(outcome = OutcomeRecord.of(o), done = true)) } ?: r }
                 persist()
                 synchronized(inflight) { inflight -= k }
                 refresh()
@@ -1848,6 +1932,17 @@ class TradeEscrowRun internal constructor(
         return r.takeIf { role == ChatRole.SELLER && it.amountAtomic == amount && it.address == payout }
     }
 
+    /**
+     * [EscrowRunStatus.afterRefundRuling]: only while the amount and payout it was verified against are still this
+     * device's own accepted amount and the attested buyer payout (as [restitutionNow]).
+     */
+    private fun afterRefundRulingNow(): VerifiedAfterRefund? {
+        val (ruling, against) = afterRefundVerified ?: return null
+        val payout = attested?.terms?.buyerPayout ?: return null
+        val amount = deviceAcceptedAmount() ?: return null
+        return ruling.takeIf { against.amountAtomic == amount && against.address == payout }
+    }
+
     private fun refresh() {
         val v = view
         val r = current()
@@ -1869,9 +1964,11 @@ class TradeEscrowRun internal constructor(
                 intentKind = i?.takeIf { x -> !x.auto }?.kind,
                 handedOff = handed,
                 rulingWinner = ruling?.winner ?: r.rulingWinner,
+                rulingPaysOwnEnd = ruling?.takeIf { confirmed.ownAddress in it.paysTo }?.let { confirmed.ownAddress.takeLast(4) },
                 instructions = instructions,
                 restitution = restitutionNow(),
                 attestedPayWindowMin = attested?.terms?.payWindowMin,
+                afterRefundRuling = afterRefundRulingNow(),
             )
         }
         val s = saved
@@ -1908,12 +2005,10 @@ class TradeEscrowRun internal constructor(
                 loadView()
                 val v = view ?: throw EscrowRunRefused("not-loaded")
                 if (!viewSupports("release", v)) throw EscrowRunRefused("wrong-state")
-                val before = current().intent
                 val tap = IntentRecord("release", null, done = false, auto = false)
-                mutate { it.copy(intent = tap) }
                 try {
                     // On a failed save only the intent this tap set goes back, before any queued save can store it.
-                    persistTap { r -> if (r.intent === tap) r.copy(intent = before) else r }
+                    persistTap({ it.copy(intent = tap) }) { now, prior, _ -> if (now.intent === tap) now.copy(intent = prior.intent) else now }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -1966,9 +2061,8 @@ class TradeEscrowRun internal constructor(
                 if (r.releaseRebindRefused) throw EscrowRunRefused("amount-changed")
                 // Review M1: after any rebind, the party must also say it is committed to nothing.
                 if (r.releaseRebound && !partyUncommitted()) throw EscrowRunRefused("amount-changed")
-                // Web act `save()`: the fields this tap sets, as they were right before it (restored on a failed save).
-                val prior = current()
-                val mine = mutate {
+                // Web act `save()`: the fields this tap sets, applied under the save lock (restored on a failed save).
+                val tapFields: (EscrowRunRecord) -> EscrowRunRecord = {
                     it.copy(
                         acceptedAtomic = it.acceptedAtomic ?: amount.toString(),
                         paidSeen = true,
@@ -1982,7 +2076,7 @@ class TradeEscrowRun internal constructor(
                 try {
                     // Fixed before the signal leaves. On a failed save each field this tap set goes back to its value
                     // before the tap, unless someone else changed it meanwhile, before any queued save can store it.
-                    persistTap { cur ->
+                    persistTap(tapFields) { cur, prior, mine ->
                         cur.copy(
                             intent = if (cur.intent === mine.intent) prior.intent else cur.intent,
                             paidSeen = if (cur.paidSeen == mine.paidSeen) prior.paidSeen else cur.paidSeen,
@@ -2017,12 +2111,11 @@ class TradeEscrowRun internal constructor(
                 loadView()
                 val v = view ?: throw EscrowRunRefused("not-loaded")
                 val kind = SellerRefundRuntime.buildRefundKind(v) ?: throw EscrowRunRefused("wrong-state")
-                val before = current().intent
                 val tap = IntentRecord(kind, null, done = false, auto = false)
-                mutate { it.copy(intent = tap) }
                 try {
-                    // As the other taps (#65): on a failed save only this tap's intent goes back, under the save lock.
-                    persistTap { r -> if (r.intent === tap) r.copy(intent = before) else r }
+                    // As the other taps: the intent is set and saved under the save lock; on a failed save only this
+                    // tap's intent goes back (when nobody changed it meanwhile).
+                    persistTap({ it.copy(intent = tap) }) { now, prior, _ -> if (now.intent === tap) now.copy(intent = prior.intent) else now }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -2067,13 +2160,11 @@ class TradeEscrowRun internal constructor(
         val v = view ?: throw EscrowRunRefused("not-loaded")
         if (!viewSupports(kind, v)) throw EscrowRunRefused("wrong-state")
         val s = if (buyerCancel) signals ?: throw EscrowRunRefused("escrow-not-running") else null
-        val before = current().intent
         val tap = IntentRecord(kind, null, done = false, auto = false)
-        mutate { it.copy(intent = tap) }
         try {
             // The intent is saved before trade.cancel leaves: a restart still builds the refund. On a failed save only
             // the intent this tap set goes back (an intent someone else set meanwhile is left alone).
-            persistTap { r -> if (r.intent === tap) r.copy(intent = before) else r }
+            persistTap({ it.copy(intent = tap) }) { now, prior, _ -> if (now.intent === tap) now.copy(intent = prior.intent) else now }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

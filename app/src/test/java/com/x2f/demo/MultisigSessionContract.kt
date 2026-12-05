@@ -21,7 +21,7 @@ abstract class MultisigSessionContract {
     /** A new wallet; the same [label] always gives the same wallet (so a setup can be replayed). */
     protected abstract suspend fun newSession(label: String): MultisigSession
 
-    protected abstract suspend fun resume(saved: SavedMultisigSession): MultisigSession
+    protected abstract suspend fun resume(saved: SavedMultisigSession, keysOnlyAllowed: Boolean = false): MultisigSession
 
     /**
      * The session keeps its multisig keys in `keys` (wallet2 does: its keys buffer), so a save with the cache left out
@@ -197,9 +197,10 @@ abstract class MultisigSessionContract {
         val run = advance(trio(), 4)
         val good = run.s[0].save()
         val expected = run.s[0].address()
-        val resumed = resume(SavedMultisigSession(1, good.keys, ""))
+        assertEquals("an empty cache off the restored path is refused", EscrowEngineException.BAD_SAVED_SESSION, code { resume(SavedMultisigSession(1, good.keys, "")) })
+        val resumed = resume(SavedMultisigSession(1, good.keys, ""), keysOnlyAllowed = true)
         assertEquals(expected, resumed.address())
-        assertEquals("keys only, still refused when the keys are not", EscrowEngineException.BAD_SAVED_SESSION, code { resume(SavedMultisigSession(1, "", "")) })
+        assertEquals("keys only, still refused when the keys are not", EscrowEngineException.BAD_SAVED_SESSION, code { resume(SavedMultisigSession(1, "", ""), keysOnlyAllowed = true) })
     }
 
     @Test

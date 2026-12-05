@@ -52,6 +52,10 @@ object ReviewCopy {
     const val RETRY = "Try again"
     const val STARS_LABEL = "Stars"
     const val PHRASES_LABEL = "What stood out"
+    /** Review m2: a 409 review-exists or not-reviewable; nothing was saved by this tap. */
+    const val GONE = "There is nothing left to rate on this trade."
+    const val SAVED_LABEL = "Rating saved"
+    fun saved(name: String): String = "Rating saved. $name can see it now."
     fun title(name: String): String = "How was trading with $name?"
     fun rateLabel(name: String): String = "Rate $name"
     fun star(n: Int): String = "$n ${if (n == 1) "star" else "stars"}"
@@ -159,6 +163,34 @@ data class ReviewCardState(
     /** ReviewCard.tsx `phrases`: the good ones for [rated], then the bad ones (board order). */
     val phrases: List<String> get() = goodPhrases(rated) + BAD_PHRASES
     val canSubmit: Boolean get() = stars != null && !busy
+
+    fun withStars(n: Int): ReviewCardState = copy(stars = n.coerceIn(1, STAR_MAX))
+
+    /** A phrase of this card's side toggled; any other phrase changes nothing. */
+    fun toggled(p: String): ReviewCardState = if (p !in phrases) this else copy(picked = if (p in picked) picked - p else picked + p)
+
+    /** One line (P5-A6): a pasted line break becomes a space; at most [REVIEW_NOTE_MAX] characters. */
+    fun withNote(text: String): ReviewCardState = copy(note = text.replace(Regex("[\\r\\n]+"), " ").take(REVIEW_NOTE_MAX))
+
+    /** Submit rating's body: the stars, the phrases in the board's order, the trimmed note when not blank; null without a star. */
+    fun ratedInput(): ReviewInput.Rated? = stars?.let { n -> ReviewInput.Rated(n, phrases.filter { it in picked }, note.trim().ifEmpty { null }) }
+}
+
+/** ReviewCard `send`'s refusal line: the server's personal-details check, else the plain failure. */
+fun reviewErrorWords(e: Throwable): String =
+    if (e is X2fApiException && e.error.code == "note-personal-details") ReviewCopy.PERSONAL_DETAILS else ReviewCopy.FAILED
+
+/** What the rating card's controls call (the rate-first sheet's flow and a finished trade's [TradeReviewFlow]). */
+interface ReviewCardActions {
+    fun setStars(n: Int)
+    fun togglePhrase(p: String)
+    fun setNote(text: String)
+    /** Submit rating. */
+    fun submit()
+    /** Neutral, skip details: `{neutral:true}` and nothing else. */
+    fun neutral()
+    /** Skip review on the card. */
+    fun skipCard()
 }
 
 data class RateFirstState(
@@ -187,7 +219,7 @@ class RateFirstFlow(
     private val api: ReviewApi,
     parent: CoroutineScope,
     private val onCleared: (RateFirstCleared) -> Unit,
-) {
+) : ReviewCardActions {
     private val scope = CoroutineScope(parent.coroutineContext + Job(parent.coroutineContext[Job]))
     private val _state = MutableStateFlow(RateFirstState())
     val state: StateFlow<RateFirstState> = _state.asStateFlow()
@@ -257,33 +289,29 @@ class RateFirstFlow(
         return s.card?.takeIf { it.code == current.code && s.rated?.first == current.code && s.rated.second != null }
     }
 
-    fun setStars(n: Int) = editCard { it.copy(stars = n.coerceIn(1, STAR_MAX)) }
+    override fun setStars(n: Int) = editCard { it.withStars(n) }
 
-    fun togglePhrase(p: String) = editCard { c -> if (p !in c.phrases) c else c.copy(picked = if (p in c.picked) c.picked - p else c.picked + p) }
+    override fun togglePhrase(p: String) = editCard { it.toggled(p) }
 
-    /** One line (P5-A6): a pasted line break becomes a space; at most [REVIEW_NOTE_MAX] characters. */
-    fun setNote(text: String) = editCard { it.copy(note = text.replace(Regex("[\\r\\n]+"), " ").take(REVIEW_NOTE_MAX)) }
+    override fun setNote(text: String) = editCard { it.withNote(text) }
 
     private fun editCard(f: (ReviewCardState) -> ReviewCardState) {
         _state.update { s -> s.card?.let { s.copy(card = f(it)) } ?: s }
     }
 
     /** Submit rating: the stars, the phrases in the board's order, the trimmed note when not blank. */
-    fun submit() {
+    override fun submit() {
         val c = shownCard() ?: return
-        val stars = c.stars ?: return
-        val line = c.note.trim()
-        send(c, ReviewOutcome.Rated) { api.review(c.code, ReviewInput.Rated(stars, c.phrases.filter { it in c.picked }, line.ifEmpty { null })) }
+        val input = c.ratedInput() ?: return
+        send(c, ReviewOutcome.Rated) { api.review(c.code, input) }
     }
 
-    /** Neutral, skip details: `{neutral:true}` and nothing else. */
-    fun neutral() {
+    override fun neutral() {
         val c = shownCard() ?: return
         send(c, ReviewOutcome.Neutral) { api.review(c.code, ReviewInput.Neutral) }
     }
 
-    /** Skip review on the card. */
-    fun skipCard() {
+    override fun skipCard() {
         val c = shownCard() ?: return
         send(c, ReviewOutcome.Skipped) { api.skip(c.code) }
     }
@@ -302,8 +330,7 @@ class RateFirstFlow(
                     finished(ReviewOutcome.Gone)
                     return@launch
                 }
-                val words = if (e is X2fApiException && e.error.code == "note-personal-details") ReviewCopy.PERSONAL_DETAILS else ReviewCopy.FAILED
-                editCard { it.copy(busy = false, error = words) }
+                editCard { it.copy(busy = false, error = reviewErrorWords(e)) }
                 return@launch
             }
             finished(outcome)

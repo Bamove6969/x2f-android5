@@ -368,21 +368,48 @@ class TradeCancelRulesTest {
     }
 
     @Test
-    fun tradesAppliedFromManyThreadsAtOnceStartOnePollPerKey() = runBlocking {
+    fun aTradeAppliedWhileAnotherStartsThePollWaitsAndStartsNoSecondPoll() = runBlocking {
         // Each poll asks once and stops (4xx), so the number of asks is the number of polls started.
         val p = Poll(listOf(HttpStatusCode.Forbidden to """{"error":"not-participant"}"""))
         val f = flow(p)
-        val rounds = 40
-        val threads = 8
-        for (round in 1..rounds) {
-            f.stop()
-            val barrier = java.util.concurrent.CyclicBarrier(threads)
-            val workers = (1..threads).map { Thread { barrier.await(); f.onTrade(refunded) }.apply { start() } }
-            workers.forEach { it.join(30_000) }
-            until("round $round asked") { p.asked.size >= round }
-        }
+        // The first caller is held between its key check and setting the key; a second caller for the same trade
+        // comes in meanwhile.
+        val held = java.util.concurrent.CountDownLatch(1)
+        val go = java.util.concurrent.CountDownLatch(1)
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        f.pollStartGate = { if (first.getAndSet(false)) { held.countDown(); go.await(20, java.util.concurrent.TimeUnit.SECONDS) } }
+        val a = Thread { f.onTrade(refunded) }.apply { start() }
+        assertTrue(held.await(20, java.util.concurrent.TimeUnit.SECONDS))
+        val b = Thread { f.onTrade(refunded) }.apply { start() }
+        // The second caller waits for the first (blocked on the lock), never passing the key check on its own.
+        until("the second caller waits or is through") { b.state == Thread.State.BLOCKED || b.state == Thread.State.TERMINATED }
+        assertEquals(Thread.State.BLOCKED, b.state)
+        go.countDown()
+        a.join(20_000)
+        b.join(20_000)
+        until("asked") { p.asked.size == 1 }
         delay(100)
-        assertEquals(rounds, p.asked.size)
+        assertEquals(1, p.asked.size)
+        f.stop()
+    }
+
+    @Test
+    fun aCancelledPollsLateAnswerIsDropped() = runBlocking {
+        // The first tx's answer is held once it arrived; meanwhile a new refund starts its own poll (refused: nothing set).
+        val p = Poll(listOf(HttpStatusCode.OK to """{"confirmations":4,"target":10}""", HttpStatusCode.Forbidden to """{"error":"not-participant"}"""))
+        val f = flow(p)
+        val held = java.util.concurrent.CountDownLatch(1)
+        val go = java.util.concurrent.CountDownLatch(1)
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        f.pollAnswerGate = { if (first.getAndSet(false)) { held.countDown(); go.await(20, java.util.concurrent.TimeUnit.SECONDS) } }
+        f.onTrade(refunded)
+        assertTrue(held.await(20, java.util.concurrent.TimeUnit.SECONDS))
+        f.onTrade(t(role = "seller", state = "refunded", settling = "buyer-cancel", txHash = "bb"))
+        until("asked for the new tx") { p.asked.size == 2 }
+        go.countDown()
+        delay(200)
+        // The old tx's count never lands on the new refund.
+        assertNull(p.state.confirmations)
         f.stop()
     }
 
