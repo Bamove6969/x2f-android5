@@ -153,6 +153,12 @@ data class EscrowRunRecord(
      */
     val releaseRebindRefused: Boolean = false,
     /**
+     * Web EscrowRecord `restored` (Plan 6 Task 18): this record came from a backup (core/escrow/EscrowBackup.kt
+     * restoreInto) and has not run on this device yet. The runtime's first start makes it safe to resume
+     * (restoredForRun: a fresh export/import round before any build or co-sign, R26), then clears it.
+     */
+    val restored: Boolean = false,
+    /**
      * Web EscrowRecord `chatPrepared` (gap 9): this device registered its identity for the trade's chat (or found nothing
      * left to do), so a resume does not ask again (runtime `prepareChat`).
      */

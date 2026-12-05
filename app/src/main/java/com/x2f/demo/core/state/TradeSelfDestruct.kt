@@ -56,13 +56,25 @@ fun roomIntegrityFailed(s: LiveTradeUiState): Boolean {
 /**
  * Review N1: in run mode the purge waits for the escrow run's integrity verdict. Without a run here ([noRunHere]: the
  * source found none) there is nothing to wait for; with one, the verdict is in once the run is past verifying the
- * participants (or stopped). Until then the room counts as broken for the purge.
+ * participants. Until then the room counts as broken for the purge.
+ *
+ * Review F2: an ERROR replaces the phase the run had reached (LiveEscrowRuntime `fail`), so it is a verdict only when
+ * this room saw the run past verifying first ([pastVerifying], [passedVerification]). An ERROR while registering or
+ * verifying, or one a stopped record shows at start, never verified anything: no purge. (The mismatch errors break the
+ * room anyway, [roomIntegrityFailed].)
  */
-fun integrityVerdictReady(runMode: Boolean, noRunHere: Boolean, run: EscrowRunView?): Boolean = when {
+fun integrityVerdictReady(runMode: Boolean, noRunHere: Boolean, run: EscrowRunView?, passedVerification: Boolean): Boolean = when {
     !runMode || noRunHere -> true
     run == null -> false
+    run.phase == EscrowRunPhase.ERROR -> passedVerification
     else -> run.phase !in VERDICT_PENDING
 }
+
+/**
+ * The run reached a phase that LiveEscrowRuntime sets only after the attestation verified (SETTING_UP onward: READY,
+ * SIGNING, DONE and SETTLED_WITHOUT_DEVICE all need the derived escrow address).
+ */
+fun pastVerifying(phase: EscrowRunPhase): Boolean = phase != EscrowRunPhase.ERROR && phase !in VERDICT_PENDING
 
 private val VERDICT_PENDING = setOf(EscrowRunPhase.IDLE, EscrowRunPhase.REGISTERING, EscrowRunPhase.VERIFYING)
 
