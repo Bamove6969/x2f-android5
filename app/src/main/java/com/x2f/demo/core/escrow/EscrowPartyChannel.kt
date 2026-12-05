@@ -155,6 +155,8 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
             listener: PartyListener = object : PartyListener {},
             resendMs: Long = 3000,
             resendMaxMs: Long = 60_000,
+            /** The saved session may open from its keys alone (a restored trade: EscrowParty.keysOnlyResume). */
+            keysOnlyResume: Boolean = false,
         ): EscrowPartyChannel {
             require(attestation.context == AttestationContext.TRADE && attestation.terms != null) { "party: not a trade attestation" }
             require(attestation.role == ChatRole.BUYER || attestation.role == ChatRole.SELLER) { "party: a trader's party" }
@@ -173,7 +175,7 @@ class EscrowPartyChannel private constructor(private val transport: EscrowTransp
                 listener = listener,
                 resendMs = resendMs,
                 resendMaxMs = resendMaxMs,
-            )
+            ).also { it.keysOnlyResume = keysOnlyResume }
             return c
         }
     }

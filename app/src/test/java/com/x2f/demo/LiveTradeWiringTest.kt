@@ -28,6 +28,12 @@ import com.x2f.demo.core.state.LiveChatUnavailableException
 import com.x2f.demo.core.state.LiveTradeConfig
 import com.x2f.demo.core.state.LiveTradeEventSource
 import com.x2f.demo.core.state.LiveTradeGraph
+import com.x2f.demo.core.state.LiveAuthPhase
+import com.x2f.demo.core.state.LiveRoomOpen
+import com.x2f.demo.core.network.AccountMeDto
+import kotlinx.serialization.json.Json
+import com.x2f.demo.core.state.MemberActs
+import com.x2f.demo.core.state.MemberRoomScreen
 import com.x2f.demo.core.state.LiveTradeViewModel
 import com.x2f.demo.core.state.ReleaseGate
 import com.x2f.demo.core.state.UnavailableLiveChatCodec
@@ -356,6 +362,9 @@ class LiveTradeWiringTest {
             val json = Headers.build { append(HttpHeaders.ContentType, "application/json") }
             when {
                 path == "/v1/trades/$CODE" -> respond(tradeJson, HttpStatusCode.OK, json)
+                path == "/v1/trades/$OTHER" -> respond(tradeJson.replace(CODE, OTHER), HttpStatusCode.OK, json)
+                path == "/v1/team/me" ->
+                    respond("""{"name":"Sam","groups":[{"id":"trades","boxes":[{"id":"trades-escrow-keys","ready":true},{"id":"trades-release","ready":true}]}]}""", HttpStatusCode.OK, json)
                 path == "/v1/trades/$CODE/ruling-statement" ->
                     rulingJson?.let { respond(it, HttpStatusCode.OK, json) } ?: respond("", HttpStatusCode.NoContent)
                 path == "/v1/trades/$CODE/chat" -> respond("""{"chat":"chat1","role":"buyer"}""", HttpStatusCode.OK, json)
@@ -436,6 +445,92 @@ class LiveTradeWiringTest {
         await(vm, "prompt gone") { !vm.state.value.promptPayoutConfirmation }
         // Still no signed terms on this device: release stays blocked.
         assertEquals(ReleaseGate.Blocked("no-settlement-facts"), vm.state.value.releaseGate)
+    }
+
+    @Test
+    fun openRoom_withoutAFullOwnerSession_neverReachesTheOwnersRoomOrTheEscrow() {
+        run { store.put(record()) } // this device's record for the trade: the owner's room would open its escrow
+        for (phase in NO_SESSION_PHASES + LiveAuthPhase.Unknown) {
+            synchronized(requests) { requests.clear() }
+            streamStarts = 0
+            var wallets = 0
+            var scopes = 0
+            val g = LiveTradeGraph(
+                api = api(), events = fakeEvents, escrow = source, chatCodec = UnavailableLiveChatCodec, config = CONFIG, payoutPins = pins,
+                walletFactory = { wallets++; selectEscrowWalletEngine(WalletEngineMode.NATIVE_MONERO_JNI) },
+                startStream = { streamStarts++ },
+                newRoomScope = { scopes++; CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Unconfined) },
+            )
+            val open = g.openRoom(CODE, phase)
+            assertEquals("$phase", if (phase == LiveAuthPhase.Unknown) LiveRoomOpen.Wait else LiveRoomOpen.None, open)
+            runBlocking { delay(50) }
+            assertEquals("$phase: no request", emptyList<Pair<HttpMethod, String>>(), synchronized(requests) { requests.toList() })
+            assertEquals("$phase: no wallet", 0, wallets)
+            assertEquals("$phase: no room scope (no room, no stored-record retry)", 0, scopes)
+            assertEquals("$phase: no stream", 0, streamStarts)
+            g.close()
+        }
+        // The two full sessions: a member's gets the member room only, an owner's the owner's room.
+        val g = graph()
+        val member = g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct", member = Json.parseToJsonElement("""{"name":"Sam"}"""))))
+        assertTrue(member is LiveRoomOpen.Member)
+        assertTrue(g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))) is LiveRoomOpen.Owner)
+        g.close()
+    }
+
+    @Test
+    fun memberRoomFor_readsTheTradeAndTheBoxesOnly_andNeverTheEscrow() {
+        run { store.put(record()) } // even with this device's record for the trade, the member room never looks
+        var wallets = 0
+        val g = LiveTradeGraph(
+            api = api(), events = fakeEvents, escrow = source, chatCodec = UnavailableLiveChatCodec, config = CONFIG, payoutPins = pins,
+            walletFactory = { wallets++; selectEscrowWalletEngine(WalletEngineMode.NATIVE_MONERO_JNI) },
+            startStream = { streamStarts++ },
+            newRoomScope = { CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Unconfined) },
+        )
+        val m = g.memberRoomFor("abcd-efgh-jkmn-pqrs")
+        assertSame(m, g.memberRoomFor(CODE))
+        assertEquals(CODE, m.tradeCode)
+        runBlocking { withTimeout(5_000) { while (m.state.value.boxes == null || m.screen !is MemberRoomScreen.Ready) delay(10) } }
+        assertEquals(1, streamStarts)
+        assertEquals(MemberActs(release = true, keys = true), m.state.value.acts)
+        assertEquals(setOf("/v1/trades/$CODE", "/v1/team/me"), synchronized(requests) { requests.map { it.second }.toSet() })
+        assertEquals(0, wallets)
+        // Another trade: a new member room; the first stops following the stream.
+        val other = g.memberRoomFor(OTHER)
+        assertTrue(other !== m)
+        val before = synchronized(requests) { requests.count { it.second == "/v1/trades/$CODE" } }
+        fakeEvents.resync.value = X2fStreamSignal.Resync(reconnect = true, connection = 77)
+        runBlocking { delay(100) }
+        assertEquals(before, synchronized(requests) { requests.count { it.second == "/v1/trades/$CODE" } })
+        // The owner's room and the member's never run together.
+        val owner = g.roomFor(CODE)
+        val otherReads = synchronized(requests) { requests.count { it.second == "/v1/trades/$OTHER" } }
+        fakeEvents.resync.value = X2fStreamSignal.Resync(reconnect = true, connection = 78)
+        runBlocking { delay(100) }
+        assertEquals(otherReads, synchronized(requests) { requests.count { it.second == "/v1/trades/$OTHER" } })
+        val back = g.memberRoomFor(CODE)
+        assertTrue(back !== m)
+        await(owner, "owner room loaded") { owner.state.value.trade != null }
+        val ownerReads = synchronized(requests) { requests.count { it.second == "/v1/trades/$CODE" } }
+        runBlocking { withTimeout(5_000) { while (back.screen !is MemberRoomScreen.Ready) delay(10) } }
+        val afterBack = synchronized(requests) { requests.count { it.second == "/v1/trades/$CODE" } }
+        fakeEvents.resync.value = X2fStreamSignal.Resync(reconnect = true, connection = 79)
+        runBlocking { delay(100) }
+        // Only the member room read again: the owner's stopped when the member's opened.
+        assertEquals(afterBack + 1, synchronized(requests) { requests.count { it.second == "/v1/trades/$CODE" } })
+        assertTrue(ownerReads <= afterBack)
+        g.close()
+        try {
+            g.memberRoomFor(CODE)
+            fail("closed graph")
+        } catch (_: IllegalStateException) {
+        }
+        try {
+            graph().memberRoomFor("X2F-1001-NW")
+            fail("demo code")
+        } catch (_: IllegalArgumentException) {
+        }
     }
 
     @Test
