@@ -337,6 +337,8 @@ data class EscrowRunView(
     val sellerFunding: SellerFundingFacts? = null,
     /** The run's verified ruling pays this device's own address: its last 4 characters (else null). */
     val rulingPaysOwnEnd: String? = null,
+    /** The after-refund ruling in force as this device verified it (either role); null when none is. */
+    val afterRefundRuling: VerifiedAfterRefund? = null,
 ) {
     override fun toString(): String =
         "EscrowRunView(phase=$phase, error=$error, refusal=$refusal, ready=${escrowAddress != null}, instructionsMismatch=$instructionsMismatch)"
@@ -345,7 +347,7 @@ data class EscrowRunView(
         fun of(s: EscrowRunStatus) = EscrowRunView(
             s.phase, s.error, s.retryable, s.refusal, s.escrowAddress, s.receivedAtomic, s.confirmedAtomic, s.amountAtomic, s.fiatCents,
             s.paidRecorded, s.intentKind, s.handedOff, s.rulingWinner, s.paymentInstructions, s.instructionsMismatch, s.restitution,
-            s.sellerFunding, s.rulingPaysOwnEnd,
+            s.sellerFunding, s.rulingPaysOwnEnd, s.afterRefundRuling,
         )
     }
 }

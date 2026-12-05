@@ -231,6 +231,13 @@ data class EscrowRunStatus(
      * seller's attested lien recovery and owed fee, set with [escrowAddress]; null for the buyer and before then.
      */
     val sellerFunding: SellerFundingFacts? = null,
+    /**
+     * The after-refund ruling in force as this device verified it (either role, Android): the outcome and round of the
+     * moderation service's signed after-refund statement, verified here against the pinned key, this trade, this
+     * device's own accepted amount and the attested buyer payout, and never of a round below the highest verified here.
+     * Null: none verified (none served, refused, a lower round, or the amount or payout it was checked against changed).
+     */
+    val afterRefundRuling: VerifiedAfterRefund? = null,
 ) {
     /** Web EscrowStatus `paymentInstructions`: the text only when it is the attested one. */
     val paymentInstructions: String? get() = instructions?.takeIf { it.ok }?.text
@@ -244,6 +251,14 @@ data class EscrowRunStatus(
 /** Web EscrowStatus `restitution`. [toString] shows neither the address nor the amount. */
 data class Restitution(val address: String, val amountAtomic: BigInteger) {
     override fun toString(): String = "Restitution(<redacted>)"
+}
+
+/**
+ * An after-refund ruling verified on this device: its outcome (AFTER_REFUND_OUTCOMES), round, and the XMR amount the
+ * signed statement names (checked equal to this device's own accepted amount). [toString] leaves the amount out.
+ */
+data class VerifiedAfterRefund(val outcome: String, val round: Int, val amountAtomic: BigInteger) {
+    override fun toString(): String = "VerifiedAfterRefund(outcome=$outcome, round=$round)"
 }
 
 /**
@@ -478,6 +493,8 @@ class TradeEscrowRun internal constructor(
     /** Web afterRefund / afterRefundAskedAt: the pay form's target, only while a statement verified here (seller). */
     @Volatile private var afterRefund: Restitution? = null
     @Volatile private var afterRefundAskedAt: Long? = null
+    /** The verified after-refund ruling in force (either role), with the amount and payout it was verified against. */
+    @Volatile private var afterRefundVerified: Pair<VerifiedAfterRefund, Restitution>? = null
     @Volatile private var refusal: String? = null
     /** Web priorHanded: resumePrior handed the saved prior release to this run's party (once per run). */
     @Volatile private var priorHanded = false
@@ -946,7 +963,8 @@ class TradeEscrowRun internal constructor(
             if (v.state !in CLOSED) return
         }
         // Web tick: before any early return but the open view's recheck above, so also while a closed trade is rechecked.
-        if (role == ChatRole.SELLER && (v.state in CLOSED || v.state == "disputed")) loadAfterRefund()
+        // Android: both roles verify the statement (the API serves it to either participant); only the seller's pays.
+        if (v.state in CLOSED || v.state == "disputed") loadAfterRefund()
         val f = try {
             c.funds()
         } catch (e: CancellationException) {
@@ -1109,10 +1127,12 @@ class TradeEscrowRun internal constructor(
     }
 
     /**
-     * Web loadAfterRefund (review p4t22 M2; seller, trade closed or disputed): the moderation service's signed
-     * after-refund statement, verified here against the pinned key, this trade, this device's own accepted amount and
-     * the attested buyer payout. Only a `seller-sends-xmr` of the highest round verified here shows the pay form.
-     * Asked at most once per rulingPollMs; any failure leaves no form.
+     * Web loadAfterRefund (review p4t22 M2; trade closed or disputed): the moderation service's signed after-refund
+     * statement, verified here against the pinned key, this trade, this device's own accepted amount and the attested
+     * buyer payout. Only a `seller-sends-xmr` of the highest round verified here shows the pay form (seller).
+     * Android also runs it for the buyer, and keeps any outcome of the highest round verified here
+     * ([EscrowRunStatus.afterRefundRuling]), so the ruling card can show it. Asked at most once per rulingPollMs; a
+     * failed read keeps what was verified before, anything else verified nothing leaves neither.
      */
     private suspend fun loadAfterRefund() {
         val t = deps.now()
@@ -1130,6 +1150,7 @@ class TradeEscrowRun internal constructor(
         val buyerPayout = attested?.terms?.buyerPayout
         if (got == null || buyerPayout == null || amount == null) {
             afterRefund = null
+            afterRefundVerified = null
             return
         }
         val check = verifyAfterRefundStatement(got.statement, got.sig, deps.modSigningPublicHex, code, amount, buyerPayout)
@@ -1138,9 +1159,10 @@ class TradeEscrowRun internal constructor(
             persist()
             if (halted) return
         }
-        val pays = check is AfterRefundStatementCheck.Ok && check.statement.outcome == "seller-sends-xmr" &&
-            check.statement.round >= (current().afterRefundRound ?: 0)
+        val inForce = (check as? AfterRefundStatementCheck.Ok)?.statement?.takeIf { it.round >= (current().afterRefundRound ?: 0) }
+        val pays = inForce?.outcome == "seller-sends-xmr"
         afterRefund = if (pays) Restitution(buyerPayout, amount) else null
+        afterRefundVerified = inForce?.let { VerifiedAfterRefund(it.outcome, it.round, amount) to Restitution(buyerPayout, amount) }
     }
 
     // ── after the close: the settled-without-device proof (web afterClose, settled.ts) ──
@@ -1895,6 +1917,17 @@ class TradeEscrowRun internal constructor(
         return r.takeIf { role == ChatRole.SELLER && it.amountAtomic == amount && it.address == payout }
     }
 
+    /**
+     * [EscrowRunStatus.afterRefundRuling]: only while the amount and payout it was verified against are still this
+     * device's own accepted amount and the attested buyer payout (as [restitutionNow]).
+     */
+    private fun afterRefundRulingNow(): VerifiedAfterRefund? {
+        val (ruling, against) = afterRefundVerified ?: return null
+        val payout = attested?.terms?.buyerPayout ?: return null
+        val amount = deviceAcceptedAmount() ?: return null
+        return ruling.takeIf { against.amountAtomic == amount && against.address == payout }
+    }
+
     private fun refresh() {
         val v = view
         val r = current()
@@ -1919,6 +1952,7 @@ class TradeEscrowRun internal constructor(
                 rulingPaysOwnEnd = ruling?.takeIf { confirmed.ownAddress in it.paysTo }?.let { confirmed.ownAddress.takeLast(4) },
                 instructions = instructions,
                 restitution = restitutionNow(),
+                afterRefundRuling = afterRefundRulingNow(),
             )
         }
         val s = saved

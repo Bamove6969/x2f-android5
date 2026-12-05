@@ -223,14 +223,18 @@ object DisputeRoomRules {
     /** The ruling card's words for this side (rules.ts `RulingCopy`). */
     data class RulingCopy(val label: String, val title: String, val sent: Boolean, val footer: String)
 
-    /** rules.ts `rulingCopy`, without the destination (Android takes it from this device: [RulingTrust.Shown]). */
-    fun rulingCopy(d: DisputeViewDto, trade: TradeViewDto): RulingCopy {
+    /**
+     * rules.ts `rulingCopy`, without the destination (Android takes it from this device: [RulingTrust.Shown]). A
+     * `seller-sends-xmr` names [verifiedAmountAtomic] (the verified after-refund statement's), never the API's
+     * `amountAtomic`; with none, no amount at all.
+     */
+    fun rulingCopy(d: DisputeViewDto, trade: TradeViewDto, verifiedAmountAtomic: BigInteger? = null): RulingCopy {
         val r = d.ruling ?: throw IllegalArgumentException("no ruling")
         val me = trade.role
         val other = nameOf(trade)
         val amount = BigInteger(trade.amountAtomic)
         val extra = if (me == "seller") sellerExtraOf(trade) else BigInteger.ZERO
-        val exact = "${formatXmrExact(amount)} XMR"
+        val exact = verifiedAmountAtomic?.let { "${formatXmrExact(it)} XMR" } ?: "the XMR" // COPY-UNSIGNED (none verified)
         val paidOut = "${formatXmr(paidOutAtomic(r.outcome, amount, trade.poster, extra))} XMR"
         val (label, title) = when (r.outcome) {
             "release-to-buyer" -> "Ruling: release to the buyer" to (if (me == "buyer") "$paidOut goes to you" else "$paidOut goes to $other")
@@ -282,14 +286,17 @@ object DisputeRoomRules {
         val paysThisDevice: Boolean = false,
         /** The last 4 characters of this device's own payout or refund address, when known. */
         val ownAddressEnd: String? = null,
-        /** An after-refund `seller-sends-xmr` statement verified here for the seller (the run's `restitution`). */
-        val sellerRestitution: Boolean = false,
+        /** The after-refund ruling in force as this device verified it (the run's `afterRefundRuling`), either role. */
+        val afterRefund: VerifiedAfterRefund? = null,
     )
 
     /** Whether the ruling card may show the API's outcome. */
     sealed interface RulingTrust {
-        /** Verified: the outcome shows; [destinationEnd] is this device's own address ending, for the side it pays. */
-        data class Shown(val destinationEnd: String?) : RulingTrust
+        /**
+         * Verified: the outcome shows; [destinationEnd] is this device's own address ending, for the side it pays;
+         * [verifiedAmountAtomic] the XMR a verified after-refund statement names (the card shows it, never the API's).
+         */
+        data class Shown(val destinationEnd: String?, val verifiedAmountAtomic: BigInteger? = null) : RulingTrust
 
         /** No statement verified yet (none served, or this device cannot check it): the outcome is not shown. */
         data object Pending : RulingTrust
@@ -303,16 +310,20 @@ object DisputeRoomRules {
      * - An escrow outcome (not after a refund): the verified winner must be the side the outcome pays. Rounds 1 and 2
      *   (an appeal that upholds keeps the winner; one that overturns cannot be verified, since the moderation service
      *   signs only the ruling that pays).
-     * - An after-refund outcome: only the seller's `seller-sends-xmr`, verified by the escrow run (`restitution`).
-     *   Every other after-refund outcome has no on-device check yet, so it stays [RulingTrust.Pending].
+     * - An after-refund outcome (any of the three, either role): the escrow run's verified after-refund statement must
+     *   be of the API ruling's round and name its outcome. Every after-refund round is signed, so a round 2 that
+     *   overrules round 1 is verified too. A verified statement of a later round than the API's ruling, or of the same
+     *   round with another outcome, refuses it; none yet, or only an earlier round, stays [RulingTrust.Pending].
      * An outcome of the wrong kind for the dispute is refused.
      */
     fun rulingTrust(d: DisputeViewDto, role: String, v: VerifiedFacts): RulingTrust {
         val r = d.ruling ?: return RulingTrust.Pending
         if (d.afterRefund) {
             if (r.outcome in ESCROW_OUTCOMES) return RulingTrust.Refused("wrong-kind")
-            if (r.outcome == "seller-sends-xmr" && role == "seller" && v.sellerRestitution) return RulingTrust.Shown(null)
-            return RulingTrust.Pending
+            val a = v.afterRefund ?: return RulingTrust.Pending
+            if (a.round < r.round) return RulingTrust.Pending
+            if (a.round > r.round || a.outcome != r.outcome) return RulingTrust.Refused("outcome-differs")
+            return RulingTrust.Shown(null, a.amountAtomic)
         }
         val pays = paidSide(r.outcome) ?: return RulingTrust.Refused("wrong-kind")
         // A refusal by this device's own check wins over any winner recorded before it.

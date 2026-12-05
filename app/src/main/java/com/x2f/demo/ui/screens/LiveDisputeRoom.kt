@@ -231,7 +231,7 @@ private fun DisputeRulingCard(
             Text("${r.moderatorName} · $at", fontSize = 12.sp, color = x2f.inkMuted)
         }
         if (trust is RulingTrust.Shown) {
-            val copy = DisputeRoomRules.rulingCopy(d, trade)
+            val copy = DisputeRoomRules.rulingCopy(d, trade, trust.verifiedAmountAtomic)
             Text(copy.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = x2f.mod)
             Text(copy.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = x2f.ink)
             trust.destinationEnd?.let { Text(DisputeRoomRules.destinationLine(copy.sent, it), fontSize = 14.sp, color = x2f.inkMuted) }

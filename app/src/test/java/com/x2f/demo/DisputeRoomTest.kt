@@ -25,6 +25,7 @@ import com.x2f.demo.core.state.LiveTradeUiState
 import com.x2f.demo.core.state.Restitution
 import com.x2f.demo.core.state.RulingCheck
 import com.x2f.demo.core.state.RulingSummary
+import com.x2f.demo.core.state.VerifiedAfterRefund
 import com.x2f.demo.core.state.verifiedFactsOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -48,6 +49,8 @@ import java.time.Instant
  * appeal call ([LiveDisputeRoom]).
  */
 class DisputeRoomTest {
+    private val AR_AMOUNT = BigInteger("1234500000000")
+
 
     @get:Rule
     val timeout: Timeout = Timeout.seconds(30)
@@ -253,8 +256,14 @@ class DisputeRoomTest {
         // The seller's own lien extra comes back to the seller and only the seller is told.
         assertEquals("1.010000 XMR goes to sam", copy("refund-to-seller", "buyer", lien = "7000000000").title)
         assertEquals("1.010007 XMR goes to you", copy("refund-to-seller", "seller", lien = "7000000").title)
-        assertEquals("You must send sam 1.000000 XMR", copy("seller-sends-xmr", "seller").title)
-        assertEquals("sam must send you 1.000000 XMR", copy("seller-sends-xmr", "buyer").title)
+        // seller-sends-xmr names only the verified statement's amount; the API's amount (1 XMR here) never shows.
+        fun sends(role: String, verified: BigInteger?) =
+            DisputeRoomRules.rulingCopy(dispute(status = "ruled", afterRefund = true, ruling = ruling("seller-sends-xmr")), trade(role = role), verified).title
+        assertEquals("You must send sam 0.250000 XMR", sends("seller", BigInteger("250000000000")))
+        assertEquals("sam must send you 0.250000 XMR", sends("buyer", BigInteger("250000000000")))
+        assertEquals("You must send sam the XMR", sends("seller", null))
+        assertEquals("sam must send you the XMR", sends("buyer", null))
+        assertFalse(sends("buyer", null).contains("1.000000"))
         assertEquals("You must return sam's payment", copy("seller-returns-fiat", "seller").title)
         assertEquals("sam must return your payment", copy("seller-returns-fiat", "buyer").title)
         assertEquals("Nothing more happens in this trade", copy("no-action", "buyer").title)
@@ -313,14 +322,34 @@ class DisputeRoomTest {
     }
 
     @Test
-    fun anAfterRefundOutcomeShowsOnlyForTheSellersVerifiedRestitution() {
+    fun anAfterRefundOutcomeShowsOnlyWhenThisDeviceVerifiedItsRoundAndOutcome() {
         val sends = dispute(status = "ruled", afterRefund = true, ruling = ruling("seller-sends-xmr"))
-        assertEquals(RulingTrust.Shown(null), DisputeRoomRules.rulingTrust(sends, "seller", VerifiedFacts(sellerRestitution = true)))
-        assertEquals(RulingTrust.Pending, DisputeRoomRules.rulingTrust(sends, "seller", VerifiedFacts()))
-        assertEquals(RulingTrust.Pending, DisputeRoomRules.rulingTrust(sends, "buyer", VerifiedFacts(sellerRestitution = true)))
-        assertEquals(RulingTrust.Pending, DisputeRoomRules.rulingTrust(sends.copy(ruling = ruling("no-action")), "seller", VerifiedFacts(sellerRestitution = true)))
+        for (role in listOf("seller", "buyer")) {
+            for (outcome in listOf("seller-sends-xmr", "seller-returns-fiat", "no-action")) {
+                val d = sends.copy(ruling = ruling(outcome))
+                assertEquals(RulingTrust.Shown(null, AR_AMOUNT), DisputeRoomRules.rulingTrust(d, role, VerifiedFacts(afterRefund = VerifiedAfterRefund(outcome, 1, AR_AMOUNT))))
+            }
+            // Nothing verified yet: pending.
+            assertEquals(RulingTrust.Pending, DisputeRoomRules.rulingTrust(sends, role, VerifiedFacts()))
+            // The same round, another outcome: refused.
+            assertEquals(RulingTrust.Refused("outcome-differs"), DisputeRoomRules.rulingTrust(sends, role, VerifiedFacts(afterRefund = VerifiedAfterRefund("no-action", 1, AR_AMOUNT))))
+            // An escrow winner verified for another dispute never stands in for an after-refund statement.
+            assertEquals(RulingTrust.Pending, DisputeRoomRules.rulingTrust(sends, role, VerifiedFacts("buyer", paysThisDevice = true)))
+        }
+        // Round 2 overrules round 1: shown only once round 2 itself verified here.
+        val r2 = dispute(status = "final", afterRefund = true, ruling = ruling("no-action", round = 2))
+        assertEquals(RulingTrust.Shown(null, AR_AMOUNT), DisputeRoomRules.rulingTrust(r2, "buyer", VerifiedFacts(afterRefund = VerifiedAfterRefund("no-action", 2, AR_AMOUNT))))
+        assertEquals(RulingTrust.Pending, DisputeRoomRules.rulingTrust(r2, "buyer", VerifiedFacts(afterRefund = VerifiedAfterRefund("no-action", 1, AR_AMOUNT))))
+        assertEquals(RulingTrust.Pending, DisputeRoomRules.rulingTrust(r2, "seller", VerifiedFacts(afterRefund = VerifiedAfterRefund("seller-sends-xmr", 1, AR_AMOUNT))))
+        // A round-1 ruling the API still shows after this device verified round 2: refused.
+        assertEquals(RulingTrust.Refused("outcome-differs"), DisputeRoomRules.rulingTrust(sends, "seller", VerifiedFacts(afterRefund = VerifiedAfterRefund("seller-sends-xmr", 2, AR_AMOUNT))))
         assertEquals(RulingTrust.Refused("wrong-kind"), DisputeRoomRules.rulingTrust(sends.copy(ruling = ruling("release-to-buyer")), "buyer", VerifiedFacts("buyer")))
+        assertEquals(RulingTrust.Refused("wrong-kind"), DisputeRoomRules.rulingTrust(sends.copy(ruling = ruling("refund-to-seller")), "seller", VerifiedFacts(afterRefund = VerifiedAfterRefund("no-action", 1, AR_AMOUNT))))
         assertNull(DisputeRoomRules.trustText(RulingTrust.Shown(null)))
+        // The card's amount is the verified statement's, whatever the API's trade says.
+        val shown = DisputeRoomRules.rulingTrust(sends, "buyer", VerifiedFacts(afterRefund = VerifiedAfterRefund("seller-sends-xmr", 1, AR_AMOUNT))) as RulingTrust.Shown
+        val lying = trade(role = "buyer").copy(amountAtomic = "999000000000000")
+        assertEquals("sam must send you 1.234500 XMR", DisputeRoomRules.rulingCopy(sends, lying, shown.verifiedAmountAtomic).title)
     }
 
     @Test
@@ -328,16 +357,21 @@ class DisputeRoomTest {
         val base = LiveTradeUiState(tradeCode = "c", trade = trade(role = "seller"))
         assertEquals(VerifiedFacts(), verifiedFactsOf(base, null))
         val v = verifiedFactsOf(base.copy(ruling = RulingCheck.Verified(RulingSummary("seller", 1, true))), "abcd")
-        assertEquals(VerifiedFacts("seller", null, true, "abcd", false), v)
+        assertEquals(VerifiedFacts("seller", null, true, "abcd", null), v)
         assertEquals("bad-signature", verifiedFactsOf(base.copy(ruling = RulingCheck.Refused("bad-signature")), null).escrowRefusal)
         val run = EscrowRunView(
             EscrowRunPhase.READY, null, false, null, null, null, null, null, null, false, null, false, "buyer",
             restitution = Restitution("addr", BigInteger.ONE),
+            afterRefundRuling = VerifiedAfterRefund("seller-returns-fiat", 2, AR_AMOUNT),
         )
         val r = verifiedFactsOf(base.copy(escrowRun = run), null)
         assertEquals("buyer", r.escrowWinner)
-        assertTrue(r.sellerRestitution)
-        assertFalse(verifiedFactsOf(base.copy(trade = trade(role = "buyer"), escrowRun = run), null).sellerRestitution)
+        assertEquals(VerifiedAfterRefund("seller-returns-fiat", 2, AR_AMOUNT), r.afterRefund)
+        assertEquals(VerifiedAfterRefund("seller-returns-fiat", 2, AR_AMOUNT), verifiedFactsOf(base.copy(trade = trade(role = "buyer"), escrowRun = run), null).afterRefund)
+        assertNull(verifiedFactsOf(base.copy(escrowRun = run.copy(afterRefundRuling = null)), null).afterRefund)
+        // The run's status carries it through to the view unchanged.
+        val status = com.x2f.demo.core.state.EscrowRunStatus(afterRefundRuling = VerifiedAfterRefund("no-action", 1, AR_AMOUNT))
+        assertEquals(VerifiedAfterRefund("no-action", 1, AR_AMOUNT), EscrowRunView.of(status).afterRefundRuling)
         // Run mode: the run's verified statement pays this device's own confirmed address, so its ending shows.
         val buyerRoom = base.copy(trade = trade(role = "buyer"), escrowRun = run.copy(rulingPaysOwnEnd = "w9Qa"))
         val f = verifiedFactsOf(buyerRoom, "abcd")
