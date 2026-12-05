@@ -478,6 +478,15 @@ class LiveTradeGraph(
      * instance while the code stays the same, a new one for another code. Opening it stops the owner's room, if
      * any, and it never touches the escrow: no run is opened, no record stored, no wallet made.
      */
+    /**
+     * Starts the process's stream (idempotent) without a room: the live `login-approval` event opens the approval
+     * sheet anywhere in the app (LoginApprove.tsx `useLoginApprovals`).
+     */
+    @Synchronized
+    fun startEvents() {
+        if (!closed) startStream()
+    }
+
     @Synchronized
     fun memberRoomFor(tradeCode: String): MemberTradeRoomModel {
         check(!closed) { "closed" }

@@ -217,6 +217,23 @@ class AccountAuthApi internal constructor(private val t: X2fTransport) {
     suspend fun cancelApproval(approvalId: String) =
         t.sendUnit(HttpMethod.Post, listOf("v1", "login", "approval", approvalId, "cancel"))
 
+    /**
+     * `GET /v1/account/approvals` (approval.ts `views`): the open approvals this logged-in device may answer, newest
+     * first. Kept raw: read with [com.x2f.demo.core.state.parseApprovals], which drops anything malformed.
+     */
+    suspend fun approvals(): JsonElement = t.get(listOf("v1", "account", "approvals"), JsonElement.serializer())
+
+    /**
+     * `POST /v1/account/approvals/:id` with exactly `{ choice }`, `{ choice, logOut }` or `{ block: true }`
+     * ([com.x2f.demo.core.state.decisionBody]) → `{ outcome }`. 409 `approval-ended`, 409 `too-many-devices`
+     * `{ sessions }`, 429 `slow-down`.
+     */
+    suspend fun decideApproval(id: String, body: JsonObject): JsonElement =
+        t.send(HttpMethod.Post, listOf("v1", "account", "approvals", id), body, JsonElement.serializer())
+
+    /** `GET /v1/account/security/devices` → `{ oneDevice, maxDevices }` (raw). */
+    suspend fun deviceSettings(): JsonElement = t.get(listOf("v1", "account", "security", "devices"), JsonElement.serializer())
+
     companion object {
         const val RECOVERY_CODE_KIND = "recovery-code"
     }
