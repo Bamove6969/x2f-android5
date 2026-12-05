@@ -1692,6 +1692,9 @@ class LiensApi internal constructor(private val t: X2fTransport) {
     /** `GET /v1/account/liens`. */
     suspend fun list(): AccountLiensDto = t.get(seg("v1", "account", "liens"), AccountLiensDto.serializer())
 
+    /** `GET /v1/account/liens`, as sent: the lien screen reads it strictly (Liens.kt `parseLiens`, refused whole). */
+    suspend fun listRaw(): JsonElement = t.get(seg("v1", "account", "liens"), JsonElement.serializer())
+
     /** `GET /v1/account/liens/preview?offerId&amountAtomic&walletId`. */
     suspend fun preview(offerId: String, amountAtomic: String, walletId: String): LienPreviewDto =
         t.get(

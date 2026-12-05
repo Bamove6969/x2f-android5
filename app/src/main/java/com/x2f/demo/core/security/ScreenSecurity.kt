@@ -44,6 +44,9 @@ val SENSITIVE_ROUTES: Set<DemoRoute> = setOf(
     // Trade backup: key fingerprints, a trade's encrypted backup, and the pasted decrypted one (key shares, the
     // wallet password).
     DemoRoute.ESCROW_BACKUP,
+    // What you owe after a dispute (live liens): the amounts owed and recovered, and the payout wallets' endings the
+    // recovery address is picked from.
+    DemoRoute.LIENS,
     // Not listed on purpose (gap 12): the live TRADER_PROFILE / REVIEWS (what any signed-in trader reads at /u/:name)
     // and LIVE_REVIEW_DISPUTE (my own public review and the reason typed) show no key, code, address or escrow detail.
     // A finished trade's rating card shows inside TRADE_ROOM, which is listed.

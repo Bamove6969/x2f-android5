@@ -33,7 +33,6 @@ class LiveDemoEscrowGuardTest {
             DemoRoute.TRADE_TECH_ISSUE,
             DemoRoute.REFUNDED,
             DemoRoute.REVIEW,
-            DemoRoute.LIENS,
         ).forEach { route ->
             assertEquals(route.name, EscrowRouteGate.BlockedInLiveMode, escrowRouteGateOf(route, liveMode = true))
         }
@@ -58,7 +57,9 @@ class LiveDemoEscrowGuardTest {
     fun liveMode_leavesNonEscrowRoutesAndTheLiveRoomAlone() {
         // TRADE_ROOM has its own live pane (tradeRoomPaneOf); Browse, quotes and the trades list are live.
         assertFalse(DemoRoute.TRADE_ROOM in DEMO_ESCROW_ROUTES)
-        listOf(DemoRoute.TRADE_ROOM, DemoRoute.BROWSE, DemoRoute.OFFER_QUOTE, DemoRoute.MY_TRADES, DemoRoute.SETTINGS)
+        // LIENS is the live lien screen in live mode (gaps row 6), never the fixture balances (MainActivity).
+        assertFalse(DemoRoute.LIENS in DEMO_ESCROW_ROUTES)
+        listOf(DemoRoute.TRADE_ROOM, DemoRoute.BROWSE, DemoRoute.OFFER_QUOTE, DemoRoute.MY_TRADES, DemoRoute.SETTINGS, DemoRoute.LIENS)
             .forEach { route ->
                 assertEquals(route.name, EscrowRouteGate.Show, escrowRouteGateOf(route, liveMode = true))
             }
