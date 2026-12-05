@@ -536,7 +536,15 @@ class LiveTradeWiringTest {
         fakeEvents.resync.value = X2fStreamSignal.Resync(reconnect = true, connection = 77)
         runBlocking { delay(100) }
         assertEquals(before, synchronized(requests) { requests.count { it.second == "/v1/trades/$CODE" } })
-        // The owner's room and the member's never run together.
+        // The owner's room and the member's never run together: on this member's session the owner's is refused;
+        // after a session change (not a member's) it opens, and a member room opened then stops it.
+        try {
+            g.roomFor(CODE)
+            fail("a member's session")
+        } catch (_: com.x2f.demo.core.state.OwnerRoomRefused) {
+        }
+        g.bindSession(LiveSessionKey(true, "https://x2f.example", true, LiveAccount.Known("acct")))
+        assertTrue(g.bindSession(LiveSessionKey(true, "https://x2f.example", true, LiveAccount.Known("owner"))))
         val owner = g.roomFor(CODE)
         val otherReads = synchronized(requests) { requests.count { it.second == "/v1/trades/$OTHER" } }
         fakeEvents.resync.value = X2fStreamSignal.Resync(reconnect = true, connection = 78)
@@ -563,6 +571,48 @@ class LiveTradeWiringTest {
             graph().memberRoomFor("X2F-1001-NW")
             fail("demo code")
         } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    @Test
+    fun roomFor_refusesTheOwnersRoomOnAMembersSession_evenAskedDirectly() {
+        run { store.put(record()) } // this device's record for the trade: the owner's room would open its escrow
+        val member = LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct", member = Json.parseToJsonElement("""{"name":"Sam"}""")))
+        val key = LiveSessionKey(true, "https://x2f.example", true, LiveAccount.Known("acct"))
+        for (how in listOf("roomKind", "memberRoomFor")) {
+            synchronized(requests) { requests.clear() }
+            var wallets = 0
+            val g = LiveTradeGraph(
+                api = api(), events = fakeEvents, escrow = source, chatCodec = UnavailableLiveChatCodec, config = CONFIG, payoutPins = pins,
+                walletFactory = { wallets++; selectEscrowWalletEngine(WalletEngineMode.NATIVE_MONERO_JNI) },
+                startStream = { streamStarts++ },
+                newRoomScope = { CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Unconfined) },
+                confirmedStore = store,
+            )
+            assertFalse(g.bindSession(key))
+            if (how == "roomKind") assertEquals(LiveRoomKind.MEMBER, g.roomKind(member)) else g.memberRoomFor(CODE)
+            // Past roomKind/openRoom: roomFor and the ViewModel factory both refuse, for any code.
+            for (c in listOf(CODE, OTHER)) {
+                try {
+                    g.roomFor(c)
+                    fail("$how: owner's room for $c on a member's session")
+                } catch (_: com.x2f.demo.core.state.OwnerRoomRefused) {
+                }
+            }
+            try {
+                g.factory(CODE).create(LiveTradeViewModel::class.java)
+                fail("$how: the factory's owner room on a member's session")
+            } catch (_: com.x2f.demo.core.state.OwnerRoomRefused) {
+            }
+            // openRoom never meets the refusal: the member room.
+            assertTrue(g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))) is LiveRoomOpen.Member)
+            runBlocking { delay(50) }
+            assertEquals("$how: no wallet", 0, wallets)
+            assertTrue("$how: no escrow call", synchronized(requests) { requests.none { it.second.contains("/chat") || it.second.contains("/ruling") } })
+            // A new session that is not a member's: the owner's room opens again.
+            assertTrue(g.bindSession(key.copy(account = LiveAccount.Known("owner"))))
+            assertTrue(g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "owner"))) is LiveRoomOpen.Owner)
+            g.close()
         }
     }
 
