@@ -36,6 +36,7 @@ import com.x2f.demo.core.state.LiveAuthPhase
 import com.x2f.demo.core.state.LiveRoomOpen
 import kotlinx.serialization.json.Json
 import com.x2f.demo.core.state.MemberActs
+import com.x2f.demo.core.state.MemberHeld
 import com.x2f.demo.core.state.MemberRoomScreen
 import com.x2f.demo.core.state.LiveTradeViewModel
 import com.x2f.demo.core.state.ReleaseGate
@@ -480,6 +481,33 @@ class LiveTradeWiringTest {
         val member = g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct", member = Json.parseToJsonElement("""{"name":"Sam"}"""))))
         assertTrue(member is LiveRoomOpen.Member)
         assertTrue(g.openRoom(CODE, LiveAuthPhase.SignedIn(AccountMeDto(tradeTag = "acct"))) is LiveRoomOpen.Member)
+        g.close()
+    }
+
+    @Test
+    fun memberRoomFor_checksThisDevicesStoreForTheTrade_withoutRunningTheEscrow() {
+        run { store.put(record()) } // this device holds CODE's record, not OTHER's
+        var wallets = 0
+        val g = LiveTradeGraph(
+            api = api(), events = fakeEvents, escrow = source, chatCodec = UnavailableLiveChatCodec, config = CONFIG, payoutPins = pins,
+            walletFactory = { wallets++; selectEscrowWalletEngine(WalletEngineMode.NATIVE_MONERO_JNI) },
+            startStream = { streamStarts++ },
+            newRoomScope = { CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Unconfined) },
+            confirmedStore = store,
+        )
+        val m = g.memberRoomFor(CODE)
+        runBlocking { withTimeout(5_000) { while (m.state.value.held == MemberHeld.CHECKING) delay(10) } }
+        assertEquals(MemberHeld.YES, m.state.value.held)
+        val other = g.memberRoomFor(OTHER)
+        runBlocking { withTimeout(5_000) { while (other.state.value.held == MemberHeld.CHECKING) delay(10) } }
+        assertEquals(MemberHeld.NO, other.state.value.held)
+        runBlocking { delay(50) }
+        assertEquals(0, wallets)
+        assertEquals(setOf("/v1/trades/$CODE", "/v1/trades/$OTHER", "/v1/team/me"), synchronized(requests) { requests.map { it.second }.toSet() })
+        // A graph without a store: the room says no.
+        val bare = graph().memberRoomFor(CODE)
+        runBlocking { withTimeout(5_000) { while (bare.state.value.held == MemberHeld.CHECKING) delay(10) } }
+        assertEquals(MemberHeld.NO, bare.state.value.held)
         g.close()
     }
 

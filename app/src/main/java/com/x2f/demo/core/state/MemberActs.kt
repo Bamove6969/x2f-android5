@@ -1,6 +1,8 @@
 package com.x2f.demo.core.state
 
 import com.x2f.demo.core.network.AccountMeDto
+import com.x2f.demo.core.network.TradeEventRequest
+import com.x2f.demo.core.network.TradeViewDto
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -110,3 +112,71 @@ fun memberOf(me: AccountMeDto): TeamMemberSession? {
     val roles = (m["roles"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty()
     return TeamMemberSession(name, roles)
 }
+
+// ── slice 4: the member's steps ──────────────────────────────────────────────
+
+/** web memberActs.ts `TradeConfirmAction`: the confirm a member's `fund-started` / `release-started` spends. */
+sealed interface TradeConfirmAction : ConfirmAction {
+    val tradeCode: String
+
+    override fun json(): JsonObject = JsonObject(mapOf("kind" to JsonPrimitive(kind), "tradeCode" to JsonPrimitive(tradeCode)))
+
+    /** confirmAction.ts `{ kind: 'fund-trade', tradeCode }`. */
+    data class FundTrade(override val tradeCode: String) : TradeConfirmAction {
+        override val kind = "fund-trade"
+    }
+
+    /** confirmAction.ts `{ kind: 'release-trade', tradeCode }`. */
+    data class ReleaseTrade(override val tradeCode: String) : TradeConfirmAction {
+        override val kind = "release-trade"
+    }
+}
+
+/** confirmAction.ts `describeAction`, the trade kinds (COPY-UNSIGNED there). */
+fun describeTradeConfirm(a: TradeConfirmAction): String = when (a) {
+    is TradeConfirmAction.FundTrade -> "fund the escrow on trade ${a.tradeCode}"
+    is TradeConfirmAction.ReleaseTrade -> "release the coins on trade ${a.tradeCode}"
+}
+
+/** `POST /v1/trades/:code/events` (a seam: tests pass a fake). */
+fun interface TradeEventCall {
+    suspend fun post(code: String, event: TradeEventRequest): TradeViewDto
+}
+
+/**
+ * web memberActs.ts `confirmedEvent`: [type] (`fund-started` or `release-started`) sent once without a token; on
+ * the API's 403 `confirm-required` for [action]'s kind, [prove] (the member's own passkey, security key or PGP key)
+ * earns the token and the event goes again with it ([withConfirm]: never a loop, never another action's proof).
+ */
+suspend fun confirmedEvent(
+    call: TradeEventCall,
+    code: String,
+    action: TradeConfirmAction,
+    type: String,
+    prove: suspend (TradeConfirmAction) -> String,
+): TradeViewDto {
+    require(type == "fund-started" || type == "release-started") { "not a confirmed event" }
+    return withConfirm(action, { token -> call.post(code, TradeEventRequest(type = type, confirmToken = token)) }, prove)
+}
+
+/** web memberCopy.ts `MEMBER_ROOM_COPY`, the parts the Android step room shows (COPY-UNSIGNED there). */
+object MemberRoomCopy {
+    const val KEYS_TITLE = "Trade keys on this device"
+    const val KEYS_ABOUT = "To act on this trade, load the account's trade keys on this device. Unlock them with your own passkey, security key or PGP key."
+    const val KEYS_CHECKING = "Checking this device…"
+
+    /**
+     * Android only (COPY-UNSIGNED): the web's load (MemberKeys' Unlocker over keySync.ts) is not in the app yet, so
+     * the card says where it can be done instead of offering a button that cannot work.
+     */
+    const val KEYS_NOT_ON_ANDROID = "Loading the trade keys isn't in the Android app yet. Load them in X2F on the web, or ask the account owner to do this step."
+
+    /**
+     * Android only (COPY-UNSIGNED): this device holds the trade's keys, but the member's escrow step (web
+     * MemberEscrowRoom: the fund gate, the release, I've paid) does not run in the Android app yet.
+     */
+    const val STEP_NOT_ON_ANDROID = "Taking this step isn't in the Android app yet. Take it in X2F on the web, or ask the account owner to do it."
+}
+
+/** web MemberKeys.tsx `useDeviceHolds`: whether this device's escrow store holds the trade. */
+enum class MemberHeld { CHECKING, YES, NO }
