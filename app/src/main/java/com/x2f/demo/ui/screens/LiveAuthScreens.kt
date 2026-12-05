@@ -287,7 +287,7 @@ fun LiveSignupScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () -
 
 /** Sign-in with a passkey (username optional). The recovery-code login is on its own secure route. */
 @Composable
-fun LiveLoginScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () -> Unit, onUseRecoveryCode: () -> Unit) {
+fun LiveLoginScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () -> Unit, onUseRecoveryCode: () -> Unit, onCompromised: () -> Unit = {}) {
     val x2f = LocalX2fColors.current
     var loginName by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { if (state.phase is LiveAuthPhase.Unknown) vm.launch { refresh() } }
@@ -305,6 +305,8 @@ fun LiveLoginScreen(vm: LiveAuthViewModel, state: LiveAuthUiState, onBack: () ->
                 )
             }
             X2fSecondaryButton(text = "Use recovery code instead", accent = x2f.escrow, onClick = onUseRecoveryCode)
+            // Login.tsx: the no-login "My account has been compromised" report.
+            TextButton(onClick = onCompromised) { Text(com.x2f.demo.core.state.CompromisedCopy.LINK, color = x2f.danger) }
         } else {
             LiveAuthStatus(vm, state)
         }

@@ -41,6 +41,7 @@ object CantDoTitle {
     const val TAKE = "This trade can't start"
     const val BLOCK = "You can't block this trader"
     const val TRADE_BAN = "You can't trade right now"
+    const val COMPROMISED = "This report can't be sent yet"
 }
 
 /** takeErrors.ts `TAKE_CANT_TITLE`. */

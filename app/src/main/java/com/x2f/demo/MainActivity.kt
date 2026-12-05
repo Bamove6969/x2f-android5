@@ -226,6 +226,7 @@ import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import com.x2f.demo.core.state.LiveTradeStartBack
 import com.x2f.demo.core.state.LiveTradeStartEntry
 import com.x2f.demo.core.state.LiveTradeStartPane
@@ -246,6 +247,7 @@ import com.x2f.demo.core.state.LiveAccount
 import com.x2f.demo.core.state.LiveRoomOpen
 import com.x2f.demo.core.state.liveRoomWaitFailed
 import com.x2f.demo.core.state.liveRouteOf
+import com.x2f.demo.core.state.asCompromisedApi
 import com.x2f.demo.core.state.liveTradeStartBackOf
 import com.x2f.demo.core.state.liveTradeStartEntryOf
 import com.x2f.demo.core.state.liveTradeStartHandoffOf
@@ -733,7 +735,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     }
                     DemoRoute.SETUP_AUTHENTICATOR -> LiveTotpScreen(liveAuth, liveAuthState, onBack = { popBack() })
                     DemoRoute.LOGIN -> if (appState.liveMode) {
-                        LiveLoginScreen(liveAuth, liveAuthState, onBack = { popBack() }, onUseRecoveryCode = { navigate(DemoRoute.LOGIN_BACKUP) })
+                        LiveLoginScreen(liveAuth, liveAuthState, onBack = { popBack() }, onUseRecoveryCode = { navigate(DemoRoute.LOGIN_BACKUP) }, onCompromised = { navigate(DemoRoute.COMPROMISED) })
                     } else {
                         LoginScreen(
                             onSignedIn = { navigateRoot(DemoRoute.BROWSE) },
@@ -1181,7 +1183,20 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                     DemoRoute.HOLD_CHANGE -> HoldChangeScreen(::navigate, ::popBack)
                     DemoRoute.ACCOUNT_FROZEN -> AccountFrozenScreen(::navigate, ::popBack)
                     DemoRoute.BAN_NOTICE -> BanNoticeScreen(::navigate, ::popBack)
-                    DemoRoute.COMPROMISED -> CompromisedScreen(::navigate, ::popBack)
+                    DemoRoute.COMPROMISED -> if (appState.liveMode) {
+                        // Web /login/compromised: no session needed; a fresh form each time it opens, never in a Bundle.
+                        val compromisedScope = remember(appState.serverUrl) { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+                        val vm = remember(compromisedScope) {
+                            com.x2f.demo.core.state.CompromisedViewModel(
+                                appViewModel.endpoints.asCompromisedApi(),
+                                compromisedScope,
+                            )
+                        }
+                        DisposableEffect(compromisedScope) { onDispose { compromisedScope.cancel() } }
+                        com.x2f.demo.ui.screens.LiveCompromisedScreen(vm = vm, onBack = { popBack() })
+                    } else {
+                        CompromisedScreen(::navigate, ::popBack)
+                    }
                     DemoRoute.DELETE_ACCOUNT -> DeleteAccountScreen(::navigate, ::popBack)
                     DemoRoute.SELF_DESTRUCT -> SelfDestructScreen(::navigate, ::popBack)
                     DemoRoute.MAINTENANCE -> MaintenanceScreen(::navigate, ::popBack)
