@@ -39,6 +39,8 @@ import com.x2f.demo.core.state.LiveProfileFlow
 import com.x2f.demo.core.state.Mood
 import com.x2f.demo.core.state.ProfileCopy
 import com.x2f.demo.core.state.ProfileLoad
+import com.x2f.demo.core.state.RecordCopy
+import com.x2f.demo.core.state.badgesFromApi
 import com.x2f.demo.core.state.PublicReview
 import com.x2f.demo.core.state.ReviewCopy
 import com.x2f.demo.core.state.ReviewOutcome
@@ -46,12 +48,12 @@ import com.x2f.demo.core.state.STAR_MAX
 import com.x2f.demo.core.state.TradeReviewFlow
 import com.x2f.demo.core.state.TraderProfile
 import com.x2f.demo.core.state.UNDER_REVIEW_LABEL
-import com.x2f.demo.core.state.badgesFromApi
 import com.x2f.demo.core.state.canDisputeReview
 import com.x2f.demo.core.state.enNumber
 import com.x2f.demo.core.state.jsNumber
 import com.x2f.demo.core.state.reviewRating
 import com.x2f.demo.core.state.reviewWords
+import com.x2f.demo.ui.components.BadgeChips
 import com.x2f.demo.ui.components.X2fBadgePill
 import com.x2f.demo.ui.components.X2fCard
 import com.x2f.demo.ui.components.X2fPrimaryButton
@@ -197,9 +199,20 @@ private fun Stat(value: String, label: String, modifier: Modifier) {
     }
 }
 
-/** Profile.tsx `ProfileView`, reduced to the parts the live app has: presence, stats, badges and the reviews. */
+/**
+ * Profile.tsx `ProfileView`: presence, stats, the badge chips (with "Choose badges" on my own), the reviews, the record
+ * line ("Verify" while the record is public), then my own links (Signed record) or, on another trader's, [theirActions]
+ * (Block and the private notes).
+ */
 @Composable
-fun LiveProfileView(p: TraderProfile, onDispute: ((String) -> Unit)?) {
+fun LiveProfileView(
+    p: TraderProfile,
+    onDispute: ((String) -> Unit)?,
+    onChooseBadges: (() -> Unit)? = null,
+    onRecordSettings: (() -> Unit)? = null,
+    onPublicRecord: ((String) -> Unit)? = null,
+    theirActions: (@Composable () -> Unit)? = null,
+) {
     val x2f = LocalX2fColors.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         X2fCard {
@@ -221,12 +234,18 @@ fun LiveProfileView(p: TraderProfile, onDispute: ((String) -> Unit)?) {
         p.tradedOverXmr?.let { Text(ProfileCopy.traded(it), color = x2f.inkMuted, fontSize = 13.sp) }
         p.imported.forEach { Text(ProfileCopy.imported(it), color = x2f.inkMuted, fontSize = 13.sp) }
         X2fCard {
-            Text(ProfileCopy.BADGES, color = x2f.ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(ProfileCopy.BADGES, color = x2f.ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                if (p.self && onChooseBadges != null) {
+                    TextButton(onClick = onChooseBadges) { Text(RecordCopy.CHOOSE_BADGES, color = x2f.monero) }
+                }
+            }
+            // Only the badges the app knows are drawn; Featured are the first ones (New included).
             val badges = badgesFromApi(p.featuredBadges + p.moreBadges)
             if (badges.isEmpty()) {
                 Text(ProfileCopy.NO_BADGES, color = x2f.inkMuted, fontSize = 13.sp)
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { badges.forEach { X2fBadgePill(it) } }
+                BadgeChips(p.tradeTag, badges, badgesFromApi(p.featuredBadges).size)
             }
         }
         X2fCard {
@@ -238,13 +257,37 @@ fun LiveProfileView(p: TraderProfile, onDispute: ((String) -> Unit)?) {
             }
         }
         if (p.pgpProtected) Text(ProfileCopy.PGP, color = x2f.inkMuted, fontSize = 13.sp)
+        if (p.recordPublic) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(RecordCopy.PROFILE_LINE, color = x2f.inkMuted, fontSize = 13.sp)
+                if (onPublicRecord != null) {
+                    TextButton(onClick = { onPublicRecord(p.tradeTag) }) { Text(RecordCopy.VERIFY, color = x2f.monero) }
+                } else {
+                    Text(" ${RecordCopy.VERIFY}", color = x2f.inkMuted, fontSize = 13.sp)
+                }
+            }
+        }
         Text(if (p.self) ProfileCopy.myOffers(p.offers) else ProfileCopy.offers(p.offers), color = x2f.inkMuted, fontSize = 13.sp)
+        if (p.self) {
+            if (onRecordSettings != null) X2fSecondaryButton(RecordCopy.TITLE, onClick = onRecordSettings, modifier = Modifier.fillMaxWidth())
+        } else {
+            theirActions?.invoke()
+        }
     }
 }
 
 /** Profile.tsx `Loaded`: the profile, or Loading, "No trader has that name." or the failure with Try again. */
 @Composable
-fun LiveProfileScreen(flow: LiveProfileFlow, onDispute: ((String) -> Unit)?, onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun LiveProfileScreen(
+    flow: LiveProfileFlow,
+    onDispute: ((String) -> Unit)?,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    onChooseBadges: (() -> Unit)? = null,
+    onRecordSettings: (() -> Unit)? = null,
+    onPublicRecord: ((String) -> Unit)? = null,
+    theirActions: (@Composable (TraderProfile) -> Unit)? = null,
+) {
     val x2f = LocalX2fColors.current
     val load by flow.state.collectAsState()
     Column(
@@ -259,7 +302,14 @@ fun LiveProfileScreen(flow: LiveProfileFlow, onDispute: ((String) -> Unit)?, onB
                 Text(ProfileCopy.LOAD_FAILED, color = x2f.danger)
                 X2fPrimaryButton(ProfileCopy.RETRY, onClick = { flow.retry() }, modifier = Modifier.fillMaxWidth())
             }
-            is ProfileLoad.Ok -> LiveProfileView(l.profile, onDispute)
+            is ProfileLoad.Ok -> LiveProfileView(
+                l.profile,
+                onDispute,
+                onChooseBadges,
+                onRecordSettings,
+                onPublicRecord,
+                theirActions?.let { slot -> { slot(l.profile) } },
+            )
         }
     }
 }

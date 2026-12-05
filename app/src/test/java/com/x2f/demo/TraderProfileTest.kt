@@ -114,9 +114,9 @@ class TraderProfileTest {
         // Web badgesFromApi: the catalogue's labels in the API's order; an id the catalogue does not have is left off.
         assertEquals(
             listOf("Trusted", "1,000 trades", "Veteran · 3 years", "Security key verified", "New"),
-            badgesFromApi(listOf("trusted", "trades-1000", "made-up", "veteran-3", "security-key", "new")),
+            badgesFromApi(listOf("trusted", "trades-1000", "made-up", "veteran-3", "security-key", "new")).map { it.name },
         )
-        assertEquals(emptyList<String>(), badgesFromApi(listOf("trades-2", "Trusted")))
+        assertEquals(emptyList<String>(), badgesFromApi(listOf("trades-2", "Trusted")).map { it.name })
         assertEquals("Offline · member since Mar 2025", ProfileCopy.presence(false, "2025-03"))
         assertEquals("positive (1 review)", ProfileCopy.positive(1.0))
         assertEquals("positive (1,234 reviews)", ProfileCopy.positive(1234.0))
