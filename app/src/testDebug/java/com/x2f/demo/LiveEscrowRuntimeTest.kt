@@ -65,6 +65,7 @@ import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -299,8 +300,16 @@ class LiveEscrowRuntimeTest {
 
     private class Vault : SignalsVault, LocalEscrowVault {
         val values = java.util.concurrent.ConcurrentHashMap<String, String>()
-        override fun read(key: String): String? = values[key]
-        override fun contains(key: String): Boolean = values.containsKey(key)
+        /** Every read throws while set (a locked or failing keystore: LocalEscrowStore answers `unavailable`). */
+        @Volatile var throwOnRead = false
+        override fun read(key: String): String? {
+            if (throwOnRead) throw IllegalStateException("vault read failed")
+            return values[key]
+        }
+        override fun contains(key: String): Boolean {
+            if (throwOnRead) throw IllegalStateException("vault read failed")
+            return values.containsKey(key)
+        }
         /** Writes of run records that hold this text fail while set (a full or locked keystore at the tap's save). */
         @Volatile var failRunWritesWith: String? = null
         /** Runs before each write (on the writing thread): a test may block it there. */
@@ -913,7 +922,47 @@ class LiveEscrowRuntimeTest {
         val buyer = Device(ChatRole.BUYER)
         LocalEscrowStore(buyer.vault).putConfirmed(buyer.confirmed)
         buyer.runtime.shutdown()
+        // Never null ("no run here" would let the room purge): a shut runtime says nothing about the trade.
+        val thrown = try {
+            buyer.runtime.open(code)
+            null
+        } catch (e: com.x2f.demo.core.state.EscrowRuntimeShutException) {
+            e
+        }
+        assertNotNull(thrown)
+    }
+
+    @Test
+    fun anOpenOverAVaultThatCannotBeReadIsNoAnswerAndARetryRecovers() = runBlocking {
+        // PR #67 review B1: a vault that cannot be read right now is never "no run here" (which purges without a
+        // verdict); the room's retry opens the run once the vault reads again.
+        val buyer = Device(ChatRole.BUYER)
+        LocalEscrowStore(buyer.vault).putConfirmed(buyer.confirmed)
+        buyer.vault.throwOnRead = true
+        val thrown = try {
+            buyer.runtime.open(code)
+            null
+        } catch (e: com.x2f.demo.core.escrow.LocalEscrowException) {
+            e
+        }
+        assertEquals(com.x2f.demo.core.escrow.LocalEscrowException.UNAVAILABLE, thrown?.code)
+        val failures = java.util.concurrent.atomic.AtomicInteger()
+        val opening = async {
+            com.x2f.demo.core.state.openEscrowRunRetrying(buyer.runtime, code, { false }, firstMs = 10, maxMs = 20, onFailure = { failures.incrementAndGet() })
+        }
+        until("asked again") { failures.get() >= 3 }
+        assertFalse("no answer while the vault cannot be read", opening.isCompleted)
+        buyer.vault.throwOnRead = false
+        val got = withTimeout(10_000) { opening.await() }
+        assertTrue(got.toString(), got is com.x2f.demo.core.state.EscrowRunOpen.Opened)
+        buyer.runtime.closeAll()
+    }
+
+    @Test
+    fun anOpenOfATradeThisDeviceNeverConfirmedIsNoRun() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
         assertNull(buyer.runtime.open(code))
+        assertEquals(com.x2f.demo.core.state.EscrowRunOpen.NoRun, com.x2f.demo.core.state.openEscrowRunRetrying(buyer.runtime, code, { false }, firstMs = 10))
     }
 
     @Test
