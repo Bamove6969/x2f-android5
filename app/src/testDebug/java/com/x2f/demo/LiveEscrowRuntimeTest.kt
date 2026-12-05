@@ -1654,8 +1654,8 @@ class LiveEscrowRuntimeTest {
     private val grown = 2 * take
 
     /** A secured trade that may grow to [grown]; the buyer's standing co-sign of a release at [take] is with its party. */
-    private suspend fun standingCosign(): Triple<Device, Device, TradeEscrowRun> {
-        dealMaxFiat = fiatCentsOf(BigInteger.valueOf(grown), rate)
+    private suspend fun standingCosign(max: Long = grown): Triple<Device, Device, TradeEscrowRun> {
+        dealMaxFiat = fiatCentsOf(BigInteger.valueOf(max), rate)
         val buyer = Device(ChatRole.BUYER)
         val seller = Device(ChatRole.SELLER)
         val (b, _, _) = setUp(buyer, seller)
@@ -2062,6 +2062,149 @@ class LiveEscrowRuntimeTest {
         buyer.vault.failRunWritesWith = null
         assertEquals("not-saved", (accept as? EscrowRunRefused)?.reason)
         assertFalse(b.status.value.intentKind == "mutual-cancel")
+    }
+
+    /** The run's own save (private `persist`), as a tick or a signals seq calls it: it queues on the run's save lock. */
+    private suspend fun saveRun(run: TradeEscrowRun) {
+        val m = TradeEscrowRun::class.java.getDeclaredMethod("persist", kotlin.coroutines.Continuation::class.java).apply { isAccessible = true }
+        kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<Any?> { c -> m.invoke(run, c) }
+    }
+
+    @Test
+    fun aSaveQueuedBehindAFailedCancelSaveNeverStoresTheTap() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        val signalsChannel = ChatProtocolV2.channelFor(code, "signals")
+        val modSocket = relay.open(signalsChannel, ChatRole.MOD)
+        val guard = com.x2f.demo.core.crypto.ChatReplayGuard(signalsChannel)
+        fund()
+        val runKey = EscrowRunStore.KEY_PREFIX + code
+        // The tap's own save is held (a slow disk) and then fails; every other write goes through.
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val failing = java.util.concurrent.atomic.AtomicBoolean()
+        buyer.vault.beforeWrite = { k, v ->
+            if (k == runKey && "buyer-cancel" in v && failing.compareAndSet(false, true)) {
+                entered.countDown()
+                release.await(20, java.util.concurrent.TimeUnit.SECONDS)
+                throw java.io.IOException("write failed")
+            }
+        }
+        // A save queued on the lock meanwhile (web: "one already queued behind the failed one"); the gate lets it run
+        // as soon as the failed save lets go of the lock, before the tap returns.
+        val queuedDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        b.tapSaveFailedGate = { queuedDone.await() }
+        val tap = kotlinx.coroutines.CompletableDeferred<Throwable?>()
+        launch(Dispatchers.Default) { tap.complete(runCatching { b.act(EscrowRunAction.BuyerCancel) }.exceptionOrNull()) }
+        until("the tap's save is under way") { entered.count == 0L }
+        launch(Dispatchers.Default) {
+            saveRun(b)
+            queuedDone.complete(Unit)
+        }
+        release.countDown()
+        assertEquals("not-saved", (tap.await() as? EscrowRunRefused)?.reason)
+        assertTrue("the queued save ran", queuedDone.isCompleted)
+        // Neither the queued save nor the restored record's save stored the tap, and trade.cancel never left.
+        assertFalse(buyer.record()!!.intent?.kind == "buyer-cancel")
+        assertFalse(b.status.value.intentKind == "buyer-cancel")
+        b.tapSaveFailedGate = null
+        buyer.vault.beforeWrite = null
+        delay(400)
+        assertFalse(buyer.record()!!.intent?.kind == "buyer-cancel")
+        assertFalse("buyer trade.cancel" in modSignals(modSocket, guard))
+        // Once the disk is back, the same tap is saved and sent.
+        b.act(EscrowRunAction.BuyerCancel)
+        assertEquals("buyer-cancel", buyer.record()!!.intent!!.kind)
+    }
+
+    /**
+     * The queued-save race for any tap: [device]'s write of a run record holding [marker] (the tap's own save) is held
+     * and then fails once; meanwhile the run's own save is queued on its lock, and [TradeEscrowRun.tapSaveFailedGate]
+     * lets it run as soon as the failed save lets go of the lock. Returns the tap's failure; the hooks are cleared.
+     */
+    private suspend fun CoroutineScope.queuedSaveBehindAFailedTap(device: Device, run: TradeEscrowRun, marker: String, action: EscrowRunAction): Throwable? {
+        val runKey = EscrowRunStore.KEY_PREFIX + code
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val failing = java.util.concurrent.atomic.AtomicBoolean()
+        device.vault.beforeWrite = { k, v ->
+            if (k == runKey && marker in v && failing.compareAndSet(false, true)) {
+                entered.countDown()
+                release.await(20, java.util.concurrent.TimeUnit.SECONDS)
+                throw java.io.IOException("write failed")
+            }
+        }
+        val queuedDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        run.tapSaveFailedGate = { queuedDone.await() }
+        try {
+            val tap = kotlinx.coroutines.CompletableDeferred<Throwable?>()
+            launch(Dispatchers.Default) { tap.complete(runCatching { run.act(action) }.exceptionOrNull()) }
+            until("the tap's save is under way") { entered.count == 0L }
+            launch(Dispatchers.Default) {
+                saveRun(run)
+                queuedDone.complete(Unit)
+            }
+            release.countDown()
+            val failure = tap.await()
+            assertTrue("the queued save ran", queuedDone.isCompleted)
+            return failure
+        } finally {
+            run.tapSaveFailedGate = null
+            device.vault.beforeWrite = null
+        }
+    }
+
+    @Test
+    fun aSaveQueuedBehindAFailedPaidSaveNeverStoresIvePaid() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (b, _, _) = setUp(buyer, seller)
+        state = "secured"
+        releasable = true
+        b.act(EscrowRunAction.ConfirmPayout(buyerPayout))
+        val failure = queuedSaveBehindAFailedTap(buyer, b, "\"paidSeen\":true", EscrowRunAction.Paid(maxFiat))
+        assertEquals("not-saved", (failure as? EscrowRunRefused)?.reason)
+        // Neither the queued save nor the restored record's save stored the tap: no paid, no fixed amount.
+        fun unpaid() {
+            val r = buyer.record()!!
+            assertFalse(r.paidSeen)
+            assertNull(r.acceptedAtomic)
+            assertNull(r.releaseBoundAtomic)
+            assertFalse(b.status.value.paidRecorded)
+        }
+        unpaid()
+        delay(400)
+        unpaid()
+        // trade.paid never left: the seller fixed nothing.
+        assertNull(seller.record()?.acceptedAtomic)
+        // Once the disk is back, the same tap is saved and sent.
+        b.act(EscrowRunAction.Paid(maxFiat))
+        assertTrue(buyer.record()!!.paidSeen)
+        assertEquals(take.toString(), buyer.record()!!.acceptedAtomic)
+        until("seller fixed the buyer's signed amount") { seller.record()?.acceptedAtomic == take.toString() }
+    }
+
+    @Test
+    fun aSaveQueuedBehindAFailedReleaseSaveNeverStoresTheRelease() = bounded {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        val (_, s, _) = setUp(buyer, seller)
+        state = "secured"
+        fun noRelease() {
+            assertFalse(seller.record()!!.intent?.let { it.kind == "release" && !it.auto } ?: false)
+            assertNull(s.status.value.intentKind)
+        }
+        noRelease()
+        val failure = queuedSaveBehindAFailedTap(seller, s, "\"kind\":\"release\"", EscrowRunAction.Release)
+        assertEquals("not-saved", (failure as? EscrowRunRefused)?.reason)
+        noRelease()
+        delay(400)
+        noRelease()
+        // Once the disk is back, the same tap is saved.
+        s.act(EscrowRunAction.Release)
+        assertEquals("release", seller.record()!!.intent!!.kind)
+        assertFalse(seller.record()!!.intent!!.auto)
     }
 
     @Test
@@ -2623,6 +2766,130 @@ class LiveEscrowRuntimeTest {
         open.complete(Unit)
         until("the earlier intent is back (${buyer.record()!!.intent})") { buyer.record()!!.intent?.let { it.kind == "release" && it.outcome == earlier.outcome } == true }
         assertNull(buyer.record()!!.intent!!.prior)
+    }
+
+    /** The record [run] holds in memory (reflection: TradeEscrowRun.current()). */
+    private fun memoryOf(run: TradeEscrowRun): EscrowRunRecord =
+        TradeEscrowRun::class.java.getDeclaredMethod("current").apply { isAccessible = true }.invoke(run) as EscrowRunRecord
+
+    /** Changes the record [run] holds in memory, as its own code would (reflection: TradeEscrowRun.mutate()). */
+    private fun mutateRun(run: TradeEscrowRun, change: (EscrowRunRecord) -> EscrowRunRecord) {
+        TradeEscrowRun::class.java.getDeclaredMethod("mutate", Function1::class.java).apply { isAccessible = true }.invoke(run, change)
+    }
+
+    /**
+     * The buyer's standing co-sign at the take amount (its party took release A, uncommitted), with a rebind to [grown]
+     * (release B) as saved before its hand-off reached the party: the prior is A, the bound B. The API shows the take
+     * amount, so no tick hands B over (cosignPolicy refuses it there) and nothing takes the prior: it stays untaken.
+     */
+    private suspend fun liveUntakenRebind(max: Long = grown): Triple<Device, Device, TradeEscrowRun> {
+        val (buyer, seller, b) = standingCosign(max)
+        val a = buyer.record()!!.intent!!.outcome!!
+        assertEquals(a.toOutcome(), partyOf(b)?.acceptedOutcome())
+        mutateRun(b) {
+            it.copy(
+                intent = it.intent!!.copy(outcome = releaseAt(grown), done = false),
+                releasePrior = ReleasePriorRecord(take.toString(), a),
+                releaseBoundAtomic = grown.toString(),
+                releaseRebound = true,
+            )
+        }
+        delay(400) // ticks over it: nothing hands B over, the party keeps A
+        val r = memoryOf(b)
+        assertEquals(a, r.releasePrior?.outcome)
+        assertFalse(r.releaseRebindRefused)
+        assertEquals(a.toOutcome(), partyOf(b)?.acceptedOutcome())
+        return Triple(buyer, seller, b)
+    }
+
+    /**
+     * Mutant R2 (rebindRefused for any outcome): a ruling the party refused ("already signed" for the seller's release
+     * it committed to) while a rebind is untaken gives the earlier intent back, and is never taken for a refused rebind:
+     * only a seller-built, buyer-co-signed release is (web rebindRefused).
+     */
+    @Test
+    fun aRefusedRulingWhileARebindIsUntakenIsNeverTakenForARefusedRebind() = bounded {
+        val (buyer, seller, b) = liveUntakenRebind()
+        val rebound = memoryOf(b).intent!!
+        seller.runtime.closeAll() // away while disputed: it never co-signs the ruling
+        val ch = channelOf(b)!!
+        val open = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val holding = java.util.concurrent.atomic.AtomicBoolean()
+        ch.settleGate = { o -> if (o.builder == ChatRole.MOD && holding.compareAndSet(false, true)) open.await() }
+        state = "disputed"
+        val escrow = b.status.value.escrowAddress!!
+        ruling = signedRuling(escrow, "seller", disputePayouts(SettlementKind.DISPUTE_SELLER), modKey)
+        advance(1_000)
+        until("the ruling's hand-off is held") { holding.get() }
+        val saved = buyer.record()!!
+        assertEquals("ruling", saved.intent!!.kind)
+        assertEquals(rebound.outcome, saved.intent.prior?.outcome)
+        assertNotNull(saved.releasePrior)
+        assertFalse(saved.releaseRebindRefused)
+        // Meanwhile the seller releases at the take amount and the buyer's party (holding A) signs it: committed.
+        state = "secured"
+        EscrowRunStore(seller.vault).save(seller.record()!!.copy(acceptedAtomic = take.toString(), paidSeen = true))
+        val s = seller.restart()
+        until("seller ready again") { s.status.value.escrowAddress != null }
+        ledger.refuseSubmit = true // the release stays open
+        s.act(EscrowRunAction.Release)
+        until("the buyer's party committed to the seller's release", 25_000) { partyOf(b)?.committedBuilder() == ChatRole.SELLER }
+        seller.runtime.closeAll()
+        state = "released"
+        settling = null
+        open.complete(Unit)
+        until("the rebound intent is back (${buyer.record()!!.intent})") { buyer.record()!!.intent?.let { it.kind == "release" && it.outcome == rebound.outcome } == true }
+        delay(400) // the closed ticks after it
+        val r = buyer.record()!!
+        assertFalse("a refused ruling is not a refused rebind", r.releaseRebindRefused)
+        assertEquals(take.toString(), r.releasePrior?.boundAtomic)
+        assertFalse(memoryOf(b).releaseRebindRefused)
+    }
+
+    /**
+     * Mutant B8 (two rebinds at once): the party takes the rebound release B after this tick's priorTaken() and before
+     * its mayRebindUp(). With the prior still set the tick binds nothing more (one rebind at a time); the next tick drops
+     * the prior and only then moves the bound on to C.
+     */
+    @Test
+    fun aRebindThePartyTookMidTickIsNotReboundAgainUntilItsPriorIsDropped() = bounded {
+        val c = 3 * take
+        val (_, _, b) = liveUntakenRebind(max = c)
+        val a = memoryOf(b).releasePrior!!.outcome
+        val rebound = memoryOf(b).intent!!.outcome!!
+        ledger.fund(BigInteger.valueOf(escrowPlan(c, "seller").first - funds))
+        ledger.mine(12)
+        until("this device's size grew to C") { memoryOf(b).sizeAtomic == c.toString() }
+        val entries = java.util.concurrent.atomic.AtomicInteger()
+        val inWindow = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val go = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val next = kotlinx.coroutines.CompletableDeferred<EscrowRunRecord>()
+        b.rebindGate = { amount ->
+            if (amount == BigInteger.valueOf(c)) {
+                when (entries.incrementAndGet()) {
+                    1 -> {
+                        inWindow.complete(Unit)
+                        go.await()
+                    }
+                    2 -> next.complete(memoryOf(b))
+                }
+            }
+        }
+        viewAmount = c
+        inWindow.await()
+        // In the window: priorTaken() already ran (the party held A), and now the party takes B.
+        assertEquals(a, memoryOf(b).releasePrior?.outcome)
+        channelOf(b)!!.settle(rebound.toOutcome()!!)
+        assertEquals(rebound.toOutcome(), partyOf(b)?.acceptedOutcome())
+        go.complete(Unit)
+        // The next tick, at the same point (after its own priorTaken() dropped the prior): still bound to B.
+        val r = next.await()
+        assertEquals("no second rebind in the tick the prior was still set", grown.toString(), r.releaseBoundAtomic)
+        assertEquals(rebound, r.intent?.outcome)
+        b.rebindGate = null
+        // Then that tick moves the bound on to C, and the party takes it.
+        until("rebound to C") { memoryOf(b).releaseBoundAtomic == c.toString() }
+        until("the party took C (prior dropped)") { memoryOf(b).releasePrior == null }
     }
 
     private fun signedRuling(escrow: String, winner: String, to: List<Payout>, key: ChatIdentity): JsonObject {

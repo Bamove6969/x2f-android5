@@ -27,6 +27,7 @@ import com.x2f.demo.core.state.parseProfile
 import com.x2f.demo.core.state.reviewRating
 import com.x2f.demo.core.state.reviewWords
 import com.x2f.demo.core.state.seenLine
+import com.x2f.demo.core.state.badgesFromApi
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
@@ -85,6 +86,7 @@ class TraderProfileTest {
         assertEquals("Neutral", reviewRating(m))
         assertNull(reviewWords(m))
         assertFalse(canDisputeReview(m.copy(disputable = false)))
+        assertFalse("disputable without an id: not mine to dispute", canDisputeReview(m.copy(id = null)))
     }
 
     @Test
@@ -109,6 +111,12 @@ class TraderProfileTest {
     fun theProfilesNumbersAndWordsAreTheWebs() {
         assertEquals("Mar 2025", monthName("2025-03"))
         assertEquals("2025-13", monthName("2025-13"))
+        // Web badgesFromApi: the catalogue's labels in the API's order; an id the catalogue does not have is left off.
+        assertEquals(
+            listOf("Trusted", "1,000 trades", "Veteran · 3 years", "Security key verified", "New"),
+            badgesFromApi(listOf("trusted", "trades-1000", "made-up", "veteran-3", "security-key", "new")).map { it.name },
+        )
+        assertEquals(emptyList<String>(), badgesFromApi(listOf("trades-2", "Trusted")).map { it.name })
         assertEquals("Offline · member since Mar 2025", ProfileCopy.presence(false, "2025-03"))
         assertEquals("positive (1 review)", ProfileCopy.positive(1.0))
         assertEquals("positive (1,234 reviews)", ProfileCopy.positive(1234.0))
@@ -227,6 +235,9 @@ class TraderProfileTest {
         assertEquals("Seen 5 min ago · 0 trades", offerPosterLine(TraderSummaryDto(lastSeenAt = "2026-12-04T11:55:00Z"), now))
         assertEquals("Seen just now", seenLine("2026-12-04T12:00:30Z", now))
         assertEquals("Seen 3 h ago", seenLine("2026-12-04T09:00:00Z", now))
+        // Hours up to two days (web OfferCard `seen`: min < 48 * 60), days from there.
+        assertEquals("Seen 30 h ago", seenLine("2026-12-03T06:00:00Z", now))
+        assertEquals("Seen 47 h ago", seenLine("2026-12-02T13:00:00Z", now))
         assertEquals("Seen 2 d ago", seenLine("2026-12-02T11:00:00Z", now))
         assertEquals("Offline", seenLine("yesterday", now))
     }

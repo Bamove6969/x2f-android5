@@ -101,6 +101,10 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
 
     private fun rewritten(name: String, txHash: String, answer: NativeCallResult): NativeCallResult = rewrite?.invoke(name, txHash, answer) ?: answer
 
+    /** Opens with an empty cache (keys only). */
+    @Volatile
+    var keysOnlyOpens = 0
+
     /** Runs on the wallet thread at the start of every native call, with the call's name. */
     @Volatile
     var onCall: ((String) -> Unit)? = null
@@ -137,11 +141,16 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
         openArgs += keysData
         openArgs += cacheData
         if (walletId.isEmpty() || networkType !in setOf(0, 2) || password.isEmpty() || walletId in wallets) return@call err(NATIVE_ERR_BAD_ARGUMENT)
-        if (keysData.size != 64 || !keysData.copyOfRange(0, 32).contentEquals(sha256(password))) {
+        if (keysData.size <= 64 || !keysData.copyOfRange(0, 32).contentEquals(sha256(password))) {
             return@call err(NATIVE_ERR_BAD_SAVED_SESSION, "failed to load keys from buffer")
         }
-        val parts = String(cacheData, Charsets.UTF_8).split('|')
-        if (parts.size != 5 || parts[0] != "fakecache") return@call err(NATIVE_ERR_BAD_SAVED_SESSION, "failed to deserialize cache")
+        // Like wallet2: the multisig keys live in the keys file, so a keys-only open (an empty cache: JNI v7, a
+        // restored backup) is the same wallet, with no chain data and no nonce from before.
+        val keyParts = String(keysData.copyOfRange(64, keysData.size), Charsets.UTF_8).split('|')
+        if (keyParts.size != 5 || keyParts[0] != "fakekeys") return@call err(NATIVE_ERR_BAD_SAVED_SESSION, "failed to load keys from buffer")
+        if (cacheData.isEmpty()) keysOnlyOpens++
+        val parts = if (cacheData.isEmpty()) keyParts else String(cacheData, Charsets.UTF_8).split('|')
+        if (cacheData.isNotEmpty() && (parts.size != 5 || parts[0] != "fakecache")) return@call err(NATIVE_ERR_BAD_SAVED_SESSION, "failed to deserialize cache")
         val w = Wallet(keysData.copyOfRange(32, 64), sha256(password), net = networkType)
         w.multisig = parts[1] == "1"
         w.rounds = parts[2].toIntOrNull() ?: return@call err(NATIVE_ERR_BAD_SAVED_SESSION)
@@ -154,8 +163,8 @@ class FakeWallet2Bridge(var state: NativeLoadState = NativeLoadState.Loaded) : M
 
     override fun walletSave(walletId: String): NativeCallResult = call("save") {
         withWallet(walletId) { w ->
-            val cache = "fakecache|${if (w.multisig) 1 else 0}|${w.rounds}|${w.threshold}|${w.signers.joinToString(",")}"
-            ok((w.pwHash + w.seed).hex(), cache.toByteArray(Charsets.UTF_8).hex())
+            val state = "${if (w.multisig) 1 else 0}|${w.rounds}|${w.threshold}|${w.signers.joinToString(",")}"
+            ok((w.pwHash + w.seed + "fakekeys|$state".toByteArray(Charsets.UTF_8)).hex(), "fakecache|$state".toByteArray(Charsets.UTF_8).hex())
         }
     }
 

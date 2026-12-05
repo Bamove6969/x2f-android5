@@ -225,6 +225,8 @@ object DisputeReviewCopy {
     const val LOADING = "Loading…"
 }
 
+// The badge labels and the API-id mapping live in one place: ProfileExtras.kt `BADGE_SET` / `badgesFromApi`.
+
 /** Profile.tsx `Review`: the stars or Neutral, then "age · method". */
 fun reviewRating(r: PublicReview): String = if (r.neutral || r.stars == null) ProfileCopy.NEUTRAL else ProfileCopy.starsLabel(r.stars)
 

@@ -99,20 +99,28 @@ data class TradeReviewMount(
 /**
  * The room's rating slot for [trade] (web release/slots.tsx under Released once `released`, and DisputeRuling once
  * the trade has a dispute), or null: nothing is read or shown. The API still decides whether this side may rate.
- * [disputeOutcome] is the room's latest read of the dispute's outcome (it changes what decides `reviewable`).
+ * [dispute] is the room's latest read of the dispute (its status, round and ruling outcome, web DisputeRuling's
+ * `watch`): an appeal or a later round changes what decides `reviewable`, so it reads the review state again.
  */
-fun tradeReviewMountOf(trade: TradeViewDto, disputeOutcome: String? = null): TradeReviewMount? {
+fun tradeReviewMountOf(trade: TradeViewDto, dispute: DisputeWatch? = null): TradeReviewMount? {
     if (trade.state != "released" && trade.dispute == null) return null
     val rated = when (trade.role) {
         "buyer" -> "seller"
         "seller" -> "buyer"
         else -> return null
     }
-    val name = trade.counterparty.tradeTag.ifEmpty { trade.counterparty.displayName }
-    val watch = listOf(trade.state, trade.dispute?.by.orEmpty(), trade.dispute?.at.orEmpty(), disputeOutcome.orEmpty(), trade.closedAt.orEmpty(), trade.settling.orEmpty())
-        .joinToString("|")
+    // web `publicName`: the public Trade Tag only, never the display name.
+    val name = trade.counterparty.tradeTag
+    val watch = listOf(
+        trade.state, trade.dispute?.by.orEmpty(), trade.dispute?.at.orEmpty(),
+        dispute?.status.orEmpty(), dispute?.round?.toString().orEmpty(), dispute?.outcome.orEmpty(),
+        trade.closedAt.orEmpty(), trade.settling.orEmpty(),
+    ).joinToString("|")
     return TradeReviewMount(name, rated, watch)
 }
+
+/** What the room last read of the trade's dispute (`GET /v1/trades/:code/dispute`) that decides `reviewable`. */
+data class DisputeWatch(val status: String, val round: Int, val outcome: String?)
 
 data class TradeReviewState(
     val mount: TradeReviewMount? = null,
