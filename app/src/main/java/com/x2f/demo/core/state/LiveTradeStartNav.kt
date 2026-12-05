@@ -81,12 +81,14 @@ fun liveTradeStartRedirectOf(state: LiveTradeStartState): LiveTradeStartRedirect
 
 /**
  * The Android screen for [redirect] in live mode, or null when Android has no live screen for it yet:
- * Terms, the ban notice and Add a wallet are demo-fixture screens, so a live refusal stays on the start
+ * Add a wallet is Your wallets in add mode (MainActivity sets it, as `/wallets?add=1`); Terms and the ban
+ * notice are demo-fixture screens, so a live refusal stays on the start
  * screen (its code shown) instead of sending the person to sample data.
  */
 fun liveRouteOf(redirect: LiveTradeStartRedirect): DemoRoute? = when (redirect) {
     LiveTradeStartRedirect.LogIn -> DemoRoute.LOGIN
-    LiveTradeStartRedirect.Terms, LiveTradeStartRedirect.Banned, LiveTradeStartRedirect.AddWallet -> null
+    LiveTradeStartRedirect.AddWallet -> DemoRoute.WALLETS
+    LiveTradeStartRedirect.Terms, LiveTradeStartRedirect.Banned -> null
 }
 
 /** What back (or the header's back) does on the start screen. */

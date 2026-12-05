@@ -336,6 +336,8 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
     var liveQuoteDraft by rememberSaveable(stateSaver = QUOTE_DRAFT_SAVER) { mutableStateOf<QuoteDraft?>(null) }
     // Each opening of Add a new address is a new form (AddWalletViewModel.open); a rotation keeps the one on screen.
     var addWalletSession by rememberSaveable { mutableStateOf(0) }
+    // Wallets.tsx `?add=1`: the next Your wallets opens as sent by a take refused 409 no-wallet (consumed once shown).
+    var walletsAddMode by rememberSaveable { mutableStateOf(false) }
     // Gap 12: the live profile opened from an offer card (null: my own), and the review of mine being disputed.
     var liveProfileName by rememberSaveable { mutableStateOf<String?>(null) }
     var liveReviewDisputeId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -473,6 +475,7 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                 if (backStack.lastOrNull() == DemoRoute.LIVE_TRADE_START) replaceBackStack(backStackAfterRedirect(backStack.toList(), target))
             }
         } else {
+            if (target == DemoRoute.WALLETS) walletsAddMode = true
             replaceBackStack(backStackAfterRedirect(backStack.toList(), target))
         }
     }
@@ -1206,18 +1209,30 @@ fun X2fDemoApp(appViewModel: X2fAppViewModel = viewModel()) {
                             onToggleTheme = { nightTheme = it },
                         )
                     } else if (!signedIn) {
+                        LaunchedEffect(Unit) { walletsAddMode = false }
                         LiveTradeStartPlaceholder(onBack = { popBack() })
                     } else if ((liveAuthState.phase as? LiveAuthPhase.SignedIn)?.me?.isOwner == false) {
                         // settings/OwnerOnly.tsx: payout wallets are the account owner's (the API answers 403 owner-only).
+                        LaunchedEffect(Unit) { walletsAddMode = false }
                         WalletsOwnerOnly(onClose = { popBack() })
                     } else {
                         // Settings, Your wallets (web Wallets.tsx): a new list for each session and server.
                         val walletsScope = remember(signedIn, appState.serverUrl) { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+                        val confirmApi = com.x2f.demo.ui.screens.rememberWalletConfirmApi(appViewModel.endpoints)
                         val vm = remember(walletsScope) {
-                            WalletsViewModel(appViewModel.endpoints.asWalletsScreenApi(), appViewModel.walletRecords, walletsScope)
+                            WalletsViewModel(
+                                appViewModel.endpoints.asWalletsScreenApi(),
+                                appViewModel.walletRecords,
+                                appViewModel.walletRecords,
+                                confirmApi,
+                                walletsScope,
+                                addMode = walletsAddMode,
+                            )
                         }
+                        LaunchedEffect(vm) { walletsAddMode = false }
                         DisposableEffect(walletsScope) { onDispose { walletsScope.cancel() } }
-                        LiveWalletsScreen(vm = vm, onBack = { popBack() })
+                        // ?add=1 done: back to the quote the take was refused on (the start screen was replaced by this one).
+                        LiveWalletsScreen(vm = vm, onBack = { popBack() }, onDone = { popBack() })
                     }
                     DemoRoute.LIENS -> LiensScreen(
                         liens = DemoFixtures.liens,

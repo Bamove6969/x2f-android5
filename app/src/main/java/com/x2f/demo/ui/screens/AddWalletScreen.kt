@@ -80,6 +80,17 @@ fun rememberAddWalletViewModel(endpoints: X2fApiEndpoints, records: TypedAddress
     )
 }
 
+/** The confirm-it's-you's calls for Your wallets' add ([com.x2f.demo.core.state.WalletsViewModel]), as the quote's add builds them. */
+@Composable
+fun rememberWalletConfirmApi(endpoints: X2fApiEndpoints): com.x2f.demo.core.state.AddWalletApi {
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    return remember(endpoints) {
+        val passkeys = PasskeyServerFlow(endpoints.webauthn, AndroidCredentialPasskeyAuthenticator(activityProvider = { ForegroundActivity.get() }))
+        val signer = com.x2f.demo.core.security.DeviceSessionProofSigner(com.x2f.demo.core.security.AndroidKeystoreDeviceKeyProvider(appContext))
+        endpoints.asAddWalletApi(passkeys, signer)
+    }
+}
+
 /**
  * Add a new address (web NewAddressSheet.tsx), opened from the live quote's wallet picker and its
  * Add a wallet button. [onUsable] gets a wallet that works now (the quote picks it); a wallet that
@@ -181,7 +192,7 @@ fun AddWalletScreen(
         if (confirm == null) {
             X2fPrimaryButton(NewAddressCopy.SAVE, onClick = vm::save, enabled = s.canSave, modifier = Modifier.fillMaxWidth())
         } else {
-            ConfirmCard(vm, confirm, rule = s.rule)
+            WalletConfirmCard(vm, confirm, rule = s.rule)
         }
     }
 }
@@ -198,9 +209,9 @@ private fun KeepChoice(title: String, note: String, selected: Boolean, onPick: (
     }
 }
 
-/** ConfirmSheet.tsx: the action, what the add will do, and the account's own login methods. */
+/** ConfirmSheet.tsx: the action, what the add will do, and the account's own login methods (the quote's add and Your wallets). */
 @Composable
-private fun ConfirmCard(vm: AddWalletViewModel, c: ConfirmUi, rule: com.x2f.demo.core.network.WalletRuleDto?) {
+fun WalletConfirmCard(vm: com.x2f.demo.core.state.WalletConfirmControls, c: ConfirmUi, rule: com.x2f.demo.core.network.WalletRuleDto?) {
     val x2f = LocalX2fColors.current
     val clipboard = LocalClipboardManager.current
     var copied by remember(c.pgp?.challengeId) { mutableStateOf(false) }

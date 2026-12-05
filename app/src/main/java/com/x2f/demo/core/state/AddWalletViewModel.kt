@@ -17,7 +17,6 @@ import com.x2f.demo.core.network.X2fApiException
 import com.x2f.demo.core.security.DeviceSessionProofSigner
 import com.x2f.demo.core.security.TypedAddressRecords
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -151,18 +150,18 @@ class AddWalletViewModel(
     private val api: AddWalletApi,
     private val records: TypedAddressRecords,
     scope: CoroutineScope? = null,
-) : ViewModel() {
+) : ViewModel(), WalletConfirmControls {
 
     private val scope: CoroutineScope = scope ?: viewModelScope
     private val _state = MutableStateFlow(AddWalletState())
     val state: StateFlow<AddWalletState> = _state.asStateFlow()
 
-    private var pending: CompletableDeferred<String>? = null
     private var loadJob: Job? = null
     private var saveJob: Job? = null
-    /** The confirm method's call in flight (a key ceremony, a PGP start or finish). */
-    private var confirmJob: Job? = null
     private var session: Int? = null
+
+    /** The confirm-it's-you ([WalletConfirmFlow]), kept in this form's state. */
+    private val confirmFlow = WalletConfirmFlow(api, this.scope, { _state.value.confirm }, { f -> _state.update { it.copy(confirm = f(it.confirm)) } })
 
     /**
      * The screen was opened as [session] (a number the caller bumps each time it opens it): a new one
@@ -177,9 +176,7 @@ class AddWalletViewModel(
     /** A fresh form: anything typed before is dropped. */
     fun reset() {
         saveJob?.cancel()
-        confirmJob?.cancel()
-        pending?.completeExceptionally(ConfirmAbort(busy = false))
-        pending = null
+        confirmFlow.close()
         _state.value = AddWalletState(session = session)
         load()
     }
@@ -284,119 +281,27 @@ class AddWalletViewModel(
 
     // ------------------------------------------------------------------------ confirm-it's-you
 
-    /** ConfirmSheet.tsx `useConfirm().prove`: opens the confirm once; a second one while open is refused. */
-    internal suspend fun prove(action: WalletConfirmAction): String {
-        if (pending != null) throw ConfirmAbort(busy = true)
-        val deferred = CompletableDeferred<String>()
-        pending = deferred
-        try {
-            val methods = withSessionProof(api) { api.me() }.methods
-            _state.update { it.copy(confirm = ConfirmUi(action, confirmMethods(methods))) }
-            return deferred.await()
-        } finally {
-            if (pending === deferred) {
-                pending = null
-                confirmJob?.cancel()
-            }
-            _state.update { it.copy(confirm = null) }
-        }
-    }
+    /** ConfirmSheet.tsx `useConfirm().prove` ([WalletConfirmFlow.prove]). */
+    internal suspend fun prove(action: WalletConfirmAction): String = confirmFlow.prove(action)
 
     /** Closes the confirm: the save ends with nothing to report, and any method's call in flight is dropped. */
-    fun cancelConfirm() {
-        confirmJob?.cancel()
-        pending?.completeExceptionally(ConfirmAbort(busy = false))
-    }
-
-    /**
-     * A method's call starts for the confirm open now: the deferred and the action it answers, captured, so a
-     * late answer can never complete a later confirm (for another address).
-     */
-    private fun confirmStart(method: String): Pair<CompletableDeferred<String>, ConfirmUi>? {
-        val d = pending ?: return null
-        val c = confirmBusy(method) ?: return null
-        return d to c
-    }
-
-    /** The confirm [d] for [c]'s action is still the one open. */
-    private fun stillOpen(d: CompletableDeferred<String>, c: ConfirmUi): Boolean =
-        pending === d && !d.isCompleted && _state.value.confirm?.action == c.action
-
-    private fun confirmBusy(method: String): ConfirmUi? {
-        val c = _state.value.confirm ?: return null
-        if (c.busy != null) return null
-        _state.update { it.copy(confirm = c.copy(busy = method, error = null)) }
-        return c
-    }
-
-    private fun confirmFailed(d: CompletableDeferred<String>, c: ConfirmUi, error: String) {
-        if (!stillOpen(d, c)) return
-        _state.update { s -> s.copy(confirm = s.confirm?.copy(busy = null, error = error)) }
-    }
+    override fun cancelConfirm() = confirmFlow.cancel()
 
     /** "Use your passkey" / "Use your security key" ([method] `passkey` or `security-key`). */
-    fun confirmWithKey(method: String) {
-        val (d, c) = confirmStart(method) ?: return
-        confirmJob = scope.launch {
-            val token = try {
-                when (val r = api.webauthnConfirm(c.action.json())) {
-                    is PasskeyFlowResult.Done -> r.value?.value
-                    is PasskeyFlowResult.Ceremony -> null
-                    is PasskeyFlowResult.Api -> {
-                        confirmFailed(d, c, refusalText(X2fApiException(r.status, r.error, null, "POST", "/v1/confirm/webauthn"), CONFIRM_KEY_FAILED))
-                        return@launch
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                confirmFailed(d, c, refusalText(e, CONFIRM_KEY_FAILED))
-                return@launch
-            }
-            if (token == null) confirmFailed(d, c, CONFIRM_KEY_FAILED) else if (stillOpen(d, c)) d.complete(token)
-        }
-    }
+    override fun confirmWithKey(method: String) = confirmFlow.confirmWithKey(method)
 
     /** "Use your PGP key" and "Get a new message": the challenge to decrypt. */
-    fun startPgp() {
-        val (d, c) = confirmStart("pgp") ?: return
-        confirmJob = scope.launch {
-            try {
-                val challenge = api.pgpStart(c.action.json())
-                if (stillOpen(d, c)) _state.update { s -> s.copy(confirm = s.confirm?.copy(busy = null, pgp = challenge, pgpCode = "")) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                confirmFailed(d, c, refusalText(e, CONFIRM_PGP_START_FAILED))
-            }
-        }
-    }
+    override fun startPgp() = confirmFlow.startPgp()
 
-    fun setPgpCode(v: String) = _state.update { s -> s.copy(confirm = s.confirm?.copy(pgpCode = v)) }
+    override fun setPgpCode(v: String) = confirmFlow.setPgpCode(v)
 
     /** "Confirm" with the decrypted code. */
-    fun finishPgp() {
-        val challenge = _state.value.confirm?.pgp ?: return
-        val code = _state.value.confirm?.pgpCode?.trim().orEmpty()
-        if (code.isEmpty()) return
-        val (d, c) = confirmStart("pgp") ?: return
-        confirmJob = scope.launch {
-            try {
-                val token = api.pgpFinish(challenge.challengeId, code)
-                if (stillOpen(d, c)) d.complete(token)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                confirmFailed(d, c, refusalText(e, CONFIRM_PGP_FAILED))
-            }
-        }
-    }
+    override fun finishPgp() = confirmFlow.finishPgp()
 
     override fun onCleared() {
-        confirmJob?.cancel()
+        confirmFlow.close()
         saveJob?.cancel()
         loadJob?.cancel()
-        pending?.completeExceptionally(ConfirmAbort(busy = false))
         super.onCleared()
     }
 }

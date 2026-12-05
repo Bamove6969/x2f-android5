@@ -189,6 +189,8 @@ class CantDoTest {
         assertTrue(liveTradeStartReturnsToQuote(LiveTradeStartState.QuoteMoved("price-changed")))
         // Banned and Terms have no live Android screen: the quote shows why instead.
         assertTrue(liveTradeStartReturnsToQuote(LiveTradeStartState.Refused("banned")))
+        // 409 no-wallet goes to Your wallets in add mode instead.
+        assertFalse(liveTradeStartReturnsToQuote(LiveTradeStartState.Refused("no-wallet")))
         assertFalse(liveTradeStartReturnsToQuote(LiveTradeStartState.SignedOut))
         assertFalse(liveTradeStartReturnsToQuote(LiveTradeStartState.Taking))
         assertFalse(liveTradeStartReturnsToQuote(LiveTradeStartState.Ready))

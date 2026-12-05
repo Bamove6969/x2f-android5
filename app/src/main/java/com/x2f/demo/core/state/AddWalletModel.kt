@@ -137,7 +137,7 @@ private val METHOD_NAMES = mapOf("pgp" to "a PGP key", "passkey" to "a passkey",
 private fun orList(xs: List<String>): String = if (xs.size <= 1) xs.firstOrNull().orEmpty() else "${xs.dropLast(1).joinToString(", ")} or ${xs.last()}"
 
 /** wallets-model.ts `methodList`. */
-private fun methodList(methods: List<String>): String {
+internal fun methodList(methods: List<String>): String {
     val names = methods.map { METHOD_NAMES[it] ?: it }
     return if (names.size <= 1) names.joinToString("") else "${names.dropLast(1).joinToString(", ")} and ${names.last()}"
 }

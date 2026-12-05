@@ -810,7 +810,10 @@ data class WalletItemRequest(
     val label: String,
     val address: String,
     val oneTime: Boolean? = null,
-)
+) {
+    /** Never prints the address. */
+    override fun toString(): String = "WalletItemRequest(app=$app, oneTime=$oneTime, address=<redacted>)"
+}
 
 /** `POST /v1/wallets` body for one wallet. */
 @Serializable
@@ -831,7 +834,11 @@ data class AddWalletRequest(
 data class AddWalletsRequest(
     val wallets: List<WalletItemRequest>,
     val confirmToken: String? = null,
-)
+) {
+    /** Never prints the addresses or the confirm token. */
+    override fun toString(): String =
+        "AddWalletsRequest(wallets=${wallets.size}, confirmToken=${if (confirmToken == null) "null" else "<redacted>"})"
+}
 
 /** `PUT /v1/wallets/:id/label` body. */
 @Serializable

@@ -187,11 +187,7 @@ const val WALLET_RECORDS_RESET_YES = "Reset the records"
 const val WALLET_RECORDS_RESET_FAILED = "The records could not be reset right now. Try again in a moment."
 
 
-private val APP_LABELS = mapOf(
-    "cake" to "Cake Wallet", "edge" to "Edge", "feather" to "Feather", "monerujo" to "Monerujo", "stack" to "Stack",
-    "monero-gui-cli" to "Monero GUI", "ledger-trezor" to "Ledger or Trezor", "other" to "Other",
-)
-
+/** wallets-model.ts `APP_LABELS` ([APP_LABELS], WalletsModel.kt). */
 fun appLabel(app: String): String? = APP_LABELS[app]
 
 /** WalletPicker.tsx `walletName`: its own label, else its app's name. */

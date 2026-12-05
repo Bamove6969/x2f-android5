@@ -198,12 +198,18 @@ class LiveTradeStartNavTest {
     }
 
     @Test
-    fun redirect_onlyLogInHasALiveAndroidScreen() {
+    fun redirect_logInAndAddWalletHaveALiveAndroidScreen() {
         assertEquals(DemoRoute.LOGIN, liveRouteOf(LiveTradeStartRedirect.LogIn))
-        // Terms, the ban notice and Add a wallet are demo-fixture screens: never sent to from a live refusal.
+        // 409 no-wallet: Your wallets in add mode (web `/wallets?add=1`).
+        assertEquals(DemoRoute.WALLETS, liveRouteOf(LiveTradeStartRedirect.AddWallet))
+        // Terms and the ban notice are demo-fixture screens: never sent to from a live refusal.
         assertNull(liveRouteOf(LiveTradeStartRedirect.Terms))
         assertNull(liveRouteOf(LiveTradeStartRedirect.Banned))
-        assertNull(liveRouteOf(LiveTradeStartRedirect.AddWallet))
+        // The start screen is replaced: back (and done) from Your wallets is the quote.
+        assertEquals(
+            listOf(DemoRoute.LIVE_QUOTE, DemoRoute.WALLETS),
+            backStackAfterRedirect(listOf(DemoRoute.LIVE_QUOTE, DemoRoute.LIVE_TRADE_START), DemoRoute.WALLETS),
+        )
     }
 
     @Test
