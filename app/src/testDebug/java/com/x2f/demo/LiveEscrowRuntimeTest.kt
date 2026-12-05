@@ -440,13 +440,18 @@ class LiveEscrowRuntimeTest {
             }
         }
         override suspend fun createMultisigSession(): MultisigSession = wrap(inner.createMultisigSession())
-        override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = wrap(inner.resumeMultisigSession(saved))
+        /** What each resume was allowed (N5: a keys-only open). */
+        val keysOnly: MutableList<Boolean> = java.util.Collections.synchronizedList(mutableListOf())
+        override suspend fun resumeMultisigSession(saved: SavedMultisigSession, keysOnlyAllowed: Boolean): MultisigSession {
+            keysOnly += keysOnlyAllowed
+            return wrap(inner.resumeMultisigSession(saved, keysOnlyAllowed))
+        }
     }
 
     /** [withRealAddress] for every session of [inner] (the moderator's engine, which counts nothing). */
     private class RealAddresses(val inner: StagingEscrowWalletEngine) : EscrowWalletEngine by inner {
         override suspend fun createMultisigSession(): MultisigSession = withRealAddress(inner.createMultisigSession())
-        override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = withRealAddress(inner.resumeMultisigSession(saved))
+        override suspend fun resumeMultisigSession(saved: SavedMultisigSession, keysOnlyAllowed: Boolean): MultisigSession = withRealAddress(inner.resumeMultisigSession(saved, keysOnlyAllowed))
     }
 
     /** The moderator's own party (its service is a fake here): sets up, and builds the ruling's set. */
@@ -736,6 +741,26 @@ class LiveEscrowRuntimeTest {
         assertEquals(s.status.value.escrowAddress, b.status.value.escrowAddress)
         assertEquals(identity, registered.getValue(ChatRole.BUYER)) // never a new trade identity
         assertEquals(1, synchronized(posts) { posts.count { it == "buyer POST /v1/trades/$code/identity" } })
+    }
+
+    @Test
+    fun onlyARecordRestoredWithItsKeysAloneLetsThePartyOpenFromThem() = runBlocking {
+        val buyer = Device(ChatRole.BUYER)
+        val seller = Device(ChatRole.SELLER)
+        setUp(buyer, seller)
+        // A plain restart: never a keys-only open.
+        buyer.restart()
+        until("resumed") { buyer.engine.keysOnly.isNotEmpty() }
+        assertEquals(listOf(false), buyer.engine.keysOnly.toList())
+        // The record restored with the keys only (restoredForRun), its party still without a cache: allowed.
+        buyer.runtime.closeAll()
+        val partyKey = com.x2f.demo.core.escrow.PartyStateStore.KEY_PREFIX + ChatProtocolV2.channelFor(code, "escrow")
+        buyer.vault.write(partyKey, com.x2f.demo.core.escrow.withoutWalletCache(buyer.vault.read(partyKey)!!, code))
+        EscrowRunStore(buyer.vault).save(buyer.record()!!.copy(restoredKeysOnly = true))
+        buyer.runtime = buyer.newRuntime()
+        buyer.runtime.open(code)
+        until("resumed keys only") { buyer.engine.keysOnly.size == 2 }
+        assertEquals(listOf(false, true), buyer.engine.keysOnly.toList())
     }
 
     @Test

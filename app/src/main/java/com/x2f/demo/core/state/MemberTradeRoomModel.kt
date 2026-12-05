@@ -297,7 +297,7 @@ class MemberTradeRoomModel(
     /**
      * web MemberRoom's DisputeEntry, then DisputeScreen's open: only while the trade allows a dispute now by the server
      * clock, with one of this side's reasons and a note of at most [DisputeOpenRules.NOTE_MAX] characters. A member's
-     * device holds no chat key, so it makes no grant: a `grant-required` stays refused. The API keeps opening a dispute
+     * device holds no chat key, so it makes no grant: a `grant-required` stays refused (as [GRANT_UNAVAILABLE]). The API keeps opening a dispute
      * to the account owner (403 `owner-only`), which the form shows as its refusal. Then the trade is read again.
      */
     suspend fun openDispute(reason: String, note: String): LiveActionResult = step(LiveTradeAction.OPEN_DISPUTE) {

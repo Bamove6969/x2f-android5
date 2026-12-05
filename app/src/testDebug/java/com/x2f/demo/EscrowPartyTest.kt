@@ -204,7 +204,28 @@ class EscrowPartyTest {
     /** The staging engine under another mode, its sessions without MultisigChainProofs (no tx-key proof). */
     private class NoProofsEngine(val inner: StagingEscrowWalletEngine, override val mode: com.x2f.demo.core.escrow.WalletEngineMode) : EscrowWalletEngine by inner {
         override suspend fun createMultisigSession(): MultisigSession = RecordingSession(inner.createMultisigSession(), Recorder())
-        override suspend fun resumeMultisigSession(saved: SavedMultisigSession): MultisigSession = RecordingSession(inner.resumeMultisigSession(saved), Recorder())
+        override suspend fun resumeMultisigSession(saved: SavedMultisigSession, keysOnlyAllowed: Boolean): MultisigSession = RecordingSession(inner.resumeMultisigSession(saved, keysOnlyAllowed), Recorder())
+    }
+
+    /** Records what each resume was allowed (N5). */
+    private class KeysOnlyEngine(val inner: StagingEscrowWalletEngine) : EscrowWalletEngine by inner {
+        val allowed = mutableListOf<Boolean>()
+        override suspend fun resumeMultisigSession(saved: SavedMultisigSession, keysOnlyAllowed: Boolean): MultisigSession {
+            allowed += keysOnlyAllowed
+            return inner.resumeMultisigSession(saved, keysOnlyAllowed)
+        }
+    }
+
+    @Test
+    fun aResumeIsAllowedAKeysOnlyOpenOnlyWhenThePartyIsToldSo() = runBlocking {
+        val log = Log()
+        val engine = KeysOnlyEngine(StagingEscrowWalletEngine(multisigSeed = { sha("wallet/buyer") }))
+        Node(ChatRole.BUYER, engine, log).party.start()
+        // A second start resumes from the store: by default never keys only.
+        Node(ChatRole.BUYER, engine, log).party.start()
+        // A restored trade's party (EscrowPartyChannel.forAttestation keysOnlyResume).
+        Node(ChatRole.BUYER, engine, log).also { it.party.keysOnlyResume = true }.party.start()
+        assertEquals(listOf(false, true), engine.allowed)
     }
 
     /** Review N3: a builder takes its DONE without a tx-key proof only on the staging engine. */
